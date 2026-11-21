@@ -25,72 +25,65 @@ class TaskPhase(IntEnum):
     COMPRESS = 5
 
 
-def _replay(episode: dict, *, include_phases: bool = False) -> tuple[np.ndarray, np.ndarray]:
-    # These imports can resolve to the historical source used to generate the dataset.
-    from so101_diamond.expert import Expert
-    from so101_diamond.sim import DiamondSim
+class WaypointTracing:
+    """Record the movement and task boundaries of a teacher."""
 
-    class LabelingExpert(Expert):
-        def __init__(self, sim):
-            super().__init__(sim)
-            self.movements = []
-            self.phases = []
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.movements = []
+        self.phases = []
 
-        @contextmanager
-        def movement(self, settle):
-            start = len(self.action_log)
-            completed_settle = 0
-            try:
-                yield
-                completed_settle = settle
-            finally:
-                end = len(self.action_log) - completed_settle
-                if start < end:
-                    self.movements.append((start, end))
+    @contextmanager
+    def movement(self, settle):
+        start = len(self.action_log)
+        completed_settle = 0
+        try:
+            yield
+            completed_settle = settle
+        finally:
+            end = len(self.action_log) - completed_settle
+            if start < end:
+                self.movements.append((start, end))
 
-        def _move(self, target, settle=2):
-            with self.movement(settle):
-                return super()._move(target, settle)
+    def _move(self, target, settle=2):
+        with self.movement(settle):
+            return super()._move(target, settle)
 
-        def _line(self, position, orientation, settle=2, speed=0.15):
-            with self.movement(settle):
-                return super()._line(position, orientation, settle, speed)
+    def _line(self, position, orientation, settle=2, speed=0.15):
+        with self.movement(settle):
+            return super()._line(position, orientation, settle, speed)
 
-        def _label_phase(self, phase, cube, method, *args):
-            start = len(self.action_log)
-            try:
-                return method(*args)
-            finally:
-                end = len(self.action_log)
-                if start < end:
-                    self.phases.append((start, end, cube, phase))
+    def _label_phase(self, phase, cube, method, *args):
+        start = len(self.action_log)
+        try:
+            return method(*args)
+        finally:
+            end = len(self.action_log)
+            if start < end:
+                self.phases.append((start, end, cube, phase))
 
-        def _stage(self, idx, slot):
-            return self._label_phase(TaskPhase.STAGE, idx, super()._stage, idx, slot)
+    def _stage(self, idx, slot):
+        return self._label_phase(TaskPhase.STAGE, idx, super()._stage, idx, slot)
 
-        def _pick(self, idx, cube_position, orientation):
-            return self._label_phase(
-                TaskPhase.PICK, idx, super()._pick, idx, cube_position, orientation
-            )
+    def _pick(self, idx, cube_position, orientation):
+        return self._label_phase(
+            TaskPhase.PICK, idx, super()._pick, idx, cube_position, orientation
+        )
 
-        def _quarter_turn(self, idx, rotation):
-            return self._label_phase(TaskPhase.TURN, idx, super()._quarter_turn, idx, rotation)
+    def _quarter_turn(self, idx, rotation):
+        return self._label_phase(TaskPhase.TURN, idx, super()._quarter_turn, idx, rotation)
 
-        def _place(self, idx, slot):
-            return self._label_phase(TaskPhase.PLACE, idx, super()._place, idx, slot)
+    def _place(self, idx, slot):
+        return self._label_phase(TaskPhase.PLACE, idx, super()._place, idx, slot)
 
-        def _compress(self):
-            return self._label_phase(TaskPhase.COMPRESS, -1, super()._compress)
+    def _compress(self):
+        return self._label_phase(TaskPhase.COMPRESS, -1, super()._compress)
 
-    with DiamondSim() as sim:
-        if domain := episode.get("domain"):
-            sim.reset(episode["seed"], episode["group"], domain=domain)
-        else:
-            sim.reset(episode["seed"], episode["group"])
-        expert = LabelingExpert(sim)
-        if not expert.run():
-            raise ValueError(f"Teacher replay failed for seed {episode['seed']}")
-        actions = np.asarray(expert.action_log, dtype=np.float32)
+
+def traced_labels(
+    expert: WaypointTracing, *, include_phases: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
+    actions = np.asarray(expert.action_log, dtype=np.float32)
 
     # A settle frame and an isolated command are immediate waypoints.
     labels = np.column_stack((actions, np.zeros(len(actions), dtype=np.float32)))
@@ -105,6 +98,25 @@ def _replay(episode: dict, *, include_phases: bool = False) -> tuple[np.ndarray,
             phases[start:end] = (cube, phase)
         labels = np.column_stack((labels, phases))
     return actions, labels
+
+
+def _replay(episode: dict, *, include_phases: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    # These imports can resolve to the historical source used to generate the dataset.
+    from so101_diamond.expert import Expert
+    from so101_diamond.sim import DiamondSim
+
+    class LabelingExpert(WaypointTracing, Expert):
+        pass
+
+    with DiamondSim() as sim:
+        if domain := episode.get("domain"):
+            sim.reset(episode["seed"], episode["group"], domain=domain)
+        else:
+            sim.reset(episode["seed"], episode["group"])
+        expert = LabelingExpert(sim)
+        if not expert.run():
+            raise ValueError(f"Teacher replay failed for seed {episode['seed']}")
+    return traced_labels(expert, include_phases=include_phases)
 
 
 def _recorded_actions(root: Path, episodes: list[dict]) -> np.ndarray:

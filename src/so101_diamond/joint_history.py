@@ -28,6 +28,10 @@ class JointHistory:
         duplicate._states.extend(self._states)
         return duplicate
 
+    def samples(self) -> np.ndarray:
+        """Copy the measured frames supporting future history observations."""
+        return np.stack(self._states)
+
     def observation(self) -> np.ndarray:
         return np.stack([self._states[max(-len(self._states), -age - 1)] for age in HISTORY_AGES])
 
