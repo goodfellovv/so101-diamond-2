@@ -170,7 +170,10 @@ class MotionController:
         elif isinstance(motion, PoseMove):
             arm = self._solve_frame(motion.position, motion.frame, self.target[:5])
             gripper = np.clip(motion.gripper, *self.gripper_bounds)
-            self._move(np.r_[arm, gripper], motion.settle, steps=motion.steps)
+            target = np.r_[arm, gripper]
+            span = np.max(np.abs(target - self.target) / SPEED)
+            minimum_steps = int(np.ceil(span * self.frequency * 1.5))
+            self._move(target, motion.settle, steps=max(motion.steps, minimum_steps))
         else:
             self._line_frame(
                 motion.position, motion.frame, motion.settle, motion.speed, limit=limit

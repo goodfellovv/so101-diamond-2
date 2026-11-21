@@ -12,7 +12,15 @@ import numpy as np
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
-from .motion import SPEED, CartesianLine, JointMove, Motion, MotionController, MotionFailure
+from .motion import (
+    SPEED,
+    CartesianLine,
+    JointMove,
+    Motion,
+    MotionController,
+    MotionFailure,
+    PoseMove,
+)
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, MotionHistory
 from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
@@ -21,7 +29,9 @@ LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
 
 
-def decode_motion(values: np.ndarray, limits: np.ndarray, remaining: int) -> Motion:
+def decode_motion(
+    values: np.ndarray, limits: np.ndarray, remaining: int, *, spatial: bool = False
+) -> Motion:
     """Decode one motion head output in robot units."""
     values = np.asarray(values, dtype=np.float64)
     if values.shape != (MOTION_OUTPUT_SIZE,) or not np.isfinite(values).all():
@@ -29,7 +39,8 @@ def decode_motion(values: np.ndarray, limits: np.ndarray, remaining: int) -> Mot
     if remaining < 1:
         raise ValueError("A motion requires at least one control tick")
     steps, settle = np.rint(np.expm1(np.clip(values[17:19], 0, np.log1p(remaining)))).astype(int)
-    if values[:2].argmax() == 0:
+    smooth = values[:2].argmax() == 0
+    if smooth and not spatial:
         joints = np.clip(values[2:8], limits[:, 0], limits[:, 1])
         return JointMove(joints, int(steps), max(int(settle), int(steps == 0)))
 
@@ -45,6 +56,9 @@ def decode_motion(values: np.ndarray, limits: np.ndarray, remaining: int) -> Mot
         raise ValueError("Missing independent predicted second orientation axis")
     y = y / y_norm
     frame = np.column_stack((x, y, np.cross(x, y)))
+    if smooth:
+        gripper = float(np.clip(values[2], *limits[-1]))
+        return PoseMove(position, frame, gripper, int(steps), max(int(settle), int(steps == 0)))
     speed = float(np.exp(np.clip(values[19], np.log(0.01), np.log(0.20))))
     return CartesianLine(position, frame, speed, int(settle))
 
@@ -91,6 +105,7 @@ class _MacroRollout(_Rollout):
         use_history: bool,
         objective: str,
         use_motion_history: bool,
+        spatial: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -98,6 +113,7 @@ class _MacroRollout(_Rollout):
             history.reset(initial)
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
+        self.spatial = spatial
         self.lift_score = _LiftScore(sim) if objective == "first-lift" else None
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
@@ -137,13 +153,13 @@ class _MacroRollout(_Rollout):
 
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
-        motion = decode_motion(prediction, self.sim.limits, remaining)
+        motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
             span = np.max(np.abs(motion.target - self.last_command) / SPEED)
             minimum_steps = int(np.ceil(span * FPS * 1.5))
             motion = JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
-        else:
+        elif isinstance(motion, CartesianLine):
             # Bound allocation for malformed predictions before creating interpolation ticks.
             distance = np.linalg.norm(motion.position - self._read_pinch())
             if distance * FPS > max(10_000, remaining) * motion.speed:
@@ -210,6 +226,7 @@ def evaluate_macro(
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
+    spatial = getattr(policy.config, "use_spatial_motions", False)
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -220,7 +237,9 @@ def evaluate_macro(
     def start(sim: DiamondSim, request: tuple[int, str]) -> _MacroRollout:
         seed, name = request
         sim.reset(seed, name, domain=domain)
-        return _MacroRollout(sim, seed, name, limit, use_history, objective, use_motion_history)
+        return _MacroRollout(
+            sim, seed, name, limit, use_history, objective, use_motion_history, spatial
+        )
 
     active = [start(first, next(pending))]
     active.extend(start(DiamondSim(model=first.model), next(pending)) for _ in range(size - 1))

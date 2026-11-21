@@ -3,7 +3,7 @@
 import numpy as np
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from .motion import JointMove, Motion
+from .motion import CartesianLine, JointMove, Motion, PoseMove
 
 MOTION_OUTPUT_SIZE = 20
 MOTION_HISTORY = "observation.motion_history"
@@ -25,10 +25,15 @@ class MotionHistory:
             row[2:8] = motion.target
             row[17] = np.log1p(motion.steps)
         else:
-            row[1] = 1
             row[8:11] = (motion.position - POSITION_ORIGIN_M) / POSITION_SCALE_M
             row[11:17] = motion.frame[:, :2].T.reshape(-1)
-            row[19] = np.log(motion.speed)
+            if isinstance(motion, PoseMove):
+                row[0] = 1
+                row[2] = motion.gripper
+                row[17] = np.log1p(motion.steps)
+            elif isinstance(motion, CartesianLine):
+                row[1] = 1
+                row[19] = np.log(motion.speed)
         row[18] = np.log1p(motion.settle)
         row[-1] = 1
         self.records[:-1] = self.records[1:]
