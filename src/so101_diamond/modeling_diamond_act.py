@@ -6,7 +6,7 @@ from itertools import permutations
 import torch
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.policies.act.modeling_act import ACTPolicy
-from lerobot.utils.constants import OBS_ENV_STATE, OBS_STATE
+from lerobot.utils.constants import ACTION, OBS_ENV_STATE, OBS_STATE
 from safetensors.torch import load_file
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -85,6 +85,12 @@ class DiamondACTPolicy(ACTPolicy):
         super().__init__(model_config, **kwargs)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(config, pose_encoder_init=None)
+        scale = config.residual_action_scale
+        self.register_buffer(
+            "residual_action_scale",
+            torch.tensor(scale, dtype=torch.float32) if scale is not None else None,
+            persistent=False,
+        )
         self.pose_encoder = CubePoseEncoder(
             config.robot_state_feature.shape[0], len(config.image_features)
         )
@@ -102,7 +108,12 @@ class DiamondACTPolicy(ACTPolicy):
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
             )
         poses = self._estimate_poses(batch)
-        action_loss, stats = super().forward({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        act_batch = {**batch, OBS_ENV_STATE: poses.flatten(1)}
+        if self.residual_action_scale is not None:
+            anchor = batch[OBS_STATE].unsqueeze(1)
+            # All targets in the chunk are relative to the same observed joint state.
+            act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
+        action_loss, stats = super().forward(act_batch)
         pose_loss = self.pose_encoder.loss(poses, batch[CUBE_POSE])
         return action_loss + self.config.pose_loss_weight * pose_loss, {
             **stats,
@@ -113,4 +124,8 @@ class DiamondACTPolicy(ACTPolicy):
     def predict_action_chunk(self, batch: dict[str, Tensor]) -> Tensor:
         self.eval()
         poses = self._estimate_poses(batch)
-        return super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        if self.residual_action_scale is not None:
+            anchor = batch[OBS_STATE].unsqueeze(1)
+            actions = actions * self.residual_action_scale + anchor
+        return actions

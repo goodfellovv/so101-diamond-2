@@ -1,0 +1,51 @@
+{
+  "dataset": {
+    "repo_id": "local/so101-diamond-demos",
+    "root": "data/demos",
+    "return_uint8": true,
+    "image_transforms": {
+      "enable": true,
+      "max_num_transforms": 2,
+      "tfs": {
+        "brightness": {
+          "type": "ColorJitter",
+          "weight": 1.0,
+          "kwargs": {"brightness": [0.85, 1.15]}
+        },
+        "contrast": {
+          "type": "ColorJitter",
+          "weight": 1.0,
+          "kwargs": {"contrast": [0.9, 1.1]}
+        }
+      }
+    }
+  },
+  "policy": {
+    "type": "diamond_act",
+    "device": "cuda",
+    "push_to_hub": false,
+    "normalization_mapping": {
+      "VISUAL": "MEAN_STD",
+      "STATE": "IDENTITY",
+      "ACTION": "IDENTITY"
+    },
+    "chunk_size": 24,
+    "n_action_steps": 4,
+    "dim_model": 256,
+    "dim_feedforward": 1024,
+    "n_encoder_layers": 3,
+    "use_vae": false,
+    "pose_loss_weight": 0.75,
+    "residual_action_scale": [0.36, 0.30, 0.33, 0.35, 0.53, 0.25],
+    "optimizer_lr": 0.0001,
+    "optimizer_lr_backbone": 0.00003
+  },
+  "seed": 2026,
+  "output_dir": "outputs/pose_act_residual",
+  "steps": 20000,
+  "batch_size": 16,
+  "num_workers": 4,
+  "env_eval_freq": 0,
+  "save_freq": 2000,
+  "log_freq": 100
+}
