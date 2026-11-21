@@ -39,6 +39,10 @@ class CartesianLine:
 type Motion = JointMove | CartesianLine
 
 
+def line_steps(start: np.ndarray, end: np.ndarray, frequency: int, speed: float) -> int:
+    return max(2, int(np.ceil(np.linalg.norm(end - start) * frequency / speed)))
+
+
 class MotionController:
     """Convert motion parameters to servo commands using robot feedback and kinematics."""
 
@@ -125,7 +129,7 @@ class MotionController:
         limit: int | None = None,
     ) -> None:
         start = self.read_pinch().copy()
-        steps = max(2, int(np.ceil(np.linalg.norm(position - start) * self.frequency / speed)))
+        steps = line_steps(start, position, self.frequency, speed)
         if limit is not None:
             settle = min(settle, max(0, limit - steps))
         fractions = np.linspace(0, 1, steps + 1)[1:]
