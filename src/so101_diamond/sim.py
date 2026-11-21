@@ -27,6 +27,7 @@ FACE_ROTATIONS = Rotation.from_euler(
     degrees=True,
 )
 POSITION_TOLERANCE = 0.0025
+HEIGHT_TOLERANCE = 0.002
 ANGLE_TOLERANCE = np.deg2rad(8)
 MAX_SEAM = 0.003
 NEIGHBORS = np.array([[0, 1], [3, 2], [0, 3], [1, 2]])
@@ -50,6 +51,23 @@ class Layout:
         if np.any(self.faces >= 2):
             return "blue_side"
         return "blue_up"
+
+
+@dataclass(frozen=True)
+class _GoalAlignment:
+    positions: np.ndarray
+    orientations: Rotation
+    xy_errors: np.ndarray
+    z_errors: np.ndarray
+    angle_errors: np.ndarray
+
+    @property
+    def within_pose_tolerance(self) -> np.ndarray:
+        return (
+            (self.xy_errors <= POSITION_TOLERANCE)
+            & (self.z_errors <= HEIGHT_TOLERANCE)
+            & (self.angle_errors <= ANGLE_TOLERANCE)
+        )
 
 
 def sample_layout(seed: int, group: str = "mixed") -> Layout:
@@ -92,9 +110,13 @@ def sample_layout(seed: int, group: str = "mixed") -> Layout:
 
 
 class DiamondSim:
-    def __init__(self, image_size: int = IMAGE_SIZE) -> None:
-        scene, assets = make_scene()
-        self.model = mujoco.MjModel.from_xml_string(scene, assets)
+    def __init__(
+        self, image_size: int = IMAGE_SIZE, *, model: mujoco.MjModel | None = None
+    ) -> None:
+        if model is None:
+            scene, assets = make_scene()
+            model = mujoco.MjModel.from_xml_string(scene, assets)
+        self.model = model
         self.data = mujoco.MjData(self.model)
         self.image_size = image_size
         self.renderer = None
@@ -152,14 +174,16 @@ class DiamondSim:
     def cube_rotations(self) -> Rotation:
         return Rotation.from_matrix(self.data.xmat[self.cubes].reshape(CUBE_COUNT, 3, 3))
 
-    def observe(self) -> dict[str, np.ndarray]:
-        if self.renderer is None:
-            self.renderer = mujoco.Renderer(self.model, self.image_size, self.image_size)
+    def observe(self, *, renderer: mujoco.Renderer | None = None) -> dict[str, np.ndarray]:
+        if renderer is None:
+            if self.renderer is None:
+                self.renderer = mujoco.Renderer(self.model, self.image_size, self.image_size)
+            renderer = self.renderer
         observation = {"observation.state": self.state}
         for camera in CAMERAS:
-            self.renderer.update_scene(self.data, camera=camera, scene_option=self.render_options)
-            self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
-            observation[f"observation.images.{camera}"] = self.renderer.render().copy()
+            renderer.update_scene(self.data, camera=camera, scene_option=self.render_options)
+            renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
+            observation[f"observation.images.{camera}"] = renderer.render().copy()
         return observation
 
     def step(self, action: np.ndarray) -> bool:
@@ -176,22 +200,37 @@ class DiamondSim:
     def succeeded(self) -> bool:
         return self._hold >= HOLD_STEPS
 
-    def goal_reached(self) -> bool:
+    def _goal_alignment(self) -> _GoalAlignment:
         positions = self.cube_positions
         distances = np.linalg.norm(positions[:, None, :2] - GOAL_XY[None], axis=2)
         cubes, slots = linear_sum_assignment(distances)
-        orientation = self.cube_rotations
-        rotations = (self.goal_rotations[slots].inv() * orientation[cubes]).magnitude()
-        if (
-            np.any(distances[cubes, slots] > POSITION_TOLERANCE)
-            or np.any(rotations > ANGLE_TOLERANCE)
-            or np.any(np.abs(positions[:, 2] - HALF_CUBE) > 0.002)
-        ):
+        ordered = cubes[np.argsort(slots)]
+        positions = positions[ordered]
+        orientations = self.cube_rotations[ordered]
+        return _GoalAlignment(
+            positions,
+            orientations,
+            distances[ordered, np.arange(CUBE_COUNT)],
+            np.abs(positions[:, 2] - HALF_CUBE),
+            (self.goal_rotations.inv() * orientations).magnitude(),
+        )
+
+    def goal_pose_metrics(self) -> dict[str, int | float]:
+        alignment = self._goal_alignment()
+        return {
+            "cubes_within_pose_tolerance": int(alignment.within_pose_tolerance.sum()),
+            "max_center_error_m": float(np.hypot(alignment.xy_errors, alignment.z_errors).max()),
+            "max_orientation_error_deg": float(np.rad2deg(alignment.angle_errors.max())),
+        }
+
+    def goal_reached(self) -> bool:
+        alignment = self._goal_alignment()
+        if not alignment.within_pose_tolerance.all():
             return False
 
-        ordered = cubes[np.argsort(slots)]
-        left, right = ordered[NEIGHBORS].T
-        radii = HALF_CUBE * np.abs(orientation.as_matrix()).sum(axis=2)
+        positions = alignment.positions
+        left, right = NEIGHBORS.T
+        radii = HALF_CUBE * np.abs(alignment.orientations.as_matrix()).sum(axis=2)
         seams = (
             positions[right, SEAM_AXES]
             - positions[left, SEAM_AXES]

@@ -30,6 +30,9 @@ class GoalTest(unittest.TestCase):
     def test_blue_up_with_one_wrong_corner_is_a_failure(self):
         self.set_goal(np.arange(4), turn_first=True)
         self.assertFalse(self.sim.goal_reached())
+        metrics = self.sim.goal_pose_metrics()
+        self.assertEqual(metrics["cubes_within_pose_tolerance"], 3)
+        self.assertAlmostEqual(metrics["max_orientation_error_deg"], 90, places=2)
 
     def test_centers_in_tolerance_with_a_wide_seam_are_a_failure(self):
         self.set_goal(np.arange(4))
@@ -38,6 +41,7 @@ class GoalTest(unittest.TestCase):
         positions[:, 0] += 0.002 * np.array([-1, 1, 1, -1])
         self.sim.set_layout(replace(layout, positions=positions))
         self.assertFalse(self.sim.goal_reached())
+        self.assertEqual(self.sim.goal_pose_metrics()["cubes_within_pose_tolerance"], 4)
 
     def test_reset_is_reproducible(self):
         self.sim.reset(72, "blue_down")

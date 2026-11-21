@@ -3,12 +3,14 @@
 import json
 import math
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from dataclasses import dataclass
 from itertools import cycle, islice
 from multiprocessing import get_context
 from pathlib import Path
 from typing import NamedTuple
 
+import mujoco
 import numpy as np
 
 from .cube_labels import CUBE_POSE, POSE_COLUMNS, encode_cube_poses
@@ -19,6 +21,8 @@ from .sim import FACE_NAMES, FPS, IMAGE_SIZE, DiamondSim
 TASK = "Assemble a 2 by 2 square of blue faces with all four yellow corners at the center."
 SPLIT_START = {"train": 0, "validation": 1_000_000, "test": 2_000_000}
 SPLIT_SIZE = 1_000_000
+
+type Observation = dict[str, np.ndarray]
 
 
 def seeds(split: str, offset: int, count: int) -> range:
@@ -195,11 +199,7 @@ def collect(
         )
 
 
-def load_policy(
-    checkpoint: str,
-    device: str,
-) -> tuple[Callable[[dict[str, np.ndarray]], np.ndarray], Callable[[], None], int]:
-    import torch
+def _load_act(checkpoint: str, device: str):
     from lerobot.configs import PreTrainedConfig
     from lerobot.policies.act.configuration_act import ACTConfig
     from lerobot.policies.factory import get_policy_class, make_pre_post_processors
@@ -216,9 +216,19 @@ def load_policy(
         pretrained_path=checkpoint,
         preprocessor_overrides={"device_processor": {"device": str(policy.config.device)}},
     )
+    return policy, preprocess, postprocess
+
+
+def load_policy(
+    checkpoint: str,
+    device: str,
+) -> tuple[Callable[[Observation], np.ndarray], Callable[[], None], int]:
+    import torch
+
+    policy, preprocess, postprocess = _load_act(checkpoint, device)
 
     @torch.inference_mode()
-    def act(observation: dict[str, np.ndarray]) -> np.ndarray:
+    def act(observation: Observation) -> np.ndarray:
         data = {}
         for key, value in observation.items():
             tensor = torch.from_numpy(value)
@@ -228,8 +238,50 @@ def load_policy(
         action = postprocess(policy.select_action(preprocess(data)))
         return action.squeeze(0).cpu().numpy()
 
+    config = policy.config
     observation_period = config.n_action_steps if config.temporal_ensemble_coeff is None else 1
     return act, policy.reset, observation_period
+
+
+def _load_batch_policy(
+    checkpoint: str, device: str, slots: int
+) -> tuple[Callable[[list[Observation], list[int]], np.ndarray], Callable[[int], None]]:
+    import torch
+    from lerobot.policies.act.modeling_act import ACTTemporalEnsembler
+
+    policy, preprocess, postprocess = _load_act(checkpoint, device)
+    config = policy.config
+    coefficient = config.temporal_ensemble_coeff
+    ensembles = (
+        [ACTTemporalEnsembler(coefficient, config.chunk_size) for _ in range(slots)]
+        if coefficient is not None
+        else []
+    )
+
+    def reset_slot(slot: int) -> None:
+        if ensembles:
+            ensembles[slot].reset()
+
+    @torch.inference_mode()
+    def predict(observations: list[Observation], active_slots: list[int]) -> np.ndarray:
+        batch = {}
+        for key in observations[0]:
+            tensor = torch.from_numpy(np.stack([observation[key] for observation in observations]))
+            if key.startswith("observation.images."):
+                tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
+            batch[key] = tensor
+        chunks = policy.predict_action_chunk(preprocess(batch))
+        if ensembles:
+            actions = [
+                ensembles[slot].update(chunk.unsqueeze(0))
+                for slot, chunk in zip(active_slots, chunks, strict=True)
+            ]
+            commands = torch.cat(actions).unsqueeze(1)
+        else:
+            commands = chunks[:, : config.n_action_steps]
+        return postprocess(commands.flatten(0, 1)).reshape(commands.shape).cpu().numpy()
+
+    return predict, reset_slot
 
 
 def _summary(successes: int, count: int) -> dict:
@@ -246,13 +298,22 @@ def _summary(successes: int, count: int) -> dict:
     }
 
 
-def evaluate(checkpoint: str, device: str, group: str, candidates: range, limit: int) -> dict:
+def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps: int) -> dict:
+    return {
+        "seed": seed,
+        "group": group,
+        "success": success,
+        "steps": steps,
+        **sim.goal_pose_metrics(),
+    }
+
+
+def _evaluate_single(
+    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int
+) -> Iterator[dict]:
     act, reset_policy, observation_period = load_policy(checkpoint, device)
-    groups = FACE_NAMES if group == "mixed" else (group,)
-    results = []
     with DiamondSim() as sim:
-        for index, seed in enumerate(candidates):
-            name = groups[index % len(groups)]
+        for seed, name in requests:
             sim.reset(seed, name)
             reset_policy()
             observation = sim.observe()
@@ -263,8 +324,93 @@ def evaluate(checkpoint: str, device: str, group: str, candidates: range, limit:
                 success = sim.step(act(observation))
                 if success:
                     break
-            results.append({"seed": seed, "group": name, "success": success, "steps": step + 1})
-            print(f"{seed} {name} {'success' if success else 'failure'} {step + 1}", flush=True)
+            yield _episode_result(sim, seed, name, success, step + 1)
+
+
+@dataclass
+class _Rollout:
+    sim: DiamondSim
+    seed: int
+    group: str
+    steps: int = 0
+
+    def run_chunk(self, actions: np.ndarray, limit: int) -> dict | None:
+        for action in actions[: limit - self.steps]:
+            success = self.sim.step(action)
+            self.steps += 1
+            if success or self.steps == limit:
+                return _episode_result(self.sim, self.seed, self.group, success, self.steps)
+        return None
+
+
+def _evaluate_batch(
+    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, batch_size: int
+) -> Iterator[dict]:
+    size = min(batch_size, len(requests))
+    predict, reset_slot = _load_batch_policy(checkpoint, device, size)
+    first = DiamondSim()
+    # MuJoCo keeps simulation state in MjData. The model is read-only during rollout.
+    sims = [first, *(DiamondSim(model=first.model) for _ in range(size - 1))]
+    awaiting = iter(requests)
+    active: dict[int, _Rollout] = {}
+
+    def refill(slot: int) -> None:
+        request = next(awaiting, None)
+        if request is None:
+            del active[slot]
+        else:
+            seed, name = request
+            sim = sims[slot]
+            sim.reset(seed, name)
+            reset_slot(slot)
+            active[slot] = _Rollout(sim, seed, name)
+
+    for slot in range(size):
+        refill(slot)
+
+    # Only the main thread uses GL. Physics threads operate on independent data and join
+    # before the next RGB observation or scene reset.
+    with (
+        mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
+        ThreadPoolExecutor(max_workers=size) as pool,
+    ):
+        while active:
+            slots = list(active)
+            rollouts = list(active.values())
+            observations = [rollout.sim.observe(renderer=renderer) for rollout in rollouts]
+            chunks = predict(observations, slots)
+            completed = list(
+                pool.map(lambda rollout, chunk: rollout.run_chunk(chunk, limit), rollouts, chunks)
+            )
+            for slot, result in zip(slots, completed, strict=True):
+                if result is not None:
+                    yield result
+                    refill(slot)
+
+
+def evaluate(
+    checkpoint: str,
+    device: str,
+    group: str,
+    candidates: range,
+    limit: int,
+    batch_size: int = 1,
+) -> dict:
+    if batch_size < 1 or limit < 1 or not candidates:
+        raise ValueError("Episodes, step limit and batch size must be positive")
+    groups = FACE_NAMES if group == "mixed" else (group,)
+    requests = list(zip(candidates, cycle(groups), strict=False))
+    rollouts = (
+        _evaluate_single(checkpoint, device, requests, limit)
+        if batch_size == 1
+        else _evaluate_batch(checkpoint, device, requests, limit, batch_size)
+    )
+    by_seed = {}
+    for result in rollouts:
+        seed, name, steps = result["seed"], result["group"], result["steps"]
+        print(f"{seed} {name} {'success' if result['success'] else 'failure'} {steps}", flush=True)
+        by_seed[seed] = result
+    results = [by_seed[seed] for seed in candidates]
     return {
         "checkpoint": checkpoint,
         "max_steps": limit,
