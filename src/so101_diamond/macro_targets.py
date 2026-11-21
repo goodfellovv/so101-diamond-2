@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from .motion_context import HISTORY_COUNT, MOTION_OUTPUT_SIZE
+from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_OUTPUT_SIZE
 from .pinch_kinematics import PinchKinematics
 
 MACRO_TARGET = "diamond.motion_macros"
@@ -29,6 +29,7 @@ class MacroTargets:
             steps = file["steps"]
             settle = file["settle"]
             params = file["params"]
+            prehistory = file["prehistory"] if "prehistory" in file else None
         n = len(kind)
         if (
             n < 1
@@ -44,6 +45,13 @@ class MacroTargets:
             or not np.isfinite(params).all()
         ):
             raise ValueError("Motion labels must cover the recorded frames in episode order")
+        if prehistory is not None and (
+            prehistory.shape != (self.episode[-1] + 1, HISTORY_COUNT, HISTORY_WIDTH)
+            or prehistory.dtype != np.float32
+        ):
+            raise ValueError("Initial motion history must contain one row per episode")
+        self.prehistory = prehistory
+        self.episode_start = np.searchsorted(self.episode, np.arange(self.episode[-1] + 1))
         joint = kind == 0
         cartesian = kind == 1
         if np.any(params[cartesian, 12] <= 0):
@@ -97,9 +105,14 @@ class MacroTargets:
 
     def history(self, indices: torch.Tensor) -> torch.Tensor:
         current = np.searchsorted(self.stop, indices.numpy(), side="right")
+        episodes = self.episode[current]
         rows = current[:, None] - np.arange(HISTORY_COUNT, 0, -1)
-        valid_range = rows >= 0
-        rows = rows.clip(min=0)
-        valid = valid_range & (self.episode[rows] == self.episode[current, None])
-        values = self.targets[rows] * valid[..., None]
-        return torch.from_numpy(np.concatenate((values, valid[..., None]), axis=-1))
+        before_episode = rows - self.episode_start[episodes, None]
+        valid = before_episode >= 0
+        values = self.targets[rows.clip(min=0)] * valid[..., None]
+        records = np.concatenate((values, valid[..., None]), axis=-1)
+        if self.prehistory is not None:
+            positions = (before_episode + HISTORY_COUNT).clip(0, HISTORY_COUNT - 1)
+            prior = self.prehistory[episodes[:, None], positions]
+            records = np.where(valid[..., None], records, prior)
+        return torch.from_numpy(records)

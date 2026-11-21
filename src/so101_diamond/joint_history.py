@@ -23,6 +23,11 @@ class JointHistory:
     def advance(self, state: np.ndarray) -> None:
         self._states.append(np.array(state, dtype=np.float32, copy=True))
 
+    def copy(self) -> "JointHistory":
+        duplicate = JointHistory()
+        duplicate._states.extend(self._states)
+        return duplicate
+
     def observation(self) -> np.ndarray:
         return np.stack([self._states[max(-len(self._states), -age - 1)] for age in HISTORY_AGES])
 
