@@ -74,12 +74,12 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pose_memory_path requires use_pose_memory")
         if self.use_pose_memory:
             if (
-                self.pose_encoder != "calibrated"
+                self.pose_encoder not in ("calibrated", "dense")
                 or not self.imagenet_rgb
                 or (self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY)
             ):
                 raise ValueError(
-                    "Pose memory requires calibrated, ImageNet-normalized RGB and raw joints"
+                    "Pose memory requires calibrated or dense RGB poses and raw joints"
                 )
             period = 1 if self.temporal_ensemble_coeff is not None else self.n_action_steps
             if period < 1 or 8 % period:

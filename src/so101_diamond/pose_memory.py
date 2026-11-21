@@ -1,4 +1,4 @@
-"""Cache predictions from the calibrated encoder at earlier observation frames."""
+"""Cache predictions from a frozen multi-view encoder at earlier observation frames."""
 
 import argparse
 import os
@@ -54,11 +54,16 @@ def source_hash(weights: Path | str) -> str:
         return file_digest(file, "sha256").hexdigest()
 
 
-def read_sidecar(path: Path | str, weights: Path | str | None) -> Tensor:
+def read_sidecar(
+    path: Path | str, weights: Path | str | None, scheme: str = "calibrated"
+) -> Tensor:
     if weights is None:
         raise ValueError("Training with pose memory requires the frozen pose_encoder_init")
     with np.load(path, allow_pickle=False) as sidecar:
         history = sidecar["history"]
+        recorded = sidecar["encoder_scheme"].item() if "encoder_scheme" in sidecar else "calibrated"
+        if recorded != scheme:
+            raise ValueError("Pose memory was generated with a different encoder scheme")
         if sidecar["encoder_sha256"].item() != source_hash(weights):
             raise ValueError("Pose memory was generated with different pose encoder weights")
     expected = (len(POSE_AGES), CUBE_COUNT, POSE_SIZE)
@@ -73,7 +78,9 @@ def _rgb_and_joints(rows):
 
 
 @torch.inference_mode()
-def _predict_dataset(dataset, weights: Path, device: str, batch_size: int, workers: int):
+def _predict_dataset(
+    dataset, weights: Path, device: str, batch_size: int, workers: int, scheme: str = "calibrated"
+):
     from lerobot.configs import FeatureType, NormalizationMode, PolicyFeature
     from safetensors.torch import load_file
 
@@ -97,7 +104,7 @@ def _predict_dataset(dataset, weights: Path, device: str, batch_size: int, worke
             JOINT_STATE: PolicyFeature(FeatureType.STATE, tuple(sample[JOINT_STATE].shape)),
         },
     )
-    encoder = make_pose_encoder("calibrated", sample[JOINT_STATE].numel(), len(CAMERA_KEYS))
+    encoder = make_pose_encoder(scheme, sample[JOINT_STATE].numel(), len(CAMERA_KEYS))
     encoder.load_init(load_file(weights))
     encoder.to(device).eval().requires_grad_(False)
     preprocess, _ = make_diamond_act_pre_post_processors(config)
@@ -129,7 +136,7 @@ def _predict_dataset(dataset, weights: Path, device: str, batch_size: int, worke
         if (batch_number + 1) % 100 == 0:
             print(f"Predicted {start}/{len(dataset)} RGB frames", flush=True)
     if not np.isfinite(predictions).all():
-        raise ValueError("The calibrated encoder produced non-finite poses")
+        raise ValueError("The RGB pose encoder produced non-finite poses")
     return predictions[_past_indices(episodes, POSE_AGES)]
 
 
@@ -138,8 +145,9 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
-    parser.add_argument("encoder", type=Path)
+    parser.add_argument("weights", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--encoder", choices=("calibrated", "dense"), default="calibrated")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--workers", type=int, default=4)
@@ -151,14 +159,16 @@ def main() -> None:
     dataset = LeRobotDataset("local/diamond-pose-memory", root=args.dataset, return_uint8=True)
     if not len(dataset):
         parser.error("Expected at least one recorded RGB frame")
-    digest = source_hash(args.encoder)
-    history = _predict_dataset(dataset, args.encoder, args.device, args.batch_size, args.workers)
-    if source_hash(args.encoder) != digest:
+    digest = source_hash(args.weights)
+    history = _predict_dataset(
+        dataset, args.weights, args.device, args.batch_size, args.workers, args.encoder
+    )
+    if source_hash(args.weights) != digest:
         raise ValueError("Pose encoder weights changed during precomputation")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=args.output.parent, delete=False) as temporary:
         try:
-            np.savez(temporary, history=history, encoder_sha256=digest)
+            np.savez(temporary, history=history, encoder_sha256=digest, encoder_scheme=args.encoder)
             temporary.close()
             os.replace(temporary.name, args.output)
         finally:

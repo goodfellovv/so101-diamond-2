@@ -90,7 +90,9 @@ def _use_training_labels(preprocessor, config):
         active_phases = torch.from_numpy(array)
     pose_memory = None
     if config.pose_memory_path is not None:
-        pose_memory = read_sidecar(config.pose_memory_path, config.pose_encoder_init)
+        pose_memory = read_sidecar(
+            config.pose_memory_path, config.pose_encoder_init, config.pose_encoder
+        )
         if any(
             feature is not None and len(pose_memory) != len(feature)
             for feature in (labels, history, active_phases)
