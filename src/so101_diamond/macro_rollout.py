@@ -157,6 +157,15 @@ class _MacroRollout(_Rollout):
             return result
         return None
 
+    def run_predictions(self, predictions: np.ndarray) -> dict | None:
+        for prediction in predictions:
+            failures = self.controller_failures
+            result = self.run_motion(prediction)
+            if result is not None or self.controller_failures != failures:
+                # Reobserve after a failed movement rather than queuing another prediction.
+                return result
+        return None
+
 
 def evaluate_macro(
     checkpoint: str,
@@ -168,12 +177,13 @@ def evaluate_macro(
     *,
     domain: str = "grid",
     objective: str = "assembly",
+    motions_per_query: int = 1,
 ) -> dict:
-    """Run the first predicted motion at each observation and score settled assemblies."""
+    """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
 
-    if limit < 1 or batch_size < 1 or not candidates:
-        raise ValueError("Episodes, step limit and batch size must be positive")
+    if limit < 1 or batch_size < 1 or motions_per_query < 1 or not candidates:
+        raise ValueError("Episodes, step limit, batch size and motions per query must be positive")
     if group not in ("mixed", *FACE_NAMES) or domain not in PLACEMENT_DOMAINS:
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVES:
@@ -212,13 +222,15 @@ def evaluate_macro(
                     tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
                 batch[key] = tensor
             output = policy.predict_motion_chunk(preprocess(batch))
-            if output.ndim != 3 or output.shape[0] != len(active) or output.shape[1] < 1:
+            if output.ndim != 3 or output.shape[0] != len(active):
                 raise ValueError("Expected motion predictions for the active rollouts")
+            if output.shape[1] < motions_per_query:
+                raise ValueError("Motions per query exceeds the predicted chunk length")
             if output.shape[2] != MOTION_OUTPUT_SIZE:
                 raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
-            commands = output[:, 0].float().cpu().numpy()
+            commands = output[:, :motions_per_query].float().cpu().numpy()
             updated = []
-            completed = pool.map(_MacroRollout.run_motion, active, commands)
+            completed = pool.map(_MacroRollout.run_predictions, active, commands)
             for rollout, result in zip(active, completed, strict=True):
                 if result is None:
                     updated.append(rollout)
@@ -239,6 +251,7 @@ def evaluate_macro(
         "domain": domain,
         "objective": objective,
         "max_steps": limit,
+        "motions_per_query": motions_per_query,
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -265,6 +278,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -282,6 +296,7 @@ def run_cli(args: argparse.Namespace) -> None:
         args.batch_size,
         domain=args.domain,
         objective=args.objective,
+        motions_per_query=args.motions_per_query,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
