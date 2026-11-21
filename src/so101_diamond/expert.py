@@ -21,6 +21,7 @@ PAD_EDGE_REACH = 0.008
 FIXED_PAD_OFFSET = 0.0165
 NOMINAL_PAD_DISTANCE = 0.034
 PAD_DISTANCE_PER_RADIAN = 0.074
+PICK_ORDER_DIRECTION = np.array([0.646, -0.764])
 COMPRESSION_SIDES = ((1, -1), (1, 1), (0, -1), (0, 1))
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
@@ -240,8 +241,9 @@ class Expert:
         raise ExpertFailure(f"Cube {idx} did not settle correctly in slot {slot}")
 
     def run(self) -> bool:
-        # Stable ordering makes behavior cloning less ambiguous for identical cubes.
-        for slot, idx in enumerate(np.lexsort(self.sim.cube_positions[:, :2].T[::-1])):
+        # The projection separates grid cells even when their x or y values overlap.
+        order = np.argsort(self.sim.cube_positions[:, :2] @ PICK_ORDER_DIRECTION)
+        for slot, idx in enumerate(order):
             self._stage(idx, slot)
             self.placed.append(idx)
         for slot, idx in enumerate(self.placed):
