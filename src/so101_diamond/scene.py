@@ -7,7 +7,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
-CAMERAS = ("overhead", "oblique")
+RGB_CAMERAS = {
+    "overhead": ((0.201, 0.0, 0.53), (0.201, 0.0, 0.0), 41),
+    "oblique": ((0.36, -0.38, 0.33), (0.213, 0.0, 0.014), 47),
+}
+CAMERAS = tuple(RGB_CAMERAS)
 CUBE_COUNT = 4
 CUBE_SIZE = 0.030
 HALF_CUBE = CUBE_SIZE / 2
@@ -35,13 +39,18 @@ def _robot_files() -> tuple[ET.Element, dict[str, bytes]]:
     return root, {name: folder.joinpath(name).read_bytes() for name in names}
 
 
-def _camera(world: ET.Element, name: str, pos: tuple, look_at: tuple, fovy: float) -> None:
+def camera_axes(pos: tuple, look_at: tuple) -> np.ndarray:
     backwards = np.subtract(pos, look_at, dtype=float)
     backwards /= np.linalg.norm(backwards)
     right = np.cross([1, 0, 0], backwards)
     right /= np.linalg.norm(right)
     up = np.cross(backwards, right)
-    xyaxes = " ".join(map(str, [*right, *up]))
+    return np.stack((right, up, backwards))
+
+
+def _camera(world: ET.Element, name: str, pos: tuple, look_at: tuple, fovy: float) -> None:
+    axes = camera_axes(pos, look_at)
+    xyaxes = " ".join(map(str, axes[:2].ravel()))
     ET.SubElement(
         world, "camera", name=name, pos=" ".join(map(str, pos)), xyaxes=xyaxes, fovy=str(fovy)
     )
@@ -102,9 +111,9 @@ def make_scene() -> tuple[str, dict[str, bytes]]:
         diffuse="0.65 0.64 0.60",
         castshadow="true",
     )
-    _camera(world, "overhead", (0.201, 0.0, 0.53), (0.201, 0.0, 0.0), 41)
+    _camera(world, "overhead", *RGB_CAMERAS["overhead"])
     _camera(world, "goal_top", (0.247, 0.0, 0.23), (0.247, 0.0, 0.0), 21)
-    _camera(world, "oblique", (0.36, -0.38, 0.33), (0.213, 0.0, 0.014), 47)
+    _camera(world, "oblique", *RGB_CAMERAS["oblique"])
     _add_goal_marks(world)
     for idx in range(CUBE_COUNT):
         _add_cube(world, idx)

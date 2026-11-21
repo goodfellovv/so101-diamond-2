@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from .cube_labels import CUBE_POSE, POSE_SIZE, POSITION_SCALE_M, encode_cube_poses
-from .modeling_diamond_act import CubePoseEncoder
+from .modeling_diamond_act import make_pose_encoder
 from .scene import CAMERAS, CUBE_COUNT, GOAL_CENTER, HALF_CUBE, JOINTS, QUADRANTS
 from .sim import FACE_ROTATIONS, IMAGE_SIZE, DiamondSim, sample_layout
 
@@ -183,6 +183,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset-root", type=Path, help="read RGB and cube poses from a local LeRobot dataset"
     )
+    parser.add_argument("--encoder", choices=("coarse", "calibrated"), default="coarse")
     parser.add_argument("--init", type=Path, help="initialize from pose encoder safetensors")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--validation-samples", type=int, default=256)
@@ -214,9 +215,9 @@ def main() -> None:
         except ValueError as error:
             parser.error(str(error))
     data = DataLoader(training_data, batch_size=args.batch_size, shuffle=True)
-    encoder = CubePoseEncoder(len(JOINTS), len(CAMERAS)).to(device)
+    encoder = make_pose_encoder(args.encoder, len(JOINTS), len(CAMERAS)).to(device)
     if args.init is not None:
-        encoder.load_state_dict(load_file(str(args.init)), strict=True)
+        encoder.load_init(load_file(str(args.init)))
     optimizer = torch.optim.AdamW(encoder.parameters(), lr=args.learning_rate)
     mean = torch.tensor(RGB_MEAN, device=device).reshape(1, 1, 3, 1, 1)
     std = torch.tensor(RGB_STD, device=device).reshape(1, 1, 3, 1, 1)
@@ -229,8 +230,9 @@ def main() -> None:
         for images, joints, labels in data:
             images = (images.to(device, dtype=torch.float32) / 255 - mean) / std
             optimizer.zero_grad(set_to_none=True)
-            poses = encoder(list(images.unbind(dim=1)), joints.to(device))
-            loss = encoder.loss(poses, labels.to(device))
+            _, loss = encoder.predict_with_loss(
+                list(images.unbind(dim=1)), joints.to(device), labels.to(device)
+            )
             loss.backward()
             optimizer.step()
             running_loss += loss.detach() * images.shape[0]

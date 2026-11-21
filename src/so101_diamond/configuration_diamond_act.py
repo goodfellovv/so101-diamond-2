@@ -12,6 +12,7 @@ from lerobot.policies.act.configuration_act import ACTConfig
 class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
     pose_encoder_init: str | None = None
+    pose_encoder: str = "coarse"
     # Radians per model output unit, in the order of the dataset's joints.
     # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
     residual_action_scale: list[float] | None = None
@@ -22,6 +23,8 @@ class DiamondACTConfig(ACTConfig):
         super().__post_init__()
         if self.pose_loss_weight <= 0:
             raise ValueError("pose_loss_weight must be positive")
+        if self.pose_encoder not in ("coarse", "calibrated"):
+            raise ValueError("pose_encoder must be coarse or calibrated")
 
         if self.action_modes < 1:
             raise ValueError("action_modes must be positive")

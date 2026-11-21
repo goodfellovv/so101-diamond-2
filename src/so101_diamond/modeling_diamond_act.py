@@ -11,9 +11,10 @@ from safetensors.torch import load_file
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
-from .scene import CUBE_COUNT
+from .scene import CAMERAS, CUBE_COUNT
 
 
 class CubePoseEncoder(nn.Module):
@@ -44,9 +45,12 @@ class CubePoseEncoder(nn.Module):
         )
 
     def forward(self, cameras: list[Tensor], joints: Tensor) -> Tensor:
-        pictures = torch.stack(cameras, dim=1)
-        batch, views = pictures.shape[:2]
-        feature_map = self.stem(pictures.flatten(0, 1))
+        pictures = torch.stack(cameras, dim=1).flatten(0, 1)
+        return self.readout(self.decode(pictures, joints, len(cameras)))
+
+    def decode(self, pictures: Tensor, joints: Tensor, views: int) -> Tensor:
+        batch = len(joints)
+        feature_map = self.stem(pictures)
         width, rows, cols = feature_map.shape[1:]
         tokens = feature_map.flatten(2).transpose(1, 2).reshape(batch, views, rows * cols, width)
         y, x = torch.meshgrid(
@@ -57,7 +61,16 @@ class CubePoseEncoder(nn.Module):
         grid = self.pixel_position(torch.stack((x, y), dim=-1).reshape(-1, 2))
         tokens = tokens + grid[None, None] + self.camera_position[None, :, None].to(tokens)
         queries = self.queries[None] + self.joint_embedding(joints)[:, None]
-        return self.readout(self.decoder(queries, tokens.flatten(1, 2)))
+        return self.decoder(queries, tokens.flatten(1, 2))
+
+    def predict_with_loss(
+        self, cameras: list[Tensor], joints: Tensor, labels: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        poses = self(cameras, joints)
+        return poses, self.loss(poses, labels)
+
+    def load_init(self, weights: dict[str, Tensor]) -> None:
+        self.load_state_dict(weights, strict=True)
 
     def loss(self, prediction: Tensor, pose_labels: Tensor) -> Tensor:
         # The cubes are visually identical. Compare the set under all 4! assignments.
@@ -67,6 +80,19 @@ class CubePoseEncoder(nn.Module):
         )
         costs = 5 * errors[..., :3].mean((-1, -2)) + errors[..., 3:].mean((-1, -2))
         return costs.min(dim=1).values.mean()
+
+
+def make_pose_encoder(
+    scheme: str, joints: int, camera_count: int
+) -> CubePoseEncoder | CalibratedCubePoseEncoder:
+    coarse = CubePoseEncoder(joints, camera_count)
+    if scheme == "calibrated":
+        if camera_count != len(CAMERAS):
+            raise ValueError("The calibrated pose encoder requires both fixed RGB cameras")
+        return CalibratedCubePoseEncoder(coarse)
+    if scheme != "coarse":
+        raise ValueError(f"Unknown pose encoder {scheme!r}")
+    return coarse
 
 
 class DiamondACTPolicy(ACTPolicy):
@@ -96,16 +122,19 @@ class DiamondACTPolicy(ACTPolicy):
             torch.tensor(scale, dtype=torch.float32) if scale is not None else None,
             persistent=False,
         )
-        self.pose_encoder = CubePoseEncoder(
-            config.robot_state_feature.shape[0], len(config.image_features)
+        self.pose_camera_keys = tuple(config.image_features)
+        if config.pose_encoder == "calibrated":
+            self.pose_camera_keys = tuple(f"observation.images.{name}" for name in CAMERAS)
+            if set(config.image_features) != set(self.pose_camera_keys):
+                raise ValueError("The calibrated pose encoder requires overhead and oblique RGB")
+        self.pose_encoder = make_pose_encoder(
+            config.pose_encoder, config.robot_state_feature.shape[0], len(self.pose_camera_keys)
         )
         if config.pose_encoder_init and config.pretrained_path is None:
-            self.pose_encoder.load_state_dict(load_file(config.pose_encoder_init), strict=True)
+            self.pose_encoder.load_init(load_file(config.pose_encoder_init))
 
     def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
-        return self.pose_encoder(
-            [batch[key] for key in self.config.image_features], batch[OBS_STATE]
-        )
+        return self.pose_encoder([batch[key] for key in self.pose_camera_keys], batch[OBS_STATE])
 
     def _unpack_modes(self, output: Tensor) -> tuple[Tensor, Tensor]:
         modes = self.config.action_modes
@@ -143,7 +172,9 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError(
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
             )
-        poses = self._estimate_poses(batch)
+        poses, pose_loss = self.pose_encoder.predict_with_loss(
+            [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
+        )
         act_batch = {**batch, OBS_ENV_STATE: poses.flatten(1)}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
@@ -153,7 +184,6 @@ class DiamondACTPolicy(ACTPolicy):
             action_loss, stats = self._mode_loss(act_batch)
         else:
             action_loss, stats = super().forward(act_batch)
-        pose_loss = self.pose_encoder.loss(poses, batch[CUBE_POSE])
         return action_loss + self.config.pose_loss_weight * pose_loss, {
             **stats,
             "pose_loss": pose_loss.detach().item(),
