@@ -26,6 +26,8 @@ class DiamondACTConfig(ACTConfig):
     active_phase_labels_path: str | None = None
     use_joint_history: bool = False
     joint_history_path: str | None = None
+    use_pose_memory: bool = False
+    pose_memory_path: str | None = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -67,6 +69,21 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Joint history requires waypoint supervision")
         if self.joint_history_path and not self.use_joint_history:
             raise ValueError("joint_history_path requires use_joint_history")
+
+        if self.pose_memory_path and not self.use_pose_memory:
+            raise ValueError("pose_memory_path requires use_pose_memory")
+        if self.use_pose_memory:
+            if (
+                self.pose_encoder != "calibrated"
+                or not self.imagenet_rgb
+                or (self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY)
+            ):
+                raise ValueError(
+                    "Pose memory requires calibrated, ImageNet-normalized RGB and raw joints"
+                )
+            period = 1 if self.temporal_ensemble_coeff is not None else self.n_action_steps
+            if period < 1 or 8 % period:
+                raise ValueError("Pose memory requires an observation period dividing eight frames")
 
         if self.residual_action_scale is not None:
             if not self.residual_action_scale or any(
