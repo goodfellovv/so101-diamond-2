@@ -72,6 +72,9 @@ def main() -> None:
     test.add_argument("--split", choices=("validation", "test"), default="test")
     test.add_argument("--max-steps", type=_positive, default=2400)
     test.add_argument("--device", default="cuda")
+    test.add_argument(
+        "--batch-size", type=_positive, default=1, help="independent rollouts per ACT batch"
+    )
     test.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
 
@@ -94,7 +97,14 @@ def main() -> None:
             )
         else:
             candidates = seeds(args.split, args.seed_offset, args.episodes)
-            report = evaluate(args.checkpoint, args.device, args.group, candidates, args.max_steps)
+            report = evaluate(
+                args.checkpoint,
+                args.device,
+                args.group,
+                candidates,
+                args.max_steps,
+                batch_size=args.batch_size,
+            )
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps({key: report[key] for key in ("overall", "groups")}, indent=2))
