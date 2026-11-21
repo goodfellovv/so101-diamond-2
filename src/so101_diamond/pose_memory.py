@@ -17,6 +17,7 @@ from .joint_history import _past_indices
 from .scene import CAMERAS, CUBE_COUNT
 
 POSE_HISTORY = "observation.predicted_pose_history"
+POSE_MEMORY_SCHEMA = 2
 POSE_AGES = (16, 8)
 CAMERA_KEYS = tuple(f"observation.images.{name}" for name in CAMERAS)
 JOINT_STATE = "observation.state"
@@ -60,6 +61,8 @@ def read_sidecar(
     if weights is None:
         raise ValueError("Training with pose memory requires the frozen pose_encoder_init")
     with np.load(path, allow_pickle=False) as sidecar:
+        if "schema" not in sidecar or sidecar["schema"].item() != POSE_MEMORY_SCHEMA:
+            raise ValueError("Regenerate pose memory using the current RGB preprocessing")
         history = sidecar["history"]
         recorded = sidecar["encoder_scheme"].item() if "encoder_scheme" in sidecar else "calibrated"
         if recorded != scheme:
@@ -70,6 +73,13 @@ def read_sidecar(
     if history.ndim != 4 or history.shape[1:] != expected or history.dtype != np.float32:
         raise ValueError("Pose memory must contain float32 pose sets at both history ages")
     return torch.from_numpy(history)
+
+
+def rgb_float(image: Tensor) -> Tensor:
+    """Keep still-image floats in [0, 1] and convert raw video bytes once."""
+    if image.dtype == torch.uint8:
+        return image.float() / 255
+    return image.float()
 
 
 def _rgb_and_joints(rows):
@@ -125,7 +135,7 @@ def _predict_dataset(
             raise ValueError("Dataset frame indices are out of sequence")
         data = preprocess(
             {
-                **{key: batch[key].float().div_(255) for key in CAMERA_KEYS},
+                **{key: rgb_float(batch[key]) for key in CAMERA_KEYS},
                 JOINT_STATE: batch[JOINT_STATE],
             }
         )
@@ -168,7 +178,13 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=args.output.parent, delete=False) as temporary:
         try:
-            np.savez(temporary, history=history, encoder_sha256=digest, encoder_scheme=args.encoder)
+            np.savez(
+                temporary,
+                history=history,
+                encoder_sha256=digest,
+                encoder_scheme=args.encoder,
+                schema=POSE_MEMORY_SCHEMA,
+            )
             temporary.close()
             os.replace(temporary.name, args.output)
         finally:

@@ -29,7 +29,13 @@ def test_pose_memory_validates_cadence_and_frozen_source(tmp_path):
     pytest.importorskip("torch")
 
     from so101_diamond.cube_labels import POSE_SIZE
-    from so101_diamond.pose_memory import POSE_AGES, PoseMemory, read_sidecar, source_hash
+    from so101_diamond.pose_memory import (
+        POSE_AGES,
+        POSE_MEMORY_SCHEMA,
+        PoseMemory,
+        read_sidecar,
+        source_hash,
+    )
     from so101_diamond.scene import CUBE_COUNT
 
     with pytest.raises(ValueError, match="observation period dividing eight"):
@@ -39,7 +45,26 @@ def test_pose_memory_validates_cadence_and_frozen_source(tmp_path):
     sidecar = tmp_path / "history.npz"
     values = np.zeros((5, len(POSE_AGES), CUBE_COUNT, POSE_SIZE), dtype=np.float32)
     np.savez(sidecar, history=values, encoder_sha256=source_hash(encoder))
+    with pytest.raises(ValueError, match="Regenerate pose memory"):
+        read_sidecar(sidecar, encoder)
+    np.savez(
+        sidecar,
+        history=values,
+        encoder_sha256=source_hash(encoder),
+        schema=POSE_MEMORY_SCHEMA,
+    )
     np.testing.assert_array_equal(read_sidecar(sidecar, encoder).numpy(), values)
     encoder.write_bytes(b"new weights")
     with pytest.raises(ValueError, match="different pose encoder"):
         read_sidecar(sidecar, encoder)
+
+
+def test_rgb_float_preserves_already_normalized_still_images():
+    torch = pytest.importorskip("torch")
+
+    from so101_diamond.pose_memory import rgb_float
+
+    image = torch.tensor([0, 51, 128, 255], dtype=torch.uint8)
+    expected = image.float() / 255
+    torch.testing.assert_close(rgb_float(image), expected, atol=0, rtol=0)
+    torch.testing.assert_close(rgb_float(expected), expected, atol=0, rtol=0)
