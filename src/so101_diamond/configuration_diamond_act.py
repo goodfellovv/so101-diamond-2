@@ -26,6 +26,8 @@ class DiamondACTConfig(ACTConfig):
     active_phase_labels_path: str | None = None
     use_joint_history: bool = False
     joint_history_path: str | None = None
+    use_motion_macros: bool = False
+    motion_labels_path: str | None = None
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
 
@@ -65,11 +67,24 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("active_target_loss_weight must be nonnegative and finite")
         if self.pinch_loss_weight and not self.waypoint_loss_weight:
             raise ValueError("Pinch supervision requires the waypoint action head")
-        if self.use_joint_history and not self.waypoint_loss_weight:
-            raise ValueError("Joint history requires waypoint supervision")
+        if self.use_joint_history and self.residual_action_scale is None:
+            raise ValueError("Joint history requires a scale for joint changes")
         if self.joint_history_path and not self.use_joint_history:
             raise ValueError("joint_history_path requires use_joint_history")
 
+        if self.motion_labels_path and not self.use_motion_macros:
+            raise ValueError("motion_labels_path requires use_motion_macros")
+        if self.use_motion_macros and (
+            self.waypoint_loss_weight
+            or self.residual_action_scale is None
+            or self.action_modes != 1
+            or self.use_vae
+            or self.use_pose_memory
+            or self.temporal_ensemble_coeff is not None
+        ):
+            raise ValueError(
+                "Motion macros require a single macro head and variable-duration execution"
+            )
         if self.pose_memory_path and not self.use_pose_memory:
             raise ValueError("pose_memory_path requires use_pose_memory")
         if self.use_pose_memory:

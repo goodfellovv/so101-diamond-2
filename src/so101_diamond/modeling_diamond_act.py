@@ -17,6 +17,7 @@ from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
+from .macro_targets import MACRO_TARGET, MOTION_OUTPUT_SIZE
 from .pinch_kinematics import PinchKinematics
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
@@ -133,6 +134,9 @@ class DiamondACTPolicy(ACTPolicy):
         if config.waypoint_loss_weight:
             head = self.model.action_head
             self.model.action_head = nn.Linear(head.in_features, 2 * head.out_features + 1)
+        if config.use_motion_macros:
+            head = self.model.action_head
+            self.model.action_head = nn.Linear(head.in_features, MOTION_OUTPUT_SIZE)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -140,6 +144,7 @@ class DiamondACTPolicy(ACTPolicy):
             waypoint_labels_path=None,
             joint_history_path=None,
             active_phase_labels_path=None,
+            motion_labels_path=None,
             pose_memory_path=None,
         )
         scale = config.residual_action_scale
@@ -156,7 +161,9 @@ class DiamondACTPolicy(ACTPolicy):
         self.pose_encoder = make_pose_encoder(
             config.pose_encoder, config.robot_state_feature.shape[0], len(self.pose_camera_keys)
         )
-        self.pinch_kinematics = PinchKinematics() if config.pinch_loss_weight else None
+        self.pinch_kinematics = (
+            PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
+        )
         self.active_target = None
         if config.active_target_loss_weight:
             self.active_target = nn.Sequential(
@@ -317,6 +324,61 @@ class DiamondACTPolicy(ACTPolicy):
             stats["pinch_loss"] = pinch_loss.detach().item()
         return loss, stats
 
+    def _motion_loss(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+        if MACRO_TARGET not in batch:
+            raise ValueError("Motion supervision requires aligned motion_labels_path")
+        output, _ = self.model(
+            {**batch, OBS_IMAGES: [batch[key] for key in self.config.image_features]}
+        )
+        target = batch[MACRO_TARGET]
+        weight = target[..., -1]
+        count = weight.sum().clamp_min(1)
+        kind = target[..., :2].argmax(-1)
+        joint = kind == 0
+        cartesian = ~joint
+        command = output.float()
+        classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
+        errors = (command - target[..., :-1]).abs()
+        joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
+        joint_motion = joint_motion + 0.15 * errors[..., 17]
+        center = errors[..., 8:11].mean(-1) * 2
+        orientation = errors[..., 11:17].mean(-1)
+        cartesian_motion = center + orientation + 0.10 * errors[..., 19]
+        command_loss = (
+            (
+                classification
+                + joint_motion * joint
+                + cartesian_motion * cartesian
+                + 0.15 * errors[..., 18]
+            )
+            * weight
+        ).sum() / count
+        pinch_loss = self.pinch_kinematics.loss(
+            command[..., 2:8], target[..., 2:8], joint & (weight > 0)
+        )
+        return command_loss + 0.25 * pinch_loss, {
+            "motion_loss": command_loss.detach().item(),
+            "motion_kind_accuracy": (
+                ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
+            ).item(),
+        }
+
+    @torch.no_grad()
+    def predict_motion_chunk(self, batch: dict[str, Tensor]) -> Tensor:
+        if not self.config.use_motion_macros:
+            raise ValueError("This checkpoint predicts direct joint commands")
+        self.eval()
+        poses = self._estimate_poses(batch)
+        geometry, _ = self._geometry(batch, poses)
+        output, _ = self.model(
+            {
+                **batch,
+                OBS_ENV_STATE: geometry,
+                OBS_IMAGES: [batch[key] for key in self.config.image_features],
+            }
+        )
+        return output
+
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
             raise ValueError(
@@ -332,7 +394,9 @@ class DiamondACTPolicy(ACTPolicy):
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
-        if self.config.waypoint_loss_weight:
+        if self.config.use_motion_macros:
+            action_loss, stats = self._motion_loss(act_batch)
+        elif self.config.waypoint_loss_weight:
             action_loss, stats = self._waypoint_loss(act_batch)
         elif self.config.action_modes > 1:
             action_loss, stats = self._mode_loss(act_batch)
