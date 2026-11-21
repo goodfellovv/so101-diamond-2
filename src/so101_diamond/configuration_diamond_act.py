@@ -15,11 +15,21 @@ class DiamondACTConfig(ACTConfig):
     # Radians per model output unit, in the order of the dataset's joints.
     # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
     residual_action_scale: list[float] | None = None
+    action_modes: int = 1
+    mode_loss_weight: float = 0.15
 
     def __post_init__(self):
         super().__post_init__()
         if self.pose_loss_weight <= 0:
             raise ValueError("pose_loss_weight must be positive")
+
+        if self.action_modes < 1:
+            raise ValueError("action_modes must be positive")
+        if self.action_modes > 1:
+            if self.temporal_ensemble_coeff is not None:
+                raise ValueError("Action modes require chunk execution without temporal ensembling")
+            if not 0 < self.mode_loss_weight < math.inf:
+                raise ValueError("mode_loss_weight must be positive and finite")
 
         if self.residual_action_scale is not None:
             if not self.residual_action_scale or any(

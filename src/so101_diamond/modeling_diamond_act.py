@@ -6,7 +6,7 @@ from itertools import permutations
 import torch
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.policies.act.modeling_act import ACTPolicy
-from lerobot.utils.constants import ACTION, OBS_ENV_STATE, OBS_STATE
+from lerobot.utils.constants import ACTION, OBS_ENV_STATE, OBS_IMAGES, OBS_STATE
 from safetensors.torch import load_file
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -83,6 +83,11 @@ class DiamondACTPolicy(ACTPolicy):
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
         )
         super().__init__(model_config, **kwargs)
+        if config.action_modes > 1:
+            head = self.model.action_head
+            self.model.action_head = nn.Linear(
+                head.in_features, config.action_modes * (head.out_features + 1)
+            )
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(config, pose_encoder_init=None)
         scale = config.residual_action_scale
@@ -102,6 +107,37 @@ class DiamondACTPolicy(ACTPolicy):
             [batch[key] for key in self.config.image_features], batch[OBS_STATE]
         )
 
+    def _unpack_modes(self, output: Tensor) -> tuple[Tensor, Tensor]:
+        modes = self.config.action_modes
+        chunks = output[..., :-modes].unflatten(-1, (modes, -1)).transpose(1, 2)
+        # The first decoder token scores the entire mode through decoder self-attention.
+        return chunks, output[:, 0, -modes:]
+
+    def _mode_loss(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+        output, (mu, log_variance) = self.model(
+            {**batch, OBS_IMAGES: [batch[key] for key in self.config.image_features]}
+        )
+        chunks, logits = self._unpack_modes(output)
+        valid = ~batch["action_is_pad"]
+        errors = (chunks - batch[ACTION].unsqueeze(1)).abs()
+        errors = errors.masked_fill(~valid[:, None, :, None], 0)
+        valid_dims = valid.sum(dim=1, keepdim=True) * chunks.shape[-1]
+        scores = errors.sum(dim=(2, 3)) / valid_dims.clamp_min(1)
+        best_score, best_mode = scores.min(dim=1)
+        has_target = valid_dims[:, 0] > 0
+        count = has_target.sum().clamp_min(1)
+        action_loss = (best_score * has_target).sum() / count
+        mode_errors = F.cross_entropy(logits, best_mode, reduction="none")
+        mode_loss = (mode_errors * has_target).sum() / count
+
+        loss = action_loss + self.config.mode_loss_weight * mode_loss
+        stats = {"l1_loss": action_loss.detach().item(), "mode_loss": mode_loss.detach().item()}
+        if mu is not None and log_variance is not None:
+            kld = (-0.5 * (1 + log_variance - mu.square() - log_variance.exp())).sum(-1).mean()
+            loss = loss + self.config.kl_weight * kld
+            stats["kld_loss"] = kld.detach().item()
+        return loss, stats
+
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
             raise ValueError(
@@ -113,7 +149,10 @@ class DiamondACTPolicy(ACTPolicy):
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
-        action_loss, stats = super().forward(act_batch)
+        if self.config.action_modes > 1:
+            action_loss, stats = self._mode_loss(act_batch)
+        else:
+            action_loss, stats = super().forward(act_batch)
         pose_loss = self.pose_encoder.loss(poses, batch[CUBE_POSE])
         return action_loss + self.config.pose_loss_weight * pose_loss, {
             **stats,
@@ -125,6 +164,10 @@ class DiamondACTPolicy(ACTPolicy):
         self.eval()
         poses = self._estimate_poses(batch)
         actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        if self.config.action_modes > 1:
+            chunks, logits = self._unpack_modes(actions)
+            rows = torch.arange(len(chunks), device=chunks.device)
+            actions = chunks[rows, logits.argmax(dim=1)]
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
             actions = actions * self.residual_action_scale + anchor
