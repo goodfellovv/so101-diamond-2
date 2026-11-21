@@ -23,7 +23,8 @@ class StagedSim(DiamondSim):
         turn = rng.uniform(-7.0, 7.0, len(xy))
         order = rng.permutation(len(xy))
         positions = np.column_stack((xy, np.full(len(xy), HALF_CUBE + 0.0005)))
-        rotations = self.goal_rotations * Rotation.from_euler("z", turn, degrees=True)
+        yaw = Rotation.from_rotvec(np.deg2rad(turn[:, None]) * [0, 0, 1])
+        rotations = self.goal_rotations * yaw
         layout = replace(
             nominal,
             positions=positions[order],
