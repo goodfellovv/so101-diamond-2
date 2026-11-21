@@ -28,6 +28,9 @@ FACE_ROTATIONS = Rotation.from_euler(
 )
 POSITION_TOLERANCE = 0.0025
 ANGLE_TOLERANCE = np.deg2rad(8)
+MAX_SEAM = 0.003
+NEIGHBORS = np.array([[0, 1], [3, 2], [0, 3], [1, 2]])
+SEAM_AXES = np.array([0, 0, 1, 1])
 HOLD_STEPS = 15
 
 
@@ -177,12 +180,25 @@ class DiamondSim:
         positions = self.cube_positions
         distances = np.linalg.norm(positions[:, None, :2] - GOAL_XY[None], axis=2)
         cubes, slots = linear_sum_assignment(distances)
-        rotations = (self.goal_rotations[slots].inv() * self.cube_rotations[cubes]).magnitude()
+        orientation = self.cube_rotations
+        rotations = (self.goal_rotations[slots].inv() * orientation[cubes]).magnitude()
         if (
             np.any(distances[cubes, slots] > POSITION_TOLERANCE)
             or np.any(rotations > ANGLE_TOLERANCE)
             or np.any(np.abs(positions[:, 2] - HALF_CUBE) > 0.002)
         ):
+            return False
+
+        ordered = cubes[np.argsort(slots)]
+        left, right = ordered[NEIGHBORS].T
+        radii = HALF_CUBE * np.abs(orientation.as_matrix()).sum(axis=2)
+        seams = (
+            positions[right, SEAM_AXES]
+            - positions[left, SEAM_AXES]
+            - radii[right, SEAM_AXES]
+            - radii[left, SEAM_AXES]
+        )
+        if np.any(seams > MAX_SEAM):
             return False
 
         # Success requires a released and settled assembly.

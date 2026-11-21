@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -28,6 +29,14 @@ class GoalTest(unittest.TestCase):
 
     def test_blue_up_with_one_wrong_corner_is_a_failure(self):
         self.set_goal(np.arange(4), turn_first=True)
+        self.assertFalse(self.sim.goal_reached())
+
+    def test_centers_in_tolerance_with_a_wide_seam_are_a_failure(self):
+        self.set_goal(np.arange(4))
+        layout = self.sim.layout
+        positions = layout.positions.copy()
+        positions[:, 0] += 0.002 * np.array([-1, 1, 1, -1])
+        self.sim.set_layout(replace(layout, positions=positions))
         self.assertFalse(self.sim.goal_reached())
 
     def test_reset_is_reproducible(self):
