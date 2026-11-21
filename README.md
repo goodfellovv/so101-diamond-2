@@ -71,3 +71,22 @@ MUJOCO_GL=egl python -m so101_diamond.pretrain_vision outputs/pose_encoder.safet
 ```
 
 Конфигурация `act.json` остаётся доступной для сравнения с обычным ACT.
+
+## Эксперимент ACT с промежуточными целями
+
+В конфигурации `pose_act_waypoint.json` ACT дополнительно предсказывает положение
+суставов в конце текущего движения и число команд до него. Модель использует
+предсказанную цель для интерполяции и обучает поправку для каждого шага.
+Чтобы разметить готовый датасет, укажите в `PYTHONPATH` каталог `src` той
+версии проекта, которая записала демонстрации. Скрипт сохраняет метки после
+последовательной сверки команд и индексов с датасетом.
+
+```bash
+PYTHONPATH=/path/to/recording-revision/src OPENBLAS_NUM_THREADS=1 \
+  python src/so101_diamond/waypoint_labels.py data/demos outputs/waypoints.npy --workers 8
+python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
+  --policy.waypoint_labels_path=outputs/waypoints.npy
+```
+
+При исполнении используются предсказанные цели и поправки. Файл меток нужен
+для обучения и возобновления обучения.
