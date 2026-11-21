@@ -116,3 +116,26 @@ python -m so101_diamond.joint_history data/demos outputs/joint-history.npy
 Вторая содержит фазу демонстратора по перечислению `TaskPhase`. Непосредственный
 захват получает фазу `PICK` и при развороте, и при размещении кубика.
 Для генерации одних только фаз опустите позиционный путь к меткам положения.
+
+## Эксперимент ACT с памятью поз кубиков
+
+Калиброванный зрительный энкодер оценивает позы кубиков по RGB и положениям
+суставов. Вариант с памятью добавляет в ACT оценки за 16 и 8 шагов до текущего
+кадра. В начале эпизода используется самая ранняя доступная оценка. Память
+очищается при сбросе эпизода. Интервал между запросами ACT должен делить
+восемь шагов без остатка.
+
+```bash
+python -m so101_diamond.pose_memory data/demos outputs/calibrated.safetensors \
+  outputs/pose-memory.npz --batch-size 128 --workers 4
+python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
+  --policy.waypoint_labels_path=outputs/waypoints.npy \
+  --policy.pose_encoder=calibrated --policy.imagenet_rgb=true \
+  --policy.pose_encoder_init=outputs/calibrated.safetensors \
+  --policy.use_pose_memory=true --policy.pose_memory_path=outputs/pose-memory.npz \
+  --dataset.image_transforms.enable=false
+```
+
+Файл памяти получают из записанных RGB-кадров и углов суставов теми же весами,
+которые заморожены при обучении. При оценке ACT сохраняет оценки из уже
+обработанных кадров.

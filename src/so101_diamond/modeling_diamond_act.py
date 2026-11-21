@@ -1,5 +1,6 @@
 """Condition LeRobot ACT on cube poses inferred by a neural network."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from itertools import permutations
 
@@ -16,6 +17,7 @@ from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .pinch_kinematics import PinchKinematics
+from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
@@ -110,6 +112,8 @@ class DiamondACTPolicy(ACTPolicy):
         geometry_size = CUBE_COUNT * POSE_SIZE
         if config.use_joint_history:
             geometry_size += len(HISTORY_AGES) * config.robot_state_feature.shape[0]
+        if config.use_pose_memory:
+            geometry_size += len(POSE_AGES) * CUBE_COUNT * POSE_SIZE
         target_input_size = geometry_size + config.robot_state_feature.shape[0]
         target_logits = CUBE_COUNT + 1 + len(TaskPhase)
         if config.active_target_loss_weight:
@@ -134,6 +138,7 @@ class DiamondACTPolicy(ACTPolicy):
             waypoint_labels_path=None,
             joint_history_path=None,
             active_phase_labels_path=None,
+            pose_memory_path=None,
         )
         scale = config.residual_action_scale
         self.register_buffer(
@@ -157,9 +162,34 @@ class DiamondACTPolicy(ACTPolicy):
             )
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_init(load_file(config.pose_encoder_init))
+        self._pose_memory = None
+        if config.use_pose_memory:
+            self.pose_encoder.eval().requires_grad_(False)
+            period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
+            self._pose_memory = PoseMemory(period)
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if self.config.use_pose_memory:
+            self.pose_encoder.eval()
+        return self
+
+    def reset(self):
+        super().reset()
+        memory = getattr(self, "_pose_memory", None)
+        if memory is not None:
+            memory.reset()
+
+    def _pose_precision(self, batch: dict[str, Tensor]):
+        if self.config.use_pose_memory:
+            return torch.autocast(device_type=batch[OBS_STATE].device.type, enabled=False)
+        return nullcontext()
 
     def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
-        return self.pose_encoder([batch[key] for key in self.pose_camera_keys], batch[OBS_STATE])
+        with self._pose_precision(batch):
+            return self.pose_encoder(
+                [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE]
+            )
 
     def _geometry(
         self, batch: dict[str, Tensor], poses: Tensor
@@ -170,6 +200,10 @@ class DiamondACTPolicy(ACTPolicy):
                 raise ValueError("Joint history is required for this checkpoint")
             delta = batch[JOINT_HISTORY] - batch[OBS_STATE].unsqueeze(1)
             geometry = torch.cat((geometry, (delta / self.residual_action_scale).flatten(1)), dim=1)
+        if self.config.use_pose_memory:
+            if POSE_HISTORY not in batch:
+                raise ValueError("Pose memory training requires a matching pose_memory_path")
+            geometry = torch.cat((geometry, batch[POSE_HISTORY].flatten(1)), dim=1)
         if self.active_target is None:
             return geometry, None
 
@@ -286,9 +320,10 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError(
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
             )
-        poses, pose_loss = self.pose_encoder.predict_with_loss(
-            [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
-        )
+        with self._pose_precision(batch):
+            poses, pose_loss = self.pose_encoder.predict_with_loss(
+                [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
+            )
         geometry, target_logits = self._geometry(batch, poses)
         act_batch = {**batch, OBS_ENV_STATE: geometry}
         if self.residual_action_scale is not None:
@@ -316,9 +351,18 @@ class DiamondACTPolicy(ACTPolicy):
         return loss, stats
 
     @torch.no_grad()
-    def predict_action_chunk(self, batch: dict[str, Tensor]) -> Tensor:
+    def predict_action_chunk(
+        self,
+        batch: dict[str, Tensor],
+        *,
+        pose_memory: PoseMemory | None = None,
+        pose_slots: list[int] | None = None,
+    ) -> Tensor:
         self.eval()
         poses = self._estimate_poses(batch)
+        if self._pose_memory is not None:
+            memory = self._pose_memory if pose_memory is None else pose_memory
+            batch = {**batch, POSE_HISTORY: memory.update(poses, pose_slots)}
         geometry, _ = self._geometry(batch, poses)
         actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: geometry})
         if self.config.waypoint_loss_weight:

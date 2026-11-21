@@ -11,6 +11,7 @@ from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
+from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
@@ -26,13 +27,14 @@ def _rgb_stats(config, dataset_stats):
 
 
 def _batch_with_training_labels(
-    batch, waypoint_labels=None, joint_history=None, active_phases=None
+    batch, waypoint_labels=None, joint_history=None, active_phases=None, pose_memory=None
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
         transition[TransitionKey.COMPLEMENTARY_DATA][CUBE_POSE] = batch[CUBE_POSE]
     if "index" in batch and any(
-        labels is not None for labels in (waypoint_labels, joint_history, active_phases)
+        labels is not None
+        for labels in (waypoint_labels, joint_history, active_phases, pose_memory)
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
         if waypoint_labels is not None:
@@ -43,6 +45,8 @@ def _batch_with_training_labels(
             ]
         if joint_history is not None:
             transition[TransitionKey.OBSERVATION][JOINT_HISTORY] = joint_history[indices]
+        if pose_memory is not None:
+            transition[TransitionKey.OBSERVATION][POSE_HISTORY] = pose_memory[indices]
     observation = transition[TransitionKey.OBSERVATION]
     history = observation.get(JOINT_HISTORY) if observation is not None else None
     if history is not None and history.ndim == 2:
@@ -84,11 +88,20 @@ def _use_training_labels(preprocessor, config):
         ):
             raise ValueError("Active phase labels contain an unknown body or phase ID")
         active_phases = torch.from_numpy(array)
+    pose_memory = None
+    if config.pose_memory_path is not None:
+        pose_memory = read_sidecar(config.pose_memory_path, config.pose_encoder_init)
+        if any(
+            feature is not None and len(pose_memory) != len(feature)
+            for feature in (labels, history, active_phases)
+        ):
+            raise ValueError("Pose memory must cover the same dataset as other sidecars")
     preprocessor.to_transition = partial(
         _batch_with_training_labels,
         waypoint_labels=labels,
         joint_history=history,
         active_phases=active_phases,
+        pose_memory=pose_memory,
     )
 
 

@@ -27,14 +27,17 @@ class JointHistory:
         return np.stack([self._states[max(-len(self._states), -age - 1)] for age in HISTORY_AGES])
 
 
-def _past_states(states: np.ndarray, episodes: np.ndarray) -> np.ndarray:
+def _past_indices(episodes: np.ndarray, ages: tuple[int, ...]) -> np.ndarray:
     starts = np.flatnonzero(np.r_[True, episodes[1:] != episodes[:-1]])
     if not np.array_equal(episodes[starts], np.arange(len(starts))):
         raise ValueError("Dataset episode indices must follow consecutive frames")
-    frame_ids = np.arange(len(states))
+    frame_ids = np.arange(len(episodes))
     first_frames = starts[episodes]
-    past = np.maximum(frame_ids[:, None] - np.asarray(HISTORY_AGES), first_frames[:, None])
-    return states[past]
+    return np.maximum(frame_ids[:, None] - np.asarray(ages), first_frames[:, None])
+
+
+def _past_states(states: np.ndarray, episodes: np.ndarray) -> np.ndarray:
+    return states[_past_indices(episodes, HISTORY_AGES)]
 
 
 def _read_dataset(root: Path) -> tuple[np.ndarray, np.ndarray]:

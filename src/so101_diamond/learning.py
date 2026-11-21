@@ -272,6 +272,8 @@ def _load_batch_policy(
     import torch
     from lerobot.policies.act.modeling_act import ACTTemporalEnsembler
 
+    from .pose_memory import PoseMemory
+
     policy, preprocess, postprocess = _load_act(checkpoint, device)
     config = policy.config
     coefficient = config.temporal_ensemble_coeff
@@ -281,9 +283,14 @@ def _load_batch_policy(
         else []
     )
 
+    period = 1 if coefficient is not None else config.n_action_steps
+    pose_memory = PoseMemory(period) if getattr(config, "use_pose_memory", False) else None
+
     def reset_slot(slot: int) -> None:
         if ensembles:
             ensembles[slot].reset()
+        if pose_memory is not None:
+            pose_memory.reset(slot)
 
     @torch.inference_mode()
     def predict(observations: list[Observation], active_slots: list[int]) -> np.ndarray:
@@ -293,7 +300,13 @@ def _load_batch_policy(
             if key.startswith("observation.images."):
                 tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
             batch[key] = tensor
-        chunks = policy.predict_action_chunk(preprocess(batch))
+        processed = preprocess(batch)
+        if pose_memory is None:
+            chunks = policy.predict_action_chunk(processed)
+        else:
+            chunks = policy.predict_action_chunk(
+                processed, pose_memory=pose_memory, pose_slots=active_slots
+            )
         if ensembles:
             actions = [
                 ensembles[slot].update(chunk.unsqueeze(0))
