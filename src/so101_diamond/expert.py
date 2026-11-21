@@ -5,7 +5,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from .scene import GOAL_XY, HALF_CUBE
+from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS
 from .sim import FPS, HOLD_STEPS, HOME, DiamondSim
 
 OPEN = 0.43
@@ -14,6 +14,11 @@ RELEASE = 0.33
 UP = np.array([0.0, 0.0, 1.0])
 CLEARANCE = 0.078
 GRASP_HEIGHT = 0.020
+STAGING_OFFSET = np.array([0.007, 0.010])
+PAD_EDGE_REACH = 0.008
+FIXED_PAD_OFFSET = 0.0165
+NOMINAL_PAD_DISTANCE = 0.034
+PAD_DISTANCE_PER_RADIAN = 0.074
 TURN_XY = np.array([0.294, 0.148])
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
@@ -90,10 +95,12 @@ class Expert:
         joints = self._solve(pos, rotation, self.target[:5])
         self._move(np.r_[joints, self.target[-1]], settle=settle)
 
-    def _line(self, position: np.ndarray, orientation: Rotation, settle: int = 2) -> None:
+    def _line(
+        self, position: np.ndarray, orientation: Rotation, settle: int = 2, speed: float = 0.15
+    ) -> None:
         """Move along a straight Cartesian segment near the table."""
         start = self.sim.data.site_xpos[self.site].copy()
-        steps = max(2, int(np.ceil(np.linalg.norm(position - start) * FPS / 0.15)))
+        steps = max(2, int(np.ceil(np.linalg.norm(position - start) * FPS / speed)))
         for fraction in np.linspace(0, 1, steps + 1)[1:]:
             joints = self._solve(
                 start + fraction * (position - start), orientation, self.target[:5]
@@ -138,16 +145,12 @@ class Expert:
             try:
                 above = self._solve(np.r_[pick_pos[:2], CLEARANCE], pick_frame, initial)
                 self._solve(pick_pos, pick_frame, above)
-                place = self._solve(np.r_[GOAL_XY[slot], CLEARANCE], predicted_place, above)
+                place = self._solve(
+                    np.r_[self._staging_xy(slot), CLEARANCE], predicted_place, above
+                )
             except ExpertFailure:
                 continue
             score = np.max(np.abs(above - initial)) + 0.5 * np.max(np.abs(place - above))
-            axis_xy = predicted_place.as_matrix()[:2, 0]
-            along = (GOAL_XY[:slot] - GOAL_XY[slot]) @ axis_xy
-            if np.any(np.abs(along) > 0.024):
-                score += 15
-            if np.any(along > 0.024):
-                score -= 6
             options.append((score, pick_frame))
         if not options:
             raise ExpertFailure(f"No feasible top-down grasp for cube {idx}")
@@ -165,21 +168,13 @@ class Expert:
                 break
         desired = self.sim.goal_rotations[slot] * rotation.inv()
         orient = gripper_frame(desired.as_matrix()[:, 0])
-        xy = self._placement_xy(slot)
+        xy = self._staging_xy(slot)
         self._pose(np.r_[xy, CLEARANCE] - orient.apply(offset), orient)
         offset, rotation = self._held_pose(idx)
         desired = self.sim.goal_rotations[slot] * rotation.inv()
         orient = gripper_frame(desired.as_matrix()[:, 0])
         self._pose(np.r_[xy, 0.052] - orient.apply(offset), orient)
-        axis = orient.as_matrix()[:2, 0]
-        neighbors = GOAL_XY[:slot] - GOAL_XY[slot]
-        neighbor_in_jaw_path = np.any(
-            (np.abs(neighbors @ axis) < 0.038)
-            & (np.abs(neighbors @ np.array([-axis[1], axis[0]])) < 0.023)
-        )
-        height = 0.033 if neighbor_in_jaw_path else HALF_CUBE + 0.0005
-        drop_xy = xy - (0.0043 * axis if neighbor_in_jaw_path else 0)
-        release_point = np.r_[drop_xy, height] - orient.apply(offset)
+        release_point = np.r_[xy, HALF_CUBE + 0.0005] - orient.apply(offset)
         self._line(release_point, orient, settle=5)
         self._gripper(RELEASE, settle=4)
         escape = release_point - 0.003 * orient.as_matrix()[:, 0]
@@ -196,46 +191,42 @@ class Expert:
                 self._turn_blue_up(idx)
             self._place(idx, slot)
             self.placed.append(idx)
-        if not self.sim.goal_reached():
-            self._tighten()
+        for _ in range(2):
+            for axis, side in ((1, -1), (1, 1), (0, -1), (0, 1)):
+                self._push_pair(axis, side)
+            if self.sim.goal_reached():
+                break
         self._gripper(OPEN, settle=HOLD_STEPS)
         return self.sim.succeeded
 
-    def _placement_xy(self, slot: int) -> np.ndarray:
-        center = GOAL_XY[slot].copy()
-        for prior_slot, idx in enumerate(self.placed):
-            direction = GOAL_XY[slot] - GOAL_XY[prior_slot]
-            if np.count_nonzero(np.abs(direction) > 0.001) != 1:
-                continue
-            axis = int(np.argmax(np.abs(direction)))
-            sign = np.sign(direction[axis])
-            projected_extent = (
-                HALF_CUBE * np.abs(self.sim.cube_rotations[idx].as_matrix()[axis]).sum()
-            )
-            neighbor_edge = sign * self.sim.cube_positions[idx, axis] + projected_extent
-            clearance = max(0, neighbor_edge + HALF_CUBE + 0.0008 - sign * center[axis])
-            center[axis] += sign * clearance
-        return center
+    @staticmethod
+    def _staging_xy(slot: int) -> np.ndarray:
+        return GOAL_XY[slot] + STAGING_OFFSET * QUADRANTS[slot]
 
-    def _tighten(self) -> None:
-        goal_center = GOAL_XY.mean(axis=0)
-        for slot, idx in enumerate(self.placed):
-            sides = np.sign(GOAL_XY[slot] - goal_center)
-            for axis, side in enumerate(sides):
-                cube_xy = self.sim.cube_positions[idx, :2].copy()
-                error = side * (cube_xy[axis] - GOAL_XY[slot, axis])
-                if not 0.0017 < error < 0.012:
-                    continue
-                outward = np.zeros(3)
-                outward[axis] = side
-                orient = gripper_frame(outward)
-                start = np.r_[cube_xy, GRASP_HEIGHT] + (HALF_CUBE + 0.020) * outward
-                finish = start - (error + 0.0006) * outward
-                self._pose(np.r_[start[:2], CLEARANCE], orient)
-                self._gripper(CLOSED)
-                self._pose(start, orient)
-                self._pose(finish, orient)
-                self._pose(np.r_[finish[:2], CLEARANCE], orient)
+    def _push_pair(self, axis: int, side: int) -> None:
+        """Close the gap by pushing a pair with the two pads from outside."""
+        paired = np.asarray(self.placed)[QUADRANTS[:, axis] == side]
+        positions = self.sim.cube_positions[paired]
+        cross_axis = 1 - axis
+        axes = np.eye(3)
+        orientation = gripper_frame(axes[cross_axis])
+        pad_distance = HALF_CUBE + PAD_EDGE_REACH
+        centers = positions[:, cross_axis]
+        gap = abs(centers[1] - centers[0])
+        opening = 0.20 + (gap - NOMINAL_PAD_DISTANCE) / PAD_DISTANCE_PER_RADIAN
+        self._gripper(float(np.clip(opening, 0.13, 0.45)))
+        start = np.r_[GOAL_CENTER, HALF_CUBE + 0.001]
+        start[cross_axis] = centers.min() + FIXED_PAD_OFFSET
+        start[axis] = side * (max(side * positions[:, axis]) + pad_distance + 0.003)
+        finish = start.copy()
+        goal_extent = abs(GOAL_XY[0, axis] - GOAL_CENTER[axis])
+        finish[axis] = GOAL_CENTER[axis] + side * (goal_extent + pad_distance)
+        retreat = 0.003 * side * axes[axis]
+        self._pose(np.r_[start[:2], CLEARANCE], orientation)
+        self._line(start, orientation)
+        self._line(finish, orientation, speed=0.05)
+        self._line(finish + retreat, orientation)
+        self._line(np.r_[(finish + retreat)[:2], CLEARANCE], orientation)
 
     def _turn_blue_up(self, idx: int) -> None:
         for _ in range(2):
