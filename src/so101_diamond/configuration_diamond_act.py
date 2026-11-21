@@ -27,6 +27,7 @@ class DiamondACTConfig(ACTConfig):
     use_joint_history: bool = False
     joint_history_path: str | None = None
     use_goal_geometry: bool = False
+    use_phase_heads: bool = False
     use_motion_macros: bool = False
     motion_labels_path: str | None = None
     use_pose_memory: bool = False
@@ -77,6 +78,12 @@ class DiamondACTConfig(ACTConfig):
             self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY
         ):
             raise ValueError("Goal geometry requires joint angles in radians")
+        if self.use_phase_heads and (
+            self.active_target_loss_weight <= 0
+            or not (self.waypoint_loss_weight or self.use_motion_macros)
+            or self.action_modes != 1
+        ):
+            raise ValueError("Phase heads require phase supervision and a waypoint or macro head")
         if self.motion_labels_path and not self.use_motion_macros:
             raise ValueError("motion_labels_path requires use_motion_macros")
         if self.use_motion_macros and (

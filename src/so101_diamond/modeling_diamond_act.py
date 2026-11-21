@@ -140,6 +140,9 @@ class DiamondACTPolicy(ACTPolicy):
         if config.use_motion_macros:
             head = self.model.action_head
             self.model.action_head = nn.Linear(head.in_features, MOTION_OUTPUT_SIZE)
+        if config.use_phase_heads:
+            head = self.model.action_head
+            self.model.action_head = nn.Linear(head.in_features, head.out_features * len(TaskPhase))
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -286,6 +289,18 @@ class DiamondACTPolicy(ACTPolicy):
             stats["kld_loss"] = kld.detach().item()
         return loss, stats
 
+    def _route(self, output: Tensor, phase: Tensor) -> Tensor:
+        group = output.unflatten(-1, (len(TaskPhase), -1))
+        rows = torch.arange(len(group), device=output.device)
+        return group[rows, :, phase]
+
+    def _route_training(self, output: Tensor, batch: dict[str, Tensor]) -> Tensor:
+        if not self.config.use_phase_heads:
+            return output
+        if ACTIVE_PHASE_LABEL not in batch:
+            raise ValueError("Phase-specific heads need aligned phase labels")
+        return self._route(output, batch[ACTIVE_PHASE_LABEL][:, 1].long())
+
     def _waypoint_chunk(self, output: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         joints = self.config.action_feature.shape[0]
         residuals = output[..., :joints]
@@ -303,7 +318,7 @@ class DiamondACTPolicy(ACTPolicy):
         output, _ = self.model(
             {**batch, OBS_IMAGES: [batch[key] for key in self.config.image_features]}
         )
-        actions, waypoint, log_duration = self._waypoint_chunk(output)
+        actions, waypoint, log_duration = self._waypoint_chunk(self._route_training(output, batch))
         valid = ~batch["action_is_pad"]
         errors = (actions - batch[ACTION]).abs().masked_fill(~valid[..., None], 0)
         action_loss = errors.sum() / (valid.sum() * actions.shape[-1]).clamp_min(1)
@@ -345,7 +360,7 @@ class DiamondACTPolicy(ACTPolicy):
         kind = target[..., :2].argmax(-1)
         joint = kind == 0
         cartesian = ~joint
-        command = output.float()
+        command = self._route_training(output, batch).float()
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
         joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
@@ -378,7 +393,7 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
         poses = self._estimate_poses(batch)
-        geometry, _ = self._geometry(batch, poses)
+        geometry, selection = self._geometry(batch, poses)
         output, _ = self.model(
             {
                 **batch,
@@ -386,6 +401,8 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.config.use_phase_heads:
+            output = self._route(output, selection[1].argmax(-1))
         return output
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
@@ -438,8 +455,10 @@ class DiamondACTPolicy(ACTPolicy):
         if self._pose_memory is not None:
             memory = self._pose_memory if pose_memory is None else pose_memory
             batch = {**batch, POSE_HISTORY: memory.update(poses, pose_slots)}
-        geometry, _ = self._geometry(batch, poses)
+        geometry, selection = self._geometry(batch, poses)
         actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: geometry})
+        if self.config.use_phase_heads:
+            actions = self._route(actions, selection[1].argmax(-1))
         if self.config.waypoint_loss_weight:
             actions, _, _ = self._waypoint_chunk(actions)
         elif self.config.action_modes > 1:
