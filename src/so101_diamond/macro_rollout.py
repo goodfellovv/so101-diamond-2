@@ -12,7 +12,7 @@ import numpy as np
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
-from .motion import CartesianLine, JointMove, Motion, MotionController, MotionFailure
+from .motion import SPEED, CartesianLine, JointMove, Motion, MotionController, MotionFailure
 from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
 MOTION_OUTPUT_SIZE = 20
@@ -45,7 +45,7 @@ def decode_motion(values: np.ndarray, limits: np.ndarray, remaining: int) -> Mot
         raise ValueError("Missing independent predicted second orientation axis")
     y = y / y_norm
     frame = np.column_stack((x, y, np.cross(x, y)))
-    speed = float(np.exp(np.clip(values[19], np.log(0.01), 0.0)))
+    speed = float(np.exp(np.clip(values[19], np.log(0.01), np.log(0.20))))
     return CartesianLine(position, frame, speed, int(settle))
 
 
@@ -130,7 +130,12 @@ class _MacroRollout(_Rollout):
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining)
-        if isinstance(motion, CartesianLine):
+        if isinstance(motion, JointMove):
+            # Preserve the arm's nominal velocity for uncertain duration predictions.
+            span = np.max(np.abs(motion.target - self.last_command) / SPEED)
+            minimum_steps = int(np.ceil(span * FPS * 1.5))
+            motion = JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
+        else:
             # Bound allocation for malformed predictions before creating interpolation ticks.
             distance = np.linalg.norm(motion.position - self._read_pinch())
             if distance * FPS > max(10_000, remaining) * motion.speed:
