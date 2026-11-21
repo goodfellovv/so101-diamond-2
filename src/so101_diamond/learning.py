@@ -174,7 +174,14 @@ def collect(
                 if not done:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
-                accepted.append({"seed": seed, "group": name, "steps": len(actions)})
+                accepted.append(
+                    {
+                        "seed": seed,
+                        "group": name,
+                        "steps": len(actions),
+                        "arm_profile": sim.layout.arm_profile,
+                    }
+                )
                 print(f"recorded {len(accepted)}/{episodes}, {name}, seed {seed}", flush=True)
         finally:
             if dataset is not None:
@@ -302,6 +309,7 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
     return {
         "seed": seed,
         "group": group,
+        "arm_profile": sim.layout.arm_profile,
         "success": success,
         "steps": steps,
         **sim.goal_pose_metrics(),
@@ -419,6 +427,11 @@ def evaluate(
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
             for name in groups
             if (selected := [ep for ep in results if ep["group"] == name])
+        },
+        "arm_profiles": {
+            name: _summary(sum(ep["success"] for ep in selected), len(selected))
+            for name in sorted({ep["arm_profile"] for ep in results})
+            if (selected := [ep for ep in results if ep["arm_profile"] == name])
         },
         "episodes": results,
     }

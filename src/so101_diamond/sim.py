@@ -1,6 +1,6 @@
 """State reset, RGB observations, servo commands and task success in MuJoCo."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import mujoco
 import numpy as np
@@ -20,6 +20,7 @@ from .scene import (
 FPS = 20
 IMAGE_SIZE = 144
 HOME = np.array([0.0, -0.60, 1.02, 0.70, 0.0, 0.65])
+ARM_OFFSETS = np.array([0.65, 0.37, 0.43, 0.60, 1.40, 0.36])
 FACE_NAMES = ("blue_up", "blue_down", "blue_side")
 FACE_ROTATIONS = Rotation.from_euler(
     "xyz",
@@ -43,6 +44,7 @@ class Layout:
     positions: np.ndarray
     rotations: Rotation
     faces: np.ndarray
+    arm_profile: str = "nominal"
 
     @property
     def group(self) -> str:
@@ -140,7 +142,29 @@ class DiamondSim:
             self.renderer.close()
 
     def reset(self, seed: int, group: str = "mixed") -> None:
-        self.set_layout(sample_layout(seed, group))
+        layout = sample_layout(seed, group)
+        if seed % 2:
+            layout = self._expanded_arm_pose(layout, seed)
+        self.set_layout(layout)
+
+    def _expanded_arm_pose(self, layout: Layout, seed: int) -> Layout:
+        rng = np.random.default_rng(seed + 19_000_000)
+        background = (0, *self.cubes)
+        for _ in range(30):
+            offset = rng.uniform(-ARM_OFFSETS, ARM_OFFSETS)
+            if np.max(np.abs(offset[[0, 4]])) < 0.55:
+                continue
+            arm = np.clip(layout.arm + offset, self.limits[:, 0], self.limits[:, 1])
+            candidate = replace(layout, arm=arm, arm_profile="expanded")
+            self.set_layout(candidate, settle_steps=0)
+            if not 0.047 < self.data.site("pinch").xpos[2] < 0.22:
+                continue
+            if all(
+                all(body in background for body in self.model.geom_bodyid[[c.geom1, c.geom2]])
+                for c in self.data.contact
+            ):
+                return candidate
+        return layout
 
     def set_layout(self, layout: Layout, *, settle_steps: int = 8) -> None:
         self.layout = layout

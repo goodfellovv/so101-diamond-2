@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from so101_diamond.scene import GOAL_XY, GOAL_YAW, HALF_CUBE
-from so101_diamond.sim import HOME, DiamondSim, Layout
+from so101_diamond.sim import HOME, DiamondSim, Layout, sample_layout
 
 
 class GoalTest(unittest.TestCase):
@@ -49,3 +49,12 @@ class GoalTest(unittest.TestCase):
         self.sim.reset(392, "blue_up")
         self.sim.reset(72, "blue_down")
         np.testing.assert_array_equal(self.sim.data.qpos, reference)
+
+    def test_expanded_initial_arm_pose_is_reproducible(self):
+        self.sim.reset(12101, "blue_up")
+        self.assertEqual(self.sim.layout.arm_profile, "expanded")
+        nominal = sample_layout(12101, "blue_up").arm
+        actual = self.sim.layout.arm.copy()
+        self.assertGreaterEqual(np.max(np.abs(actual[[0, 4]] - nominal[[0, 4]])), 0.55)
+        self.sim.reset(12101, "blue_up")
+        np.testing.assert_array_equal(self.sim.layout.arm, actual)
