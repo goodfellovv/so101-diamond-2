@@ -41,9 +41,11 @@ class Demonstration(NamedTuple):
     failure: str
 
 
-def _plan(sim: DiamondSim, seed: int, group: str, *, domain: str = "grid") -> Demonstration:
+def _plan(
+    sim: DiamondSim, seed: int, group: str, *, domain: str = "grid", teacher: type[Expert] = Expert
+) -> Demonstration:
     sim.reset(seed, group, domain=domain)
-    expert = Expert(sim)
+    expert = teacher(sim)
     try:
         success = expert.run()
     except ExpertFailure as error:
@@ -68,28 +70,36 @@ def demonstrations(
 _worker_sim: DiamondSim | None = None
 
 
-def _start_worker() -> None:
+def _start_worker(simulation: type[DiamondSim]) -> None:
     global _worker_sim
-    _worker_sim = DiamondSim()
+    _worker_sim = simulation()
 
 
-def _worker_plan(request: tuple[int, str], *, domain: str) -> Demonstration:
+def _worker_plan(request: tuple[int, str], *, domain: str, teacher: type[Expert]) -> Demonstration:
     assert _worker_sim is not None
-    return _plan(_worker_sim, *request, domain=domain)
+    return _plan(_worker_sim, *request, domain=domain, teacher=teacher)
 
 
 def _plan_candidates(
-    sim: DiamondSim, requests: Iterator[tuple[int, str]], workers: int, *, domain: str = "grid"
+    sim: DiamondSim,
+    requests: Iterator[tuple[int, str]],
+    workers: int,
+    *,
+    domain: str = "grid",
+    teacher: type[Expert] = Expert,
 ) -> Iterator[Demonstration]:
     if workers == 1:
         for request in requests:
-            yield _plan(sim, *request, domain=domain)
+            yield _plan(sim, *request, domain=domain, teacher=teacher)
         return
     # Each spawned worker owns a MuJoCo model. No renderer or EGL context is shared.
     with ProcessPoolExecutor(
-        max_workers=workers, mp_context=get_context("spawn"), initializer=_start_worker
+        max_workers=workers,
+        mp_context=get_context("spawn"),
+        initializer=_start_worker,
+        initargs=(type(sim),),
     ) as pool:
-        plan = partial(_worker_plan, domain=domain)
+        plan = partial(_worker_plan, domain=domain, teacher=teacher)
         while batch := list(islice(requests, workers * 2)):
             yield from pool.map(plan, batch)
 
@@ -108,16 +118,7 @@ def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator
         yield seed, next(name for name in groups if remaining[name])
 
 
-def collect(
-    root: Path,
-    repo_id: str,
-    group: str,
-    episodes: int,
-    candidates: range,
-    workers: int = 1,
-    *,
-    domain: str = "grid",
-) -> None:
+def _create_dataset(root: Path, repo_id: str):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
@@ -133,6 +134,50 @@ def collect(
             "names": ["height", "width", "channels"],
         }
 
+    return LeRobotDataset.create(
+        repo_id=repo_id,
+        root=root,
+        fps=FPS,
+        robot_type="so101",
+        features=features,
+        use_videos=False,
+        image_writer_threads=2,
+    )
+
+
+def _add_replay_frames(
+    sim: DiamondSim,
+    dataset,
+    actions: np.ndarray,
+    *,
+    joint_history: JointHistory | None = None,
+) -> np.ndarray | None:
+    contexts = []
+    for action in actions:
+        if joint_history is not None:
+            contexts.append(joint_history.observation())
+        poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
+        dataset.add_frame({**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses})
+        sim.step(action)
+        if joint_history is not None:
+            joint_history.advance(sim.state)
+    return np.stack(contexts) if contexts else None
+
+
+def collect(
+    root: Path,
+    repo_id: str,
+    group: str,
+    episodes: int,
+    candidates: range,
+    workers: int = 1,
+    *,
+    domain: str = "grid",
+    teacher: type[Expert] = Expert,
+    verify: Callable[[DiamondSim], bool] | None = None,
+    simulation: type[DiamondSim] = DiamondSim,
+    outcome: str = "assembly",
+) -> None:
     if workers < 1:
         raise ValueError("workers must be positive")
     quotas = _group_quotas(group, episodes)
@@ -142,9 +187,9 @@ def collect(
     plans = []
     accepted = []
     dataset = None
-    with DiamondSim() as sim:
+    with simulation() as sim:
         requests = _balanced_requests(remaining, candidates)
-        for result in _plan_candidates(sim, requests, workers, domain=domain):
+        for result in _plan_candidates(sim, requests, workers, domain=domain, teacher=teacher):
             attempts[result.group] += 1
             if result.actions is None:
                 category = result.failure.split(":")[0]
@@ -163,25 +208,12 @@ def collect(
             )
 
         try:
-            dataset = LeRobotDataset.create(
-                repo_id=repo_id,
-                root=root,
-                fps=FPS,
-                robot_type="so101",
-                features=features,
-                use_videos=False,
-                image_writer_threads=2,
-            )
+            dataset = _create_dataset(root, repo_id)
             for seed, name, actions, _ in plans:
                 sim.reset(seed, name, domain=domain)
-                done = sim.succeeded
-                for action in actions:
-                    poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
-                    dataset.add_frame(
-                        {**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses}
-                    )
-                    done = sim.step(action)
-                if not done:
+                _add_replay_frames(sim, dataset, actions)
+                verified = sim.succeeded if verify is None else verify(sim)
+                if not verified:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
                 accepted.append(
@@ -201,6 +233,7 @@ def collect(
                     json.dumps(
                         {
                             "domain": domain,
+                            "outcome": outcome,
                             "episodes": accepted,
                             "requested_by_group": quotas,
                             "attempted_by_group": attempts,
