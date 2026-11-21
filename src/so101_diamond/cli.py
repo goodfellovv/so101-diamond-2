@@ -67,7 +67,7 @@ def main() -> None:
     record.add_argument("--max-attempts", type=_positive, default=600)
     test.add_argument("checkpoint")
     test.add_argument("--split", choices=("validation", "test"), default="test")
-    test.add_argument("--max-steps", type=_positive, default=1000)
+    test.add_argument("--max-steps", type=_positive, default=2400)
     test.add_argument("--device", default="cuda")
     test.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
