@@ -5,6 +5,7 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from itertools import cycle, islice
 from multiprocessing import get_context
 from pathlib import Path
@@ -39,8 +40,8 @@ class Demonstration(NamedTuple):
     failure: str
 
 
-def _plan(sim: DiamondSim, seed: int, group: str) -> Demonstration:
-    sim.reset(seed, group)
+def _plan(sim: DiamondSim, seed: int, group: str, *, domain: str = "grid") -> Demonstration:
+    sim.reset(seed, group, domain=domain)
     expert = Expert(sim)
     try:
         success = expert.run()
@@ -71,24 +72,25 @@ def _start_worker() -> None:
     _worker_sim = DiamondSim()
 
 
-def _worker_plan(request: tuple[int, str]) -> Demonstration:
+def _worker_plan(request: tuple[int, str], *, domain: str) -> Demonstration:
     assert _worker_sim is not None
-    return _plan(_worker_sim, *request)
+    return _plan(_worker_sim, *request, domain=domain)
 
 
 def _plan_candidates(
-    sim: DiamondSim, requests: Iterator[tuple[int, str]], workers: int
+    sim: DiamondSim, requests: Iterator[tuple[int, str]], workers: int, *, domain: str = "grid"
 ) -> Iterator[Demonstration]:
     if workers == 1:
         for request in requests:
-            yield _plan(sim, *request)
+            yield _plan(sim, *request, domain=domain)
         return
     # Each spawned worker owns a MuJoCo model. No renderer or EGL context is shared.
     with ProcessPoolExecutor(
         max_workers=workers, mp_context=get_context("spawn"), initializer=_start_worker
     ) as pool:
+        plan = partial(_worker_plan, domain=domain)
         while batch := list(islice(requests, workers * 2)):
-            yield from pool.map(_worker_plan, batch)
+            yield from pool.map(plan, batch)
 
 
 def _group_quotas(group: str, episodes: int) -> dict[str, int]:
@@ -106,7 +108,14 @@ def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator
 
 
 def collect(
-    root: Path, repo_id: str, group: str, episodes: int, candidates: range, workers: int = 1
+    root: Path,
+    repo_id: str,
+    group: str,
+    episodes: int,
+    candidates: range,
+    workers: int = 1,
+    *,
+    domain: str = "grid",
 ) -> None:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -134,7 +143,7 @@ def collect(
     dataset = None
     with DiamondSim() as sim:
         requests = _balanced_requests(remaining, candidates)
-        for result in _plan_candidates(sim, requests, workers):
+        for result in _plan_candidates(sim, requests, workers, domain=domain):
             attempts[result.group] += 1
             if result.actions is None:
                 category = result.failure.split(":")[0]
@@ -143,8 +152,8 @@ def collect(
                 plans.append(result)
                 remaining[result.group] -= 1
                 print(
-                    f"planned {len(plans)}/{episodes}, {result.group}, seed {result.seed}, "
-                    f"{len(result.actions)} steps",
+                    f"planned {len(plans)}/{episodes}, {domain}, {result.group}, "
+                    f"seed {result.seed}, {len(result.actions)} steps",
                     flush=True,
                 )
         if not plans:
@@ -163,7 +172,7 @@ def collect(
                 image_writer_threads=2,
             )
             for seed, name, actions, _ in plans:
-                sim.reset(seed, name)
+                sim.reset(seed, name, domain=domain)
                 done = sim.succeeded
                 for action in actions:
                     poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
@@ -180,6 +189,7 @@ def collect(
                         "group": name,
                         "steps": len(actions),
                         "arm_profile": sim.layout.arm_profile,
+                        "domain": sim.layout.domain,
                     }
                 )
                 print(f"recorded {len(accepted)}/{episodes}, {name}, seed {seed}", flush=True)
@@ -189,6 +199,7 @@ def collect(
                 (root / "generation.json").write_text(
                     json.dumps(
                         {
+                            "domain": domain,
                             "episodes": accepted,
                             "requested_by_group": quotas,
                             "attempted_by_group": attempts,
@@ -310,6 +321,7 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
         "seed": seed,
         "group": group,
         "arm_profile": sim.layout.arm_profile,
+        "domain": sim.layout.domain,
         "success": success,
         "steps": steps,
         **sim.goal_pose_metrics(),
@@ -317,12 +329,12 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
 
 
 def _evaluate_single(
-    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int
+    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, domain: str
 ) -> Iterator[dict]:
     act, reset_policy, observation_period = load_policy(checkpoint, device)
     with DiamondSim() as sim:
         for seed, name in requests:
-            sim.reset(seed, name)
+            sim.reset(seed, name, domain=domain)
             reset_policy()
             observation = sim.observe()
             for step in range(limit):
@@ -352,7 +364,12 @@ class _Rollout:
 
 
 def _evaluate_batch(
-    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, batch_size: int
+    checkpoint: str,
+    device: str,
+    requests: list[tuple[int, str]],
+    limit: int,
+    batch_size: int,
+    domain: str,
 ) -> Iterator[dict]:
     size = min(batch_size, len(requests))
     predict, reset_slot = _load_batch_policy(checkpoint, device, size)
@@ -369,7 +386,7 @@ def _evaluate_batch(
         else:
             seed, name = request
             sim = sims[slot]
-            sim.reset(seed, name)
+            sim.reset(seed, name, domain=domain)
             reset_slot(slot)
             active[slot] = _Rollout(sim, seed, name)
 
@@ -403,24 +420,28 @@ def evaluate(
     candidates: range,
     limit: int,
     batch_size: int = 1,
+    *,
+    domain: str = "grid",
 ) -> dict:
     if batch_size < 1 or limit < 1 or not candidates:
         raise ValueError("Episodes, step limit and batch size must be positive")
     groups = FACE_NAMES if group == "mixed" else (group,)
     requests = list(zip(candidates, cycle(groups), strict=False))
     rollouts = (
-        _evaluate_single(checkpoint, device, requests, limit)
+        _evaluate_single(checkpoint, device, requests, limit, domain)
         if batch_size == 1
-        else _evaluate_batch(checkpoint, device, requests, limit, batch_size)
+        else _evaluate_batch(checkpoint, device, requests, limit, batch_size, domain)
     )
     by_seed = {}
     for result in rollouts:
         seed, name, steps = result["seed"], result["group"], result["steps"]
-        print(f"{seed} {name} {'success' if result['success'] else 'failure'} {steps}", flush=True)
+        status = "success" if result["success"] else "failure"
+        print(f"{seed} {domain} {name} {status} {steps}", flush=True)
         by_seed[seed] = result
     results = [by_seed[seed] for seed in candidates]
     return {
         "checkpoint": checkpoint,
+        "domain": domain,
         "max_steps": limit,
         "overall": _summary(sum(ep["success"] for ep in results), len(results)),
         "groups": {

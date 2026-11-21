@@ -16,6 +16,8 @@ GOAL_CENTER = np.array([0.247, 0.0])
 QUADRANTS = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
 GOAL_XY = GOAL_CENTER + (HALF_CUBE + GAP / 2) * QUADRANTS
 GOAL_YAW = np.deg2rad([0, 90, 180, -90])
+STAGING_OFFSET = np.array([0.007, 0.010])
+TURN_XY = np.array([0.294, 0.148])
 
 # Distinct physical face colors let two cameras infer orientation from visible adjacent faces.
 FACE_COLORS = (

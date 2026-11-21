@@ -4,8 +4,17 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from so101_diamond.scene import GOAL_XY, GOAL_YAW, HALF_CUBE
-from so101_diamond.sim import HOME, DiamondSim, Layout, sample_layout
+from so101_diamond.scene import GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
+from so101_diamond.sim import (
+    FACE_NAMES,
+    HOME,
+    SOURCE_CLEARANCE,
+    STAGING_CLEARANCE,
+    TURN_CLEARANCE,
+    DiamondSim,
+    Layout,
+    sample_layout,
+)
 
 
 class GoalTest(unittest.TestCase):
@@ -58,3 +67,37 @@ class GoalTest(unittest.TestCase):
         self.assertGreaterEqual(np.max(np.abs(actual[[0, 4]] - nominal[[0, 4]])), 0.55)
         self.sim.reset(12101, "blue_up")
         np.testing.assert_array_equal(self.sim.layout.arm, actual)
+
+    def test_grid_is_the_default_domain(self):
+        self.sim.reset(12101, "blue_up")
+        state = self.sim.data.qpos.copy()
+        self.sim.reset(12101, "blue_up", domain="grid")
+        self.assertEqual(self.sim.layout.domain, "grid")
+        np.testing.assert_array_equal(self.sim.data.qpos, state)
+
+    def test_continuous_layouts_preserve_groups_ranges_and_clearances(self):
+        staging = GOAL_XY + STAGING_OFFSET * QUADRANTS
+        for group in FACE_NAMES:
+            for seed, arm_profile in ((1000, "nominal"), (1001, "expanded")):
+                with self.subTest(group=group, seed=seed):
+                    self.sim.reset(seed, group, domain="continuous")
+                    layout = self.sim.layout
+                    self.assertEqual(layout.domain, "continuous")
+                    self.assertEqual(layout.group, group)
+                    self.assertEqual(layout.arm_profile, arm_profile)
+                    self.assertFalse(self.sim._arm_in_contact())
+                    xy = layout.positions[:, :2]
+                    gaps = np.linalg.norm(xy[:, None, :] - xy[None], axis=2)
+                    np.fill_diagonal(gaps, np.inf)
+                    self.assertGreaterEqual(gaps.min(), SOURCE_CLEARANCE)
+                    self.assertGreaterEqual(
+                        np.linalg.norm(xy[:, None, :] - staging[None], axis=2).min(),
+                        STAGING_CLEARANCE,
+                    )
+                    self.assertGreaterEqual(
+                        np.linalg.norm(xy - TURN_XY, axis=1).min(), TURN_CLEARANCE
+                    )
+
+                    state = self.sim.data.qpos.copy()
+                    self.sim.reset(seed, group, domain="continuous")
+                    np.testing.assert_array_equal(self.sim.data.qpos, state)
