@@ -27,6 +27,17 @@ class JointMove:
 
 
 @dataclass(frozen=True)
+class PoseMove:
+    """Pinch pose and gripper target reached by joint interpolation."""
+
+    position: np.ndarray
+    frame: np.ndarray
+    gripper: float
+    steps: int
+    settle: int
+
+
+@dataclass(frozen=True)
 class CartesianLine:
     """Pinch endpoint and frame in robot coordinates, with speed in metres per second."""
 
@@ -36,7 +47,7 @@ class CartesianLine:
     settle: int
 
 
-type Motion = JointMove | CartesianLine
+type Motion = JointMove | PoseMove | CartesianLine
 
 
 class MotionController:
@@ -60,9 +71,23 @@ class MotionController:
         self.send = send
         self.kinematics = mujoco.MjData(model)
         self.site = model.site("pinch").id
-        self.arm_addresses = [model.joint(name).qposadr[0] for name in JOINTS[:5]]
-        actuators = [model.actuator(name).id for name in JOINTS[:5]]
-        self.arm_bounds = model.actuator_ctrlrange[actuators].T
+        self.joint_addresses = [model.joint(name).qposadr[0] for name in JOINTS]
+        self.arm_addresses = self.joint_addresses[:5]
+        actuators = [model.actuator(name).id for name in JOINTS]
+        self.arm_bounds = model.actuator_ctrlrange[actuators[:5]].T
+        self.gripper_bounds = model.actuator_ctrlrange[actuators[-1]]
+
+    def forward_pose(self, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        """Return the pinch position, rotation and gripper angle for robot joints."""
+        joints = np.asarray(joints, dtype=np.float64)
+        if joints.shape != (len(JOINTS),) or not np.isfinite(joints).all():
+            raise ValueError("Expected six finite joint angles")
+        data = self.kinematics
+        data.qpos[self.joint_addresses] = joints
+        mujoco.mj_kinematics(self.model, data)
+        position = data.site_xpos[self.site].copy()
+        frame = data.site_xmat[self.site].reshape(3, 3).copy()
+        return position, frame, float(joints[-1])
 
     def _solve(self, position: np.ndarray, rotation: Rotation, initial: np.ndarray) -> np.ndarray:
         return self._solve_frame(position, rotation.as_matrix(), initial)
@@ -142,6 +167,10 @@ class MotionController:
         """Execute one motion. A limit can replay the prefix of an interrupted line."""
         if isinstance(motion, JointMove):
             self._move(motion.target, motion.settle, steps=motion.steps)
+        elif isinstance(motion, PoseMove):
+            arm = self._solve_frame(motion.position, motion.frame, self.target[:5])
+            gripper = np.clip(motion.gripper, *self.gripper_bounds)
+            self._move(np.r_[arm, gripper], motion.settle, steps=motion.steps)
         else:
             self._line_frame(
                 motion.position, motion.frame, motion.settle, motion.speed, limit=limit
