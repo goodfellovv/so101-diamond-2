@@ -22,11 +22,13 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, MotionHistory
-from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+from .scene import GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
+from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
 OBJECTIVES = ("assembly", "first-lift")
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
+STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
 def decode_motion(
@@ -118,6 +120,8 @@ class _MacroRollout(_Rollout):
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
+        self.peak_staging_cubes = 0
+        self.peak_goal_cubes = 0
         self.last_command = initial
         self.controller = MotionController(
             sim.model,
@@ -151,6 +155,23 @@ class _MacroRollout(_Rollout):
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
 
+    def _sample_progress(self) -> None:
+        if self.lift_score is not None:
+            return
+        goal = self.sim.goal_pose_metrics()["cubes_within_pose_tolerance"]
+        self.peak_goal_cubes = max(self.peak_goal_cubes, goal)
+        centers = self.sim.cube_positions
+        distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
+        frames = self.sim.cube_rotations.as_matrix()
+        goals = self.sim.goal_rotations.as_matrix()
+        orientation = (np.einsum("iac,jac->ij", frames, goals) - 1) / 2
+        seated = (
+            (distances <= 0.007)
+            & (np.abs(centers[:, 2:3] - HALF_CUBE) <= 0.004)
+            & (orientation >= np.cos(1.5 * ANGLE_TOLERANCE))
+        )
+        self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
+
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
@@ -166,6 +187,7 @@ class _MacroRollout(_Rollout):
                 raise MotionFailure("Predicted Cartesian segment is out of reach")
         self.controller.target = self.last_command.astype(float)
         self.controller.execute(motion)
+        self._sample_progress()
         if self.motion_history is not None:
             self.motion_history.append(motion)
 
@@ -178,12 +200,18 @@ class _MacroRollout(_Rollout):
                 self.controller_failures += 1
                 self._send(self.last_command)
         except _EpisodeDone as done:
+            self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
             result.update(macros=self.macros, controller_failures=self.controller_failures)
             if self.lift_score is not None:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
                     peak_height_mm=self.lift_score.peak_height_mm,
+                )
+            else:
+                result.update(
+                    peak_cubes_in_staging_tolerance=self.peak_staging_cubes,
+                    peak_cubes_in_goal_tolerance=self.peak_goal_cubes,
                 )
             return result
         return None
