@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from lerobot.configs import PreTrainedConfig
+from lerobot.configs import NormalizationMode, PreTrainedConfig
 from lerobot.policies.act.configuration_act import ACTConfig
 
 
@@ -12,6 +12,7 @@ class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
     pose_encoder_init: str | None = None
     pose_encoder: str = "coarse"
+    imagenet_rgb: bool = False
 
     def __post_init__(self):
         super().__post_init__()
@@ -19,3 +20,7 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pose_loss_weight must be positive")
         if self.pose_encoder not in ("coarse", "calibrated"):
             raise ValueError("pose_encoder must be coarse or calibrated")
+        if self.imagenet_rgb and self.normalization_mapping.get("VISUAL") != (
+            NormalizationMode.MEAN_STD
+        ):
+            raise ValueError("ImageNet RGB requires MEAN_STD visual normalization")
