@@ -6,7 +6,7 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS
-from .sim import FPS, HOLD_STEPS, HOME, DiamondSim
+from .sim import ANGLE_TOLERANCE, FPS, HOLD_STEPS, HOME, DiamondSim
 
 OPEN = 0.43
 CLOSED = 0.10
@@ -14,7 +14,10 @@ RELEASE = 0.33
 UP = np.array([0.0, 0.0, 1.0])
 CLEARANCE = 0.078
 GRASP_HEIGHT = 0.020
+PICK_OFFSET = 0.003
 STAGING_OFFSET = np.array([0.007, 0.010])
+STAGING_XY_TOLERANCE = 0.007
+STAGING_Z_TOLERANCE = 0.004
 PAD_EDGE_REACH = 0.008
 FIXED_PAD_OFFSET = 0.0165
 NOMINAL_PAD_DISTANCE = 0.034
@@ -59,7 +62,10 @@ class Expert:
             )
 
         fallback = np.r_[initial[0], HOME[1:4], initial[4]]
-        for guess in (initial, fallback):
+        # The two standard seeds can converge at the same wrist limit.
+        neutral_wrist = np.r_[fallback[:4], 0.0]
+        opposite_wrist = np.r_[fallback[:4], -initial[4]]
+        for guess in (initial, fallback, neutral_wrist, opposite_wrist):
             result = least_squares(
                 residual,
                 np.clip(guess, *bounds),
@@ -124,7 +130,7 @@ class Expert:
     ) -> tuple[np.ndarray, Rotation]:
         self._gripper(OPEN)
         self._pose(np.r_[cube_position[:2], CLEARANCE], orientation)
-        cube_position = cube_position - 0.003 * orientation.as_matrix()[:, 0]
+        cube_position = cube_position - PICK_OFFSET * orientation.as_matrix()[:, 0]
         self._pose(np.r_[cube_position[:2], 0.045], orientation)
         self._line(cube_position, orientation, settle=4)
         self._gripper(CLOSED, settle=8)
@@ -132,6 +138,21 @@ class Expert:
         if self.sim.cube_positions[idx, 2] < 0.060:
             raise ExpertFailure(f"Cube {idx} slipped during lift")
         return self._held_pose(idx)
+
+    def _blocked_pick(self, idx: int, joints: np.ndarray) -> bool:
+        # Test the open fingers at pickup depth against the current objects.
+        self.kinematics.qpos[:] = self.sim.data.qpos
+        self.kinematics.qpos[self.sim.joint_addresses] = np.r_[joints, OPEN]
+        mujoco.mj_fwdPosition(self.sim.model, self.kinematics)
+        other_cubes = set(self.sim.cubes) - {self.sim.cubes[idx]}
+        background = (0, *self.sim.cubes)
+        for contact in self.kinematics.contact:
+            left, right = self.sim.model.geom_bodyid[[contact.geom1, contact.geom2]]
+            if (left in other_cubes and right not in background) or (
+                right in other_cubes and left not in background
+            ):
+                return True
+        return False
 
     def _pick_frame(self, idx: int, slot: int) -> tuple[np.ndarray, Rotation]:
         actual_rot = self.sim.cube_rotations[idx]
@@ -145,14 +166,17 @@ class Expert:
             predicted_place = self.sim.goal_rotations[slot] * actual_rot.inv() * pick_frame
             try:
                 above = self._solve(np.r_[pick_pos[:2], CLEARANCE], pick_frame, initial)
-                self._solve(pick_pos, pick_frame, above)
+                offset = PICK_OFFSET * pick_frame.as_matrix()[:, 0]
+                pickup = self._solve(pick_pos - offset, pick_frame, above)
+                blocked = self._blocked_pick(idx, pickup)
                 place = self._solve(
                     np.r_[self._staging_xy(slot), CLEARANCE], predicted_place, above
                 )
             except ExpertFailure:
                 continue
             score = np.max(np.abs(above - initial)) + 0.5 * np.max(np.abs(place - above))
-            options.append((score, pick_frame))
+            wrist_margin = np.min(np.abs(place[4] - self.sim.limits[4]))
+            options.append(((blocked, wrist_margin < 0.035, score), pick_frame))
         if not options:
             raise ExpertFailure(f"No feasible top-down grasp for cube {idx}")
         return pick_pos, min(options, key=lambda option: option[0])[1]
@@ -182,16 +206,51 @@ class Expert:
         self._line(escape + 0.003 * UP, orient)
         self._line(np.r_[escape[:2], CLEARANCE], orient, settle=4)
         actual = self.sim.cube_positions[idx]
-        if np.linalg.norm(actual[:2] - xy) > 0.007 or abs(actual[2] - HALF_CUBE) > 0.004:
+        if (
+            np.linalg.norm(actual[:2] - xy) > STAGING_XY_TOLERANCE
+            or abs(actual[2] - HALF_CUBE) > STAGING_Z_TOLERANCE
+        ):
             raise ExpertFailure(f"Cube {idx} missed slot {slot}: {actual.round(4)}")
+
+    def _staged(self, idx: int, slot: int) -> bool:
+        position = self.sim.cube_positions[idx]
+        rotation_error = (
+            self.sim.goal_rotations[slot].inv() * self.sim.cube_rotations[idx]
+        ).magnitude()
+        dof = int(self.sim.cube_joints[idx].dofadr[0])
+        linear = self.sim.data.qvel[dof : dof + 3]
+        angular = self.sim.data.qvel[dof + 3 : dof + 6]
+        return (
+            np.linalg.norm(position[:2] - self._staging_xy(slot)) <= STAGING_XY_TOLERANCE
+            and abs(position[2] - HALF_CUBE) <= STAGING_Z_TOLERANCE
+            and rotation_error <= 1.5 * ANGLE_TOLERANCE
+            and np.linalg.norm(linear) <= 0.01
+            and np.linalg.norm(angular) <= 0.25
+        )
+
+    def _stage(self, idx: int, slot: int) -> None:
+        for _ in range(2):
+            if self.sim.cube_rotations[idx].as_matrix()[2, 2] < 0.96:
+                self._turn_blue_up(idx)
+            self._place(idx, slot)
+            for _ in range(8):
+                if self._staged(idx, slot):
+                    return
+                self._step(self.target)
+            if self._staged(idx, slot):
+                return
+        raise ExpertFailure(f"Cube {idx} did not settle correctly in slot {slot}")
 
     def run(self) -> bool:
         # Stable ordering makes behavior cloning less ambiguous for identical cubes.
         for slot, idx in enumerate(np.lexsort(self.sim.cube_positions[:, :2].T[::-1])):
-            if self.sim.cube_rotations[idx].as_matrix()[2, 2] < 0.96:
-                self._turn_blue_up(idx)
-            self._place(idx, slot)
+            self._stage(idx, slot)
             self.placed.append(idx)
+        for slot, idx in enumerate(self.placed):
+            if not self._staged(idx, slot):
+                self._stage(idx, slot)
+        if any(not self._staged(idx, slot) for slot, idx in enumerate(self.placed)):
+            raise ExpertFailure("A staged cube moved during recovery")
         self._compress()
         self._gripper(OPEN, settle=HOLD_STEPS)
         return self.sim.succeeded
@@ -271,6 +330,13 @@ class Expert:
         options = []
         for axis in np.concatenate((axes, -axes), axis=0):
             grasp = gripper_frame(axis)
+            try:
+                initial = self._solve(np.r_[pickup_xy, CLEARANCE], grasp, self.target[:5])
+                offset = PICK_OFFSET * grasp.as_matrix()[:, 0]
+                pickup_joints = self._solve(pickup - offset, grasp, initial)
+            except ExpertFailure:
+                continue
+            blocked = self._blocked_pick(idx, pickup_joints)
             blue_in_gripper = grasp.inv().apply(blue)
             for sign in (-1, 1):
                 horizontal = gripper_frame(sign * tangent, -radial)
@@ -278,14 +344,13 @@ class Expert:
                     continue
                 upright = gripper_frame(sign * tangent)
                 try:
-                    initial = self._solve(np.r_[pickup_xy, CLEARANCE], grasp, self.target[:5])
                     carry = self._solve(np.r_[TURN_XY, CLEARANCE], upright, initial)
                     tilt = self._solve(np.r_[TURN_XY, 0.070], horizontal, carry)
                     self._solve(np.r_[TURN_XY, 0.018], horizontal, tilt)
                 except ExpertFailure:
                     continue
                 cost = np.linalg.norm(initial - self.target[:5]) + np.linalg.norm(carry - initial)
-                options.append((cost, grasp, upright, horizontal))
+                options.append(((blocked, cost), grasp, upright, horizontal))
         if not options:
             raise ExpertFailure(f"Cube {idx} has no reachable quarter-turn")
         _, grasp, upright, horizontal = min(options, key=lambda item: item[0])
