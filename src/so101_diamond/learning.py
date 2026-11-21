@@ -103,7 +103,7 @@ def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: ran
 def load_policy(
     checkpoint: str,
     device: str,
-) -> tuple[Callable[[dict[str, np.ndarray]], np.ndarray], Callable[[], None]]:
+) -> tuple[Callable[[dict[str, np.ndarray]], np.ndarray], Callable[[], None], int]:
     import torch
     from lerobot.policies.act.configuration_act import ACTConfig
     from lerobot.policies.act.modeling_act import ACTPolicy
@@ -129,7 +129,8 @@ def load_policy(
         action = postprocess(policy.select_action(preprocess(data)))
         return action.squeeze(0).cpu().numpy()
 
-    return act, policy.reset
+    observation_period = config.n_action_steps if config.temporal_ensemble_coeff is None else 1
+    return act, policy.reset, observation_period
 
 
 def _summary(successes: int, count: int) -> dict:
@@ -147,7 +148,7 @@ def _summary(successes: int, count: int) -> dict:
 
 
 def evaluate(checkpoint: str, device: str, group: str, candidates: range, limit: int) -> dict:
-    act, reset_policy = load_policy(checkpoint, device)
+    act, reset_policy, observation_period = load_policy(checkpoint, device)
     groups = FACE_NAMES if group == "mixed" else (group,)
     results = []
     with DiamondSim() as sim:
@@ -155,12 +156,16 @@ def evaluate(checkpoint: str, device: str, group: str, candidates: range, limit:
             name = groups[index % len(groups)]
             sim.reset(seed, name)
             reset_policy()
-            for _step in range(1, limit + 1):
-                success = sim.step(act(sim.observe()))
+            observation = sim.observe()
+            for step in range(limit):
+                # LeRobot ACT consumes its queued actions between consecutive observations.
+                if step and step % observation_period == 0:
+                    observation = sim.observe()
+                success = sim.step(act(observation))
                 if success:
                     break
-            results.append({"seed": seed, "group": name, "success": success, "steps": _step})
-            print(f"{seed} {name} {'success' if success else 'failure'} {_step}", flush=True)
+            results.append({"seed": seed, "group": name, "success": success, "steps": step + 1})
+            print(f"{seed} {name} {'success' if success else 'failure'} {step + 1}", flush=True)
     return {
         "checkpoint": checkpoint,
         "max_steps": limit,
