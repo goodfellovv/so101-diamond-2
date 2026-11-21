@@ -31,8 +31,12 @@ class DiamondACTConfig(ACTConfig):
         super().__post_init__()
         if self.pose_loss_weight <= 0:
             raise ValueError("pose_loss_weight must be positive")
-        if self.pose_encoder not in ("coarse", "calibrated"):
-            raise ValueError("pose_encoder must be coarse or calibrated")
+        if self.pose_encoder not in ("coarse", "calibrated", "dense"):
+            raise ValueError("pose_encoder must be coarse, calibrated or dense")
+        if self.pose_encoder == "dense" and self.normalization_mapping.get("STATE") != (
+            NormalizationMode.IDENTITY
+        ):
+            raise ValueError("Dense pose encoding requires joint positions in radians")
         if self.imagenet_rgb and self.normalization_mapping.get("VISUAL") != (
             NormalizationMode.MEAN_STD
         ):

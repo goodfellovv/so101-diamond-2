@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
+from .dense_pose import DenseCubePoseEncoder
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .pinch_kinematics import PinchKinematics
 from .scene import CAMERAS, CUBE_COUNT
@@ -87,15 +88,16 @@ class CubePoseEncoder(nn.Module):
 
 def make_pose_encoder(
     scheme: str, joints: int, camera_count: int
-) -> CubePoseEncoder | CalibratedCubePoseEncoder:
-    coarse = CubePoseEncoder(joints, camera_count)
+) -> CubePoseEncoder | CalibratedCubePoseEncoder | DenseCubePoseEncoder:
+    if scheme == "coarse":
+        return CubePoseEncoder(joints, camera_count)
+    if camera_count != len(CAMERAS):
+        raise ValueError("Projected pose encoders require both fixed RGB cameras")
     if scheme == "calibrated":
-        if camera_count != len(CAMERAS):
-            raise ValueError("The calibrated pose encoder requires both fixed RGB cameras")
-        return CalibratedCubePoseEncoder(coarse)
-    if scheme != "coarse":
-        raise ValueError(f"Unknown pose encoder {scheme!r}")
-    return coarse
+        return CalibratedCubePoseEncoder(CubePoseEncoder(joints, camera_count))
+    if scheme == "dense":
+        return DenseCubePoseEncoder(joints)
+    raise ValueError(f"Unknown pose encoder {scheme!r}")
 
 
 class DiamondACTPolicy(ACTPolicy):
@@ -142,10 +144,10 @@ class DiamondACTPolicy(ACTPolicy):
             persistent=False,
         )
         self.pose_camera_keys = tuple(config.image_features)
-        if config.pose_encoder == "calibrated":
+        if config.pose_encoder in ("calibrated", "dense"):
             self.pose_camera_keys = tuple(f"observation.images.{name}" for name in CAMERAS)
             if set(config.image_features) != set(self.pose_camera_keys):
-                raise ValueError("The calibrated pose encoder requires overhead and oblique RGB")
+                raise ValueError("Projected pose encoders require overhead and oblique RGB")
         self.pose_encoder = make_pose_encoder(
             config.pose_encoder, config.robot_state_feature.shape[0], len(self.pose_camera_keys)
         )

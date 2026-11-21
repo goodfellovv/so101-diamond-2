@@ -1,0 +1,142 @@
+"""Detect cube poses on a metric tabletop lattice and around the SO-101 gripper."""
+
+from itertools import permutations
+from typing import NamedTuple
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .calibrated_pose import ProjectedRGBFeatures
+from .cube_labels import POSE_SIZE, POSITION_SCALE_M
+from .pinch_kinematics import PinchKinematics
+from .scene import CUBE_COUNT, HALF_CUBE, JOINTS
+
+FLOOR_X_MM = range(110, 331, 5)
+FLOOR_Y_MM = range(-150, 171, 5)
+GRIPPER_OFFSETS_MM = range(-16, 17, 8)
+OBJECT_RADIUS_MM = 9.0
+PEAK_DISTANCE_MM = 18.0
+HEATMAP_SIGMA_MM = 4.0
+
+
+class _Detections(NamedTuple):
+    poses: Tensor
+    centers: Tensor
+    hypotheses: Tensor
+    logits: Tensor
+
+
+class DenseCubePoseEncoder(ProjectedRGBFeatures):
+    """Predict occupancy and a subpixel pose at every candidate center."""
+
+    def __init__(self, joints: int):
+        super().__init__()
+        if joints != len(JOINTS):
+            raise ValueError("Dense cube detection requires the six SO-101 joint positions")
+        floor = torch.cartesian_prod(
+            torch.tensor(FLOOR_X_MM) / 1000,
+            torch.tensor(FLOOR_Y_MM) / 1000,
+            torch.tensor([HALF_CUBE]),
+        )
+        deltas = torch.tensor(GRIPPER_OFFSETS_MM) / 1000
+        hand = torch.cartesian_prod(deltas, deltas, deltas)
+        self.register_buffer(
+            "floor", (floor - self.position_origin) / POSITION_SCALE_M, persistent=False
+        )
+        self.register_buffer("hand", hand / POSITION_SCALE_M, persistent=False)
+        self.register_buffer(
+            "assignments", torch.tensor(list(permutations(range(CUBE_COUNT)))), persistent=False
+        )
+        self.pinch = PinchKinematics()
+        width = 64
+        self.rgb_embedding = nn.Linear(self.feature_channels, width)
+        self.arm_embedding = nn.Linear(joints, width)
+        self.point_embedding = nn.Linear(3, width)
+        self.hand_embedding = nn.Parameter(torch.zeros(width))
+        self.readout = nn.Sequential(nn.SiLU(), nn.Linear(width, width), nn.SiLU())
+        self.occupancy = nn.Linear(width, 1)
+        self.pose = nn.Linear(width, POSE_SIZE)
+        nn.init.constant_(self.occupancy.bias, -2.0)
+
+    def _detect(self, cameras: list[Tensor], joints: Tensor) -> _Detections:
+        images = torch.stack(cameras, dim=1).flatten(0, 1)
+        pinch, _ = self.pinch(joints)
+        hand = ((pinch - self.position_origin) / POSITION_SCALE_M).unsqueeze(1) + self.hand
+        centers = torch.cat((self.floor.expand(len(joints), -1, -1), hand), dim=1)
+        features = self._sample(self.stem(images), centers[:, None], images.shape[-2:], len(joints))
+        with_context = (
+            self.rgb_embedding(features[:, 0])
+            + self.arm_embedding(joints).unsqueeze(1)
+            + self.point_embedding(centers)
+        )
+        floor_features, hand_features = with_context.split((len(self.floor), len(self.hand)), dim=1)
+        context = self.readout(torch.cat((floor_features, hand_features + self.hand_embedding), 1))
+        logits = self.occupancy(context).squeeze(-1).float()
+        offsets = self.pose(context)
+        # Restrict corrections to the local cell to preserve separated peaks.
+        extent = 1.2 * OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)
+        refined = centers + extent * offsets[..., :3].float().tanh()
+        hypotheses = torch.cat((refined, offsets[..., 3:]), dim=-1)
+        poses = self._peaks(hypotheses, logits)
+        return _Detections(poses, centers, hypotheses, logits)
+
+    @staticmethod
+    def _peaks(hypotheses: Tensor, logits: Tensor) -> Tensor:
+        batch = torch.arange(len(logits), device=logits.device)
+        positions = hypotheses[..., :3]
+        radius_sq = (PEAK_DISTANCE_MM / (1000 * POSITION_SCALE_M)) ** 2
+        scores = logits.detach()
+        peaks = []
+        for _ in range(CUBE_COUNT):
+            index = scores.argmax(dim=1)
+            chosen = hypotheses[batch, index]
+            peaks.append(chosen)
+            dist_sq = (positions.detach() - chosen.detach()[:, None, :3]).square().sum(-1)
+            scores = scores.masked_fill(dist_sq < radius_sq, -torch.inf)
+        poses = torch.stack(peaks, dim=1)
+        # Fix the input order for ACT as detector confidences vary between frames.
+        order = (poses[..., 0] + 0.27 * poses[..., 1]).argsort(dim=1)
+        return poses[batch[:, None], order]
+
+    def forward(self, cameras: list[Tensor], joints: Tensor) -> Tensor:
+        return self._detect(cameras, joints).poses
+
+    def predict_with_loss(
+        self, cameras: list[Tensor], joints: Tensor, labels: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        detected = self._detect(cameras, joints)
+        targets = labels.reshape(-1, CUBE_COUNT, POSE_SIZE)
+        with torch.no_grad():
+            center_errors = detected.centers[:, :, None] - targets[:, None, :, :3]
+            distance_sq, closest = center_errors.square().sum(-1).min(dim=-1)
+            radius_sq = (OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)) ** 2
+            positives = distance_sq <= radius_sq
+            sigma = HEATMAP_SIGMA_MM / (1000 * POSITION_SCALE_M)
+            heatmap = (-0.5 * distance_sq / sigma**2).exp().masked_fill(~positives, 0)
+            matched = targets.gather(1, closest[..., None].expand(-1, -1, POSE_SIZE))
+
+        errors = F.binary_cross_entropy_with_logits(detected.logits, heatmap, reduction="none")
+        positive_count = positives.sum().clamp_min(1)
+        negative_count = (~positives).sum().clamp_min(1)
+        positive_loss = errors.masked_fill(~positives, 0).sum() / positive_count
+        focal = detected.logits.sigmoid().square()
+        negative_loss = (errors * focal).masked_fill(positives, 0).sum() / negative_count
+
+        pose_errors = F.smooth_l1_loss(detected.hypotheses, matched, beta=0.08, reduction="none")
+        position_loss = pose_errors[..., :3].mean(-1).masked_fill(~positives, 0).sum()
+        orientation_loss = pose_errors[..., 3:].mean(-1).masked_fill(~positives, 0).sum()
+        loss = positive_loss + 2 * negative_loss
+        loss = loss + (8 * position_loss + orientation_loss) / positive_count
+        return detected.poses, loss
+
+    def load_init(self, weights: dict[str, Tensor]) -> None:
+        if "coarse.queries" in weights:
+            stem = {
+                key.removeprefix("stem."): value
+                for key, value in weights.items()
+                if key.startswith("stem.")
+            }
+            self.stem.load_state_dict(stem, strict=True)
+        else:
+            self.load_state_dict(weights, strict=True)

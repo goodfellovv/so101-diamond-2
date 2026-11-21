@@ -182,7 +182,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset-root", type=Path, help="read RGB and cube poses from a local LeRobot dataset"
     )
-    parser.add_argument("--encoder", choices=("coarse", "calibrated"), default="coarse")
+    parser.add_argument("--encoder", choices=("coarse", "calibrated", "dense"), default="coarse")
     parser.add_argument("--init", type=Path, help="initialize from pose encoder safetensors")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--validation-samples", type=int, default=256)

@@ -22,14 +22,15 @@ class _Refinement(NamedTuple):
     scores: Tensor
 
 
-class CalibratedCubePoseEncoder(nn.Module):
-    """Score metric candidate centers using local features from both camera views."""
+class ProjectedRGBFeatures(nn.Module):
+    """A shared image stem with metric sampling in the fixed camera views."""
 
-    def __init__(self, coarse: nn.Module):
+    channels_per_view = 24
+    feature_channels = len(RGB_CAMERAS) * channels_per_view
+
+    def __init__(self):
         super().__init__()
-        self.coarse = coarse
-        channels = 24
-        width = 48
+        channels = self.channels_per_view
         self.stem = nn.Sequential(
             nn.Conv2d(3, channels, 5, stride=2, padding=2),
             nn.GroupNorm(6, channels),
@@ -38,23 +39,6 @@ class CalibratedCubePoseEncoder(nn.Module):
             nn.GroupNorm(6, channels),
             nn.SiLU(),
         )
-        views = len(RGB_CAMERAS)
-        self.score_features = nn.Linear(views * channels, width)
-        self.score_context = nn.Linear(coarse.readout.in_features, width)
-        self.score_offset = nn.Linear(3, width, bias=False)
-        self.score = nn.Sequential(nn.SiLU(), nn.Linear(width, 1))
-        patch_axes = torch.eye(3) * 0.009 / POSITION_SCALE_M
-        patch = torch.cat((torch.zeros(1, 3), patch_axes, -patch_axes))
-        self.orientation = nn.Sequential(
-            nn.Linear(len(patch) * views * channels + coarse.readout.in_features, 96),
-            nn.SiLU(),
-            nn.Linear(96, POSE_SIZE - 3),
-        )
-        nn.init.zeros_(self.orientation[-1].weight)
-        nn.init.zeros_(self.orientation[-1].bias)
-        offsets = torch.cartesian_prod(XY_OFFSETS_M, XY_OFFSETS_M, Z_OFFSETS_M)
-        self.register_buffer("offsets", offsets / POSITION_SCALE_M, persistent=False)
-        self.register_buffer("patch", patch, persistent=False)
         origins, axes, fovys = zip(*RGB_CAMERAS.values(), strict=True)
         bases = np.stack([camera_axes(p, aim) for p, aim in zip(origins, axes, strict=True)])
         bases[:, 1:] *= -1  # Image rows increase downwards and depth increases forwards.
@@ -68,10 +52,6 @@ class CalibratedCubePoseEncoder(nn.Module):
         self.register_buffer(
             "position_origin", torch.from_numpy(POSITION_ORIGIN_M).float(), persistent=False
         )
-
-    @property
-    def assignments(self) -> Tensor:
-        return self.coarse.assignments
 
     def _image_grid(
         self, points: Tensor, image_shape: tuple[int, int], feature_shape: tuple[int, int]
@@ -99,6 +79,35 @@ class CalibratedCubePoseEncoder(nn.Module):
         )
         # Keep both views as distinct features in the scoring and orientation heads.
         return samples.unflatten(0, (batch, -1)).permute(0, 3, 4, 1, 2).flatten(-2)
+
+
+class CalibratedCubePoseEncoder(ProjectedRGBFeatures):
+    """Score metric candidate centers using local features from both camera views."""
+
+    def __init__(self, coarse: nn.Module):
+        super().__init__()
+        self.coarse = coarse
+        width = 48
+        self.score_features = nn.Linear(self.feature_channels, width)
+        self.score_context = nn.Linear(coarse.readout.in_features, width)
+        self.score_offset = nn.Linear(3, width, bias=False)
+        self.score = nn.Sequential(nn.SiLU(), nn.Linear(width, 1))
+        patch_axes = torch.eye(3) * 0.009 / POSITION_SCALE_M
+        patch = torch.cat((torch.zeros(1, 3), patch_axes, -patch_axes))
+        self.orientation = nn.Sequential(
+            nn.Linear(len(patch) * self.feature_channels + coarse.readout.in_features, 96),
+            nn.SiLU(),
+            nn.Linear(96, POSE_SIZE - 3),
+        )
+        nn.init.zeros_(self.orientation[-1].weight)
+        nn.init.zeros_(self.orientation[-1].bias)
+        offsets = torch.cartesian_prod(XY_OFFSETS_M, XY_OFFSETS_M, Z_OFFSETS_M)
+        self.register_buffer("offsets", offsets / POSITION_SCALE_M, persistent=False)
+        self.register_buffer("patch", patch, persistent=False)
+
+    @property
+    def assignments(self) -> Tensor:
+        return self.coarse.assignments
 
     def _refine(self, cameras: list[Tensor], joints: Tensor) -> _Refinement:
         images = torch.stack(cameras, dim=1).flatten(0, 1)
