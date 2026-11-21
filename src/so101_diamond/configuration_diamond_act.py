@@ -1,8 +1,9 @@
 """LeRobot registration for ACT with cube-pose supervision."""
 
+import math
 from dataclasses import dataclass
 
-from lerobot.configs import PreTrainedConfig
+from lerobot.configs import NormalizationMode, PreTrainedConfig
 from lerobot.policies.act.configuration_act import ACTConfig
 
 
@@ -11,8 +12,35 @@ from lerobot.policies.act.configuration_act import ACTConfig
 class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
     pose_encoder_init: str | None = None
+    # Radians per model output unit, in the order of the dataset's joints.
+    # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
+    residual_action_scale: list[float] | None = None
 
     def __post_init__(self):
         super().__post_init__()
         if self.pose_loss_weight <= 0:
             raise ValueError("pose_loss_weight must be positive")
+
+        if self.residual_action_scale is not None:
+            if not self.residual_action_scale or any(
+                scale <= 0 or not math.isfinite(scale) for scale in self.residual_action_scale
+            ):
+                raise ValueError("residual_action_scale must contain positive finite radians")
+            if any(
+                self.normalization_mapping.get(feature) != NormalizationMode.IDENTITY
+                for feature in ("STATE", "ACTION")
+            ):
+                raise ValueError("Residual actions require IDENTITY state and action normalization")
+
+    def validate_features(self) -> None:
+        super().validate_features()
+        if self.residual_action_scale is not None:
+            action, state = self.action_feature, self.robot_state_feature
+            shape = (len(self.residual_action_scale),)
+            if (
+                action is None
+                or state is None
+                or tuple(action.shape) != shape
+                or tuple(state.shape) != shape
+            ):
+                raise ValueError("Residual actions require one scale per state and action joint")
