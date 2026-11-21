@@ -1,0 +1,289 @@
+"""Evaluate ACT motion predictions with the robot-only SO-101 controller."""
+
+import argparse
+import json
+from concurrent.futures import ThreadPoolExecutor
+from itertools import cycle
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
+from .joint_history import JointHistory
+from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
+from .motion import CartesianLine, JointMove, Motion, MotionController, MotionFailure
+from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+
+MOTION_OUTPUT_SIZE = 20
+OBJECTIVES = ("assembly", "first-lift")
+LIFT_Z_M = 0.060
+LIFT_HOLD_STEPS = 3
+
+
+def decode_motion(values: np.ndarray, limits: np.ndarray, remaining: int) -> Motion:
+    """Decode one motion head output in robot units."""
+    values = np.asarray(values, dtype=np.float64)
+    if values.shape != (MOTION_OUTPUT_SIZE,) or not np.isfinite(values).all():
+        raise ValueError("Expected 20 finite motion predictions")
+    if remaining < 1:
+        raise ValueError("A motion requires at least one control tick")
+    steps, settle = np.rint(np.expm1(np.clip(values[17:19], 0, np.log1p(remaining)))).astype(int)
+    if values[:2].argmax() == 0:
+        joints = np.clip(values[2:8], limits[:, 0], limits[:, 1])
+        return JointMove(joints, int(steps), max(int(settle), int(steps == 0)))
+
+    position = POSITION_ORIGIN_M + POSITION_SCALE_M * values[8:11]
+    x = values[11:14]
+    x_norm = np.linalg.norm(x)
+    if x_norm < 1e-8:
+        raise ValueError("Missing predicted first orientation axis")
+    x = x / x_norm
+    y = values[14:17] - x * np.dot(x, values[14:17])
+    y_norm = np.linalg.norm(y)
+    if y_norm < 1e-8:
+        raise ValueError("Missing independent predicted second orientation axis")
+    y = y / y_norm
+    frame = np.column_stack((x, y, np.cross(x, y)))
+    speed = float(np.exp(np.clip(values[19], np.log(0.01), 0.0)))
+    return CartesianLine(position, frame, speed, int(settle))
+
+
+class _EpisodeDone(Exception):
+    def __init__(self, success: bool) -> None:
+        self.success = success
+
+
+class _LiftScore:
+    """Evaluation-only score for one sustained two-pad lift."""
+
+    def __init__(self, sim: DiamondSim) -> None:
+        self.pads = {
+            sim.model.geom(name).id: bit for name, bit in (("fixed_pad", 1), ("moving_pad", 2))
+        }
+        self.cubes = {body: index for index, body in enumerate(sim.cubes)}
+        self.held = np.zeros(len(self.cubes), dtype=int)
+        self.peak_height_mm = 0.0
+
+    def observe(self, sim: DiamondSim) -> bool:
+        support = np.zeros(len(self.cubes), dtype=np.uint8)
+        for contact in sim.data.contact:
+            pad, other = contact.geom1, contact.geom2
+            if other in self.pads:
+                pad, other = other, pad
+            cube = self.cubes.get(sim.model.geom_bodyid[other])
+            if pad in self.pads and cube is not None:
+                support[cube] |= self.pads[pad]
+        heights = sim.cube_positions[:, 2]
+        self.peak_height_mm = max(self.peak_height_mm, 1000 * float(heights.max()))
+        eligible = (support == 3) & (heights >= LIFT_Z_M)
+        self.held = (self.held + 1) * eligible
+        return bool(np.any(self.held >= LIFT_HOLD_STEPS))
+
+
+class _MacroRollout(_Rollout):
+    def __init__(
+        self,
+        sim: DiamondSim,
+        seed: int,
+        group: str,
+        limit: int,
+        use_history: bool,
+        objective: str,
+    ) -> None:
+        history = JointHistory() if use_history else None
+        initial = sim.state
+        if history is not None:
+            history.reset(initial)
+        super().__init__(sim, seed, group, history=history)
+        self.limit = limit
+        self.lift_score = _LiftScore(sim) if objective == "first-lift" else None
+        self.macros = 0
+        self.controller_failures = 0
+        self.last_command = initial
+        self.controller = MotionController(
+            sim.model,
+            initial=initial,
+            nominal=HOME,
+            frequency=FPS,
+            read_pinch=self._read_pinch,
+            send=self._send,
+        )
+
+    def _read_pinch(self) -> np.ndarray:
+        data = self.controller.kinematics
+        data.qpos[self.sim.joint_addresses] = self.sim.state
+        mujoco.mj_kinematics(self.sim.model, data)
+        return data.site_xpos[self.controller.site]
+
+    def _send(self, command: np.ndarray) -> None:
+        self.last_command = np.clip(command, self.sim.limits[:, 0], self.sim.limits[:, 1])
+        success = self.sim.step(self.last_command)
+        self.steps += 1
+        if self.history is not None:
+            self.history.advance(self.sim.state)
+        if self.lift_score is not None:
+            success = self.lift_score.observe(self.sim)
+        if success or self.steps == self.limit:
+            raise _EpisodeDone(success)
+
+    def _execute(self, prediction: np.ndarray) -> None:
+        remaining = self.limit - self.steps
+        motion = decode_motion(prediction, self.sim.limits, remaining)
+        if isinstance(motion, CartesianLine):
+            # Bound allocation for malformed predictions before creating interpolation ticks.
+            distance = np.linalg.norm(motion.position - self._read_pinch())
+            if distance * FPS > max(10_000, remaining) * motion.speed:
+                raise MotionFailure("Predicted Cartesian segment is out of reach")
+        self.controller.target = self.last_command.astype(float)
+        self.controller.execute(motion)
+
+    def run_motion(self, prediction: np.ndarray) -> dict | None:
+        self.macros += 1
+        try:
+            try:
+                self._execute(prediction)
+            except (ValueError, MotionFailure):
+                self.controller_failures += 1
+                self._send(self.last_command)
+        except _EpisodeDone as done:
+            result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
+            result.update(macros=self.macros, controller_failures=self.controller_failures)
+            if self.lift_score is not None:
+                result.update(
+                    supported_lift_step=self.steps if done.success else 0,
+                    peak_height_mm=self.lift_score.peak_height_mm,
+                )
+            return result
+        return None
+
+
+def evaluate_macro(
+    checkpoint: str,
+    device: str,
+    group: str,
+    candidates: range,
+    limit: int,
+    batch_size: int = 1,
+    *,
+    domain: str = "grid",
+    objective: str = "assembly",
+) -> dict:
+    """Run the first predicted motion at each observation and score settled assemblies."""
+    import torch
+
+    if limit < 1 or batch_size < 1 or not candidates:
+        raise ValueError("Episodes, step limit and batch size must be positive")
+    if group not in ("mixed", *FACE_NAMES) or domain not in PLACEMENT_DOMAINS:
+        raise ValueError("Unknown layout group or domain")
+    if objective not in OBJECTIVES:
+        raise ValueError("Unknown evaluation objective")
+    policy, preprocess, _ = _load_act(checkpoint, device)
+    if not callable(getattr(policy, "predict_motion_chunk", None)):
+        raise ValueError("Expected an ACT checkpoint with a motion head")
+    if getattr(policy.config, "use_pose_memory", False):
+        raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
+    use_history = getattr(policy.config, "use_joint_history", False)
+
+    groups = FACE_NAMES if group == "mixed" else (group,)
+    pending = iter(zip(candidates, cycle(groups), strict=False))
+    first = DiamondSim()
+    size = min(batch_size, len(candidates))
+    by_seed = {}
+
+    def start(sim: DiamondSim, request: tuple[int, str]) -> _MacroRollout:
+        seed, name = request
+        sim.reset(seed, name, domain=domain)
+        return _MacroRollout(sim, seed, name, limit, use_history, objective)
+
+    active = [start(first, next(pending))]
+    active.extend(start(DiamondSim(model=first.model), next(pending)) for _ in range(size - 1))
+    with (
+        mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
+        ThreadPoolExecutor(max_workers=size) as pool,
+        torch.inference_mode(),
+    ):
+        while active:
+            observations = [rollout.observe(renderer) for rollout in active]
+            batch = {}
+            for key in observations[0]:
+                tensor = torch.from_numpy(np.stack([example[key] for example in observations]))
+                if key.startswith("observation.images."):
+                    tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
+                batch[key] = tensor
+            output = policy.predict_motion_chunk(preprocess(batch))
+            if output.ndim != 3 or output.shape[0] != len(active) or output.shape[1] < 1:
+                raise ValueError("Expected motion predictions for the active rollouts")
+            if output.shape[2] != MOTION_OUTPUT_SIZE:
+                raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
+            commands = output[:, 0].float().cpu().numpy()
+            updated = []
+            completed = pool.map(_MacroRollout.run_motion, active, commands)
+            for rollout, result in zip(active, completed, strict=True):
+                if result is None:
+                    updated.append(rollout)
+                    continue
+                by_seed[rollout.seed] = result
+                status = "success" if result["success"] else "failure"
+                print(
+                    f"{rollout.seed} {domain} {rollout.group} {status} {rollout.steps}",
+                    flush=True,
+                )
+                if (request := next(pending, None)) is not None:
+                    updated.append(start(rollout.sim, request))
+            active = updated
+
+    episodes = [by_seed[seed] for seed in candidates]
+    return {
+        "checkpoint": checkpoint,
+        "domain": domain,
+        "objective": objective,
+        "max_steps": limit,
+        "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
+        "groups": {
+            name: _summary(sum(ep["success"] for ep in selected), len(selected))
+            for name in groups
+            if (selected := [ep for ep in episodes if ep["group"] == name])
+        },
+        "arm_profiles": {
+            name: _summary(sum(ep["success"] for ep in selected), len(selected))
+            for name in sorted({ep["arm_profile"] for ep in episodes})
+            if (selected := [ep for ep in episodes if ep["arm_profile"] == name])
+        },
+        "episodes": episodes,
+    }
+
+
+def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("checkpoint")
+    parser.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
+    parser.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
+    parser.add_argument("--objective", choices=OBJECTIVES, default="assembly")
+    parser.add_argument("--split", choices=("validation", "test"))
+    parser.add_argument("--seed-offset", type=int)
+    parser.add_argument("--episodes", type=int, default=30)
+    parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--report", required=True, type=Path)
+
+
+def run_cli(args: argparse.Namespace) -> None:
+    first_lift = args.objective == "first-lift"
+    split = args.split or ("validation" if first_lift else "test")
+    offset = args.seed_offset if args.seed_offset is not None else (300 if first_lift else 0)
+    max_steps = args.max_steps if args.max_steps is not None else (600 if first_lift else 2400)
+    report = evaluate_macro(
+        args.checkpoint,
+        args.device,
+        args.group,
+        seeds(split, offset, args.episodes),
+        max_steps,
+        args.batch_size,
+        domain=args.domain,
+        objective=args.objective,
+    )
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2) + "\n")
+    summary = {key: report[key] for key in ("objective", "domain", "overall", "groups")}
+    print(json.dumps(summary, indent=2))
