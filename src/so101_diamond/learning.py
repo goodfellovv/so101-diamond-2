@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .cube_labels import CUBE_POSE, POSE_COLUMNS, encode_cube_poses
 from .expert import Expert, ExpertFailure
 from .scene import CAMERAS, JOINTS
 from .sim import FACE_NAMES, FPS, IMAGE_SIZE, DiamondSim
@@ -44,7 +45,11 @@ def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: ran
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
-    features = {"observation.state": joint_feature.copy(), "action": joint_feature.copy()}
+    features = {
+        "observation.state": joint_feature.copy(),
+        "action": joint_feature.copy(),
+        CUBE_POSE: {"dtype": "float32", "shape": (len(POSE_COLUMNS),), "names": POSE_COLUMNS},
+    }
     for camera in CAMERAS:
         features[f"observation.images.{camera}"] = {
             "dtype": "image",
@@ -74,7 +79,10 @@ def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: ran
                     )
                 sim.reset(seed, group)
                 for action in actions:
-                    dataset.add_frame({**sim.observe(), "action": action, "task": TASK})
+                    poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
+                    dataset.add_frame(
+                        {**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses}
+                    )
                     done = sim.step(action)
                 if not done:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
@@ -105,13 +113,17 @@ def load_policy(
     device: str,
 ) -> tuple[Callable[[dict[str, np.ndarray]], np.ndarray], Callable[[], None], int]:
     import torch
+    from lerobot.configs import PreTrainedConfig
     from lerobot.policies.act.configuration_act import ACTConfig
-    from lerobot.policies.act.modeling_act import ACTPolicy
-    from lerobot.policies.factory import make_pre_post_processors
+    from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
-    config = ACTConfig.from_pretrained(checkpoint, cli_overrides=[f"--device={device}"])
+    from . import configuration_diamond_act  # noqa: F401
+
+    config = PreTrainedConfig.from_pretrained(checkpoint, cli_overrides=[f"--device={device}"])
+    if not isinstance(config, ACTConfig):
+        raise ValueError(f"Expected an ACT checkpoint, got {config.type}")
     config.pretrained_backbone_weights = None
-    policy = ACTPolicy.from_pretrained(checkpoint, config=config, strict=True)
+    policy = get_policy_class(config.type).from_pretrained(checkpoint, config=config, strict=True)
     preprocess, postprocess = make_pre_post_processors(
         policy_cfg=policy.config,
         pretrained_path=checkpoint,

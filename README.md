@@ -39,3 +39,20 @@ diamond evaluate outputs/act/checkpoints/last/pretrained_model --episodes 300 --
 Пилот обучен на CPU на трёх раскладках с синей гранью вверх у всех кубиков.
 За 600 шагов на эпизод он завершил сборку в 0 из 3 новых раскладок той же группы.
 [Веса, настройки обработки наблюдений и отчёт](https://huggingface.co/goodfellovv/so101-diamond-2)
+
+## ACT с обучением по позам
+
+`diamond collect` сохраняет позы четырёх кубиков в поле `diamond.cube_pose`.
+При обучении позы служат метками для зрительной сети. Она оценивает кубики как
+множество, поэтому произвольная нумерация тел в MuJoCo не влияет на функцию потерь.
+ACT использует предсказанные позы вместе с RGB и положениями суставов. На
+исполнении достаточно тех же двух камер и положений суставов.
+
+```bash
+diamond collect data/demos --episodes 180 --max-attempts 3000
+python -m so101_diamond.train --config_path=configs/pose_act.json
+diamond evaluate outputs/pose_act/checkpoints/last/pretrained_model --split validation --report outputs/validation.json
+```
+
+Для конфигурации `pose_act.json` нужны данные с полем `diamond.cube_pose`.
+Конфигурация `act.json` остаётся доступной для сравнения с обычным ACT.
