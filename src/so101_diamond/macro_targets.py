@@ -7,13 +7,19 @@ import torch
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .motion_context import HISTORY_COUNT, MOTION_OUTPUT_SIZE
+from .pinch_kinematics import PinchKinematics
 
 MACRO_TARGET = "diamond.motion_macros"
 
 
 class MacroTargets:
     def __init__(
-        self, path: Path | str, chunk_size: int, *, boundary_priority: bool = False
+        self,
+        path: Path | str,
+        chunk_size: int,
+        *,
+        boundary_priority: bool = False,
+        spatial: bool = False,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -45,7 +51,15 @@ class MacroTargets:
 
         self.targets = np.zeros((n, MOTION_OUTPUT_SIZE), dtype=np.float32)
         self.targets[np.arange(n), kind] = 1
-        self.targets[joint, 2:8] = params[joint, :6]
+        if spatial:
+            with torch.inference_mode():
+                joints = torch.from_numpy(params[joint, :6]).float()
+                pos, frame = PinchKinematics()(joints)
+            self.targets[joint, 2] = params[joint, 5]
+            self.targets[joint, 8:11] = (pos.numpy() - POSITION_ORIGIN_M) / POSITION_SCALE_M
+            self.targets[joint, 11:17] = frame[:, :, :2].transpose(1, 2).reshape(-1, 6).numpy()
+        else:
+            self.targets[joint, 2:8] = params[joint, :6]
         self.targets[cartesian, 8:11] = (
             params[cartesian, :3] - POSITION_ORIGIN_M
         ) / POSITION_SCALE_M

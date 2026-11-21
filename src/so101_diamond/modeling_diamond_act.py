@@ -18,6 +18,7 @@ from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET
+from .motion_anchors import MotionAnchors
 from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_HISTORY, MOTION_OUTPUT_SIZE
 from .pinch_kinematics import PinchKinematics
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
@@ -139,7 +140,10 @@ class DiamondACTPolicy(ACTPolicy):
             self.model.action_head = nn.Linear(head.in_features, 2 * head.out_features + 1)
         if config.use_motion_macros:
             head = self.model.action_head
-            self.model.action_head = nn.Linear(head.in_features, MOTION_OUTPUT_SIZE)
+            output_size = MOTION_OUTPUT_SIZE
+            if config.use_spatial_motions:
+                output_size += MotionAnchors.anchor_count
+            self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -167,6 +171,7 @@ class DiamondACTPolicy(ACTPolicy):
         self.pinch_kinematics = (
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
         )
+        self.motion_anchors = MotionAnchors() if config.use_spatial_motions else None
         self.active_target = None
         if config.active_target_loss_weight:
             self.active_target = nn.Sequential(
@@ -336,7 +341,7 @@ class DiamondACTPolicy(ACTPolicy):
             stats["pinch_loss"] = pinch_loss.detach().item()
         return loss, stats
 
-    def _motion_loss(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+    def _motion_loss(self, batch: dict[str, Tensor], poses: Tensor) -> tuple[Tensor, dict]:
         if MACRO_TARGET not in batch:
             raise ValueError("Motion supervision requires aligned motion_labels_path")
         output, _ = self.model(
@@ -349,13 +354,24 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        anchor_loss = command.new_zeros(())
+        if self.motion_anchors is not None:
+            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
+            command, scores, anchors = self.motion_anchors(command, poses, pinch)
+            nearest = torch.cdist(target[..., 8:10].float(), anchors.detach()).argmin(dim=-1)
+            ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
+            anchor_loss = (ref * weight).sum() / count
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
-        joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
-        joint_motion = joint_motion + 0.15 * errors[..., 17]
         center = errors[..., 8:11].mean(-1) * 2
         orientation = errors[..., 11:17].mean(-1)
-        cartesian_motion = center + orientation + 0.10 * errors[..., 19]
+        pose_error = center + orientation
+        if self.motion_anchors is not None:
+            joint_motion = pose_error + 2 * errors[..., 2]
+        else:
+            joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
+        joint_motion = joint_motion + 0.15 * errors[..., 17]
+        cartesian_motion = pose_error + 0.10 * errors[..., 19]
         command_loss = (
             (
                 classification
@@ -365,10 +381,14 @@ class DiamondACTPolicy(ACTPolicy):
             )
             * weight
         ).sum() / count
-        pinch_loss = self.pinch_kinematics.loss(
-            command[..., 2:8], target[..., 2:8], joint & (weight > 0)
-        )
-        return command_loss + 0.25 * pinch_loss, {
+        if self.motion_anchors is not None:
+            loss = command_loss + 0.15 * anchor_loss
+        else:
+            pinch_loss = self.pinch_kinematics.loss(
+                command[..., 2:8], target[..., 2:8], joint & (weight > 0)
+            )
+            loss = command_loss + 0.25 * pinch_loss
+        return loss, {
             "motion_loss": command_loss.detach().item(),
             "motion_kind_accuracy": (
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
@@ -389,6 +409,9 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.motion_anchors is not None:
+            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
+            output, _, _ = self.motion_anchors(output, poses, pinch)
         return output
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
@@ -407,7 +430,7 @@ class DiamondACTPolicy(ACTPolicy):
             # All targets in the chunk are relative to the same observed joint state.
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
         if self.config.use_motion_macros:
-            action_loss, stats = self._motion_loss(act_batch)
+            action_loss, stats = self._motion_loss(act_batch, poses)
         elif self.config.waypoint_loss_weight:
             action_loss, stats = self._waypoint_loss(act_batch)
         elif self.config.action_modes > 1:

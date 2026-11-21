@@ -28,6 +28,7 @@ class DiamondACTConfig(ACTConfig):
     joint_history_path: str | None = None
     use_motion_macros: bool = False
     use_motion_history: bool = False
+    use_spatial_motions: bool = False
     motion_labels_path: str | None = None
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
@@ -73,6 +74,8 @@ class DiamondACTConfig(ACTConfig):
         if self.joint_history_path and not self.use_joint_history:
             raise ValueError("joint_history_path requires use_joint_history")
 
+        if self.use_spatial_motions and not self.use_motion_macros:
+            raise ValueError("Spatial motions require a motion chunk policy")
         if self.use_motion_history and not self.use_motion_macros:
             raise ValueError("Motion history requires a motion chunk policy")
         if self.motion_labels_path and not self.use_motion_macros:
