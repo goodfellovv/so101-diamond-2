@@ -55,3 +55,32 @@ class MotionTargetTest(TestCase):
             np.testing.assert_allclose(actual[8:11], expected, atol=1e-6)
             np.testing.assert_allclose(actual[11:17], axes, atol=1e-6)
         self.assertAlmostEqual(float(actual[2]), joints[-1], places=6)
+
+    def test_recovery_history_starts_from_measured_commands(self):
+        from so101_diamond.macro_targets import MacroTargets
+        from so101_diamond.motion_context import HISTORY_WIDTH
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.npz"
+            params = np.zeros((3, 13))
+            params[0, :6] = 0.15
+            before = np.zeros((2, 2, HISTORY_WIDTH), dtype=np.float32)
+            before[..., -1] = 1
+            before[:, :, 2] = [[0.1, 0.2], [0.3, 0.4]]
+            np.savez(
+                path,
+                start=[0, 1, 2],
+                stop=[1, 2, 3],
+                episode_index=[0, 0, 1],
+                kind=[0, 0, 0],
+                steps=[1, 1, 1],
+                settle=[0, 0, 0],
+                params=params,
+                prehistory=before,
+            )
+            actual = MacroTargets(path, 1).history(torch.tensor([0, 1, 2])).numpy()
+
+        np.testing.assert_array_equal(actual[0], before[0])
+        np.testing.assert_array_equal(actual[1, 0], before[0, 1])
+        np.testing.assert_allclose(actual[1, 1, 2:8], 0.15)
+        np.testing.assert_array_equal(actual[2], before[1])
