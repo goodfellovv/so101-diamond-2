@@ -10,6 +10,7 @@ from lerobot.policies.act.configuration_act import ACTConfig
 @dataclass
 class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
+    pose_encoder_init: str | None = None
 
     def __post_init__(self):
         super().__post_init__()

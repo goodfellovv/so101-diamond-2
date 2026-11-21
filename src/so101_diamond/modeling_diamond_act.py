@@ -7,6 +7,7 @@ import torch
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.policies.act.modeling_act import ACTPolicy
 from lerobot.utils.constants import OBS_ENV_STATE, OBS_STATE
+from safetensors.torch import load_file
 from torch import Tensor, nn
 from torch.nn import functional as F
 
@@ -83,10 +84,12 @@ class DiamondACTPolicy(ACTPolicy):
         )
         super().__init__(model_config, **kwargs)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
-        self.config = config
+        self.config = replace(config, pose_encoder_init=None)
         self.pose_encoder = CubePoseEncoder(
             config.robot_state_feature.shape[0], len(config.image_features)
         )
+        if config.pose_encoder_init and config.pretrained_path is None:
+            self.pose_encoder.load_state_dict(load_file(config.pose_encoder_init), strict=True)
 
     def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
         return self.pose_encoder(
