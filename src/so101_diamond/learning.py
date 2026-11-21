@@ -40,9 +40,11 @@ class Demonstration(NamedTuple):
     failure: str
 
 
-def _plan(sim: DiamondSim, seed: int, group: str, *, domain: str = "grid") -> Demonstration:
+def _plan(
+    sim: DiamondSim, seed: int, group: str, *, domain: str = "grid", teacher: type[Expert] = Expert
+) -> Demonstration:
     sim.reset(seed, group, domain=domain)
-    expert = Expert(sim)
+    expert = teacher(sim)
     try:
         success = expert.run()
     except ExpertFailure as error:
@@ -72,23 +74,28 @@ def _start_worker() -> None:
     _worker_sim = DiamondSim()
 
 
-def _worker_plan(request: tuple[int, str], *, domain: str) -> Demonstration:
+def _worker_plan(request: tuple[int, str], *, domain: str, teacher: type[Expert]) -> Demonstration:
     assert _worker_sim is not None
-    return _plan(_worker_sim, *request, domain=domain)
+    return _plan(_worker_sim, *request, domain=domain, teacher=teacher)
 
 
 def _plan_candidates(
-    sim: DiamondSim, requests: Iterator[tuple[int, str]], workers: int, *, domain: str = "grid"
+    sim: DiamondSim,
+    requests: Iterator[tuple[int, str]],
+    workers: int,
+    *,
+    domain: str = "grid",
+    teacher: type[Expert] = Expert,
 ) -> Iterator[Demonstration]:
     if workers == 1:
         for request in requests:
-            yield _plan(sim, *request, domain=domain)
+            yield _plan(sim, *request, domain=domain, teacher=teacher)
         return
     # Each spawned worker owns a MuJoCo model. No renderer or EGL context is shared.
     with ProcessPoolExecutor(
         max_workers=workers, mp_context=get_context("spawn"), initializer=_start_worker
     ) as pool:
-        plan = partial(_worker_plan, domain=domain)
+        plan = partial(_worker_plan, domain=domain, teacher=teacher)
         while batch := list(islice(requests, workers * 2)):
             yield from pool.map(plan, batch)
 
@@ -150,6 +157,9 @@ def collect(
     workers: int = 1,
     *,
     domain: str = "grid",
+    teacher: type[Expert] = Expert,
+    verify: Callable[[DiamondSim], bool] = lambda sim: sim.succeeded,
+    outcome: str = "assembly",
 ) -> None:
     if workers < 1:
         raise ValueError("workers must be positive")
@@ -162,7 +172,7 @@ def collect(
     dataset = None
     with DiamondSim() as sim:
         requests = _balanced_requests(remaining, candidates)
-        for result in _plan_candidates(sim, requests, workers, domain=domain):
+        for result in _plan_candidates(sim, requests, workers, domain=domain, teacher=teacher):
             attempts[result.group] += 1
             if result.actions is None:
                 category = result.failure.split(":")[0]
@@ -185,7 +195,7 @@ def collect(
             for seed, name, actions, _ in plans:
                 sim.reset(seed, name, domain=domain)
                 _add_replay_frames(sim, dataset, actions)
-                if not sim.succeeded:
+                if not verify(sim):
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
                 accepted.append(
@@ -205,6 +215,7 @@ def collect(
                     json.dumps(
                         {
                             "domain": domain,
+                            "outcome": outcome,
                             "episodes": accepted,
                             "requested_by_group": quotas,
                             "attempted_by_group": attempts,
