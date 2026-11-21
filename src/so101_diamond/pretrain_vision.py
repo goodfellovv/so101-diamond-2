@@ -8,9 +8,10 @@ import numpy as np
 import torch
 from safetensors.torch import save_file
 from scipy.spatial.transform import Rotation
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from .cube_labels import POSE_SIZE, encode_cube_poses
+from .cube_labels import POSE_SIZE, POSITION_SCALE_M, encode_cube_poses
 from .modeling_diamond_act import CubePoseEncoder
 from .scene import CAMERAS, CUBE_COUNT, GOAL_CENTER, HALF_CUBE, JOINTS, QUADRANTS
 from .sim import FACE_ROTATIONS, IMAGE_SIZE, DiamondSim, sample_layout
@@ -75,17 +76,48 @@ def _collect(count: int, seed: int) -> TensorDataset:
     return TensorDataset(*(torch.from_numpy(array) for array in (images, joints, poses)))
 
 
+@torch.inference_mode()
+def _validation(encoder, loader, device, mean, std) -> None:
+    def basis(axes):
+        x = F.normalize(axes[..., :3], dim=-1)
+        y = F.normalize(axes[..., 3:] - (axes[..., 3:] * x).sum(-1, keepdim=True) * x, dim=-1)
+        return torch.stack((x, y, torch.linalg.cross(x, y)), dim=-1)
+
+    encoder.eval()
+    center_errors, angle_errors = [], []
+    for images, joints, poses in loader:
+        images = (images.to(device, dtype=torch.float32) / 255 - mean) / std
+        predicted = encoder(list(images.unbind(dim=1)), joints.to(device))
+        labels = poses.to(device).reshape(-1, CUBE_COUNT, POSE_SIZE)[:, encoder.assignments]
+        distances = torch.linalg.vector_norm(predicted[:, None, :, :3] - labels[..., :3], dim=-1)
+        matching = distances.sum(-1).argmin(-1)
+        rows = torch.arange(len(predicted), device=device)
+        center_errors.append(distances[rows, matching].flatten() * POSITION_SCALE_M * 1000)
+        expected = basis(labels[rows, matching, :, 3:])
+        actual = basis(predicted[..., 3:])
+        cosine = ((expected * actual).sum((-1, -2)) - 1) / 2
+        angle_errors.append(torch.rad2deg(torch.acos(cosine.clamp(-1, 1))).flatten())
+    centers, angles = torch.cat(center_errors), torch.cat(angle_errors)
+    print(
+        f"Held-out RGB snapshots: center median {centers.median().item():.2f} mm, "
+        f"center p90 {centers.quantile(0.90).item():.2f} mm, "
+        f"orientation median {angles.median().item():.2f} degrees",
+        flush=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--samples", type=int, default=12_000)
+    parser.add_argument("--validation-samples", type=int, default=256)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
-    if min(args.samples, args.epochs, args.batch_size) < 1:
-        parser.error("samples, epochs and batch size must all be positive")
+    if min(args.samples, args.validation_samples, args.epochs, args.batch_size) < 1:
+        parser.error("sample counts, epochs and batch size must all be positive")
 
     device = torch.device(args.device)
     if device.type == "cuda":
@@ -115,6 +147,10 @@ def main() -> None:
         )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    validation = DataLoader(
+        _collect(args.validation_samples, args.seed + 1), batch_size=args.batch_size
+    )
+    _validation(encoder, validation, device, mean, std)
     save_file(encoder.cpu().state_dict(), args.output)
 
 

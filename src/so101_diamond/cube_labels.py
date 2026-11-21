@@ -6,6 +6,7 @@ from .scene import CUBE_COUNT, GOAL_CENTER
 
 CUBE_POSE = "diamond.cube_pose"
 POSE_SIZE = 9
+POSITION_SCALE_M = 0.10
 POSE_COLUMNS = [
     f"cube{cube}_{column}"
     for cube in range(CUBE_COUNT)
@@ -14,6 +15,6 @@ POSE_COLUMNS = [
 
 
 def encode_cube_poses(positions: np.ndarray, orientations: np.ndarray) -> np.ndarray:
-    positions = (positions - np.r_[GOAL_CENTER, 0.04]) / 0.10
+    positions = (positions - np.r_[GOAL_CENTER, 0.04]) / POSITION_SCALE_M
     axes = orientations[:, :, :2].swapaxes(1, 2).reshape(CUBE_COUNT, 6)
     return np.column_stack((positions, axes)).ravel().astype(np.float32)
