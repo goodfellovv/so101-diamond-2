@@ -19,6 +19,7 @@ PAD_EDGE_REACH = 0.008
 FIXED_PAD_OFFSET = 0.0165
 NOMINAL_PAD_DISTANCE = 0.034
 PAD_DISTANCE_PER_RADIAN = 0.074
+COMPRESSION_SIDES = ((1, -1), (1, 1), (0, -1), (0, 1))
 TURN_XY = np.array([0.294, 0.148])
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
@@ -191,11 +192,7 @@ class Expert:
                 self._turn_blue_up(idx)
             self._place(idx, slot)
             self.placed.append(idx)
-        for _ in range(2):
-            for axis, side in ((1, -1), (1, 1), (0, -1), (0, 1)):
-                self._push_pair(axis, side)
-            if self.sim.goal_reached():
-                break
+        self._compress()
         self._gripper(OPEN, settle=HOLD_STEPS)
         return self.sim.succeeded
 
@@ -203,7 +200,26 @@ class Expert:
     def _staging_xy(slot: int) -> np.ndarray:
         return GOAL_XY[slot] + STAGING_OFFSET * QUADRANTS[slot]
 
-    def _push_pair(self, axis: int, side: int) -> None:
+    def _compress(self) -> None:
+        for axis, side in COMPRESSION_SIDES:
+            self._push_pair(axis, side)
+        # More passes can disturb already-squared cubes. Correct the largest remaining
+        # outward offset and reevaluate after each push.
+        for _ in range(4):
+            if self.sim.goal_reached():
+                break
+            offsets = self.sim.cube_positions[self.placed, :2] - GOAL_XY
+
+            outward_offsets = [
+                max(side * offsets[QUADRANTS[:, axis] == side, axis])
+                for axis, side in COMPRESSION_SIDES
+            ]
+            index = int(np.argmax(outward_offsets))
+            if outward_offsets[index] <= 0.0008:
+                break
+            self._push_pair(*COMPRESSION_SIDES[index], speed=0.03)
+
+    def _push_pair(self, axis: int, side: int, speed: float = 0.05) -> None:
         """Close the gap by pushing a pair with the two pads from outside."""
         paired = np.asarray(self.placed)[QUADRANTS[:, axis] == side]
         positions = self.sim.cube_positions[paired]
@@ -224,7 +240,7 @@ class Expert:
         retreat = 0.003 * side * axes[axis]
         self._pose(np.r_[start[:2], CLEARANCE], orientation)
         self._line(start, orientation)
-        self._line(finish, orientation, speed=0.05)
+        self._line(finish, orientation, speed=speed)
         self._line(finish + retreat, orientation)
         self._line(np.r_[(finish + retreat)[:2], CLEARANCE], orientation)
 
