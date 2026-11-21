@@ -65,10 +65,9 @@ def make_scene() -> tuple[str, dict[str, bytes]]:
     )
 
     assets_xml = robot.find("asset")
-    # Duplicate the triangular prism on every identical cube. A tiny depth gives it
-    # a valid convex hull. The visible top is flush to within 0.02 mm.
-    leg = CUBE_SIZE / 2
-    triangle = [(HALF_CUBE, HALF_CUBE), (HALF_CUBE - leg, HALF_CUBE), (HALF_CUBE, HALF_CUBE - leg)]
+    # The diagonal between two opposite corners divides the face into equal halves.
+    # A shallow prism gives MuJoCo a valid convex hull for the painted triangle.
+    triangle = [(HALF_CUBE, HALF_CUBE), (-HALF_CUBE, HALF_CUBE), (HALF_CUBE, -HALF_CUBE)]
     vertices = " ".join(
         f"{x} {y} {z}" for z in (HALF_CUBE - 0.00008, HALF_CUBE + 0.00002) for x, y in triangle
     )
