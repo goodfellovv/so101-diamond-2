@@ -26,6 +26,7 @@ class DiamondACTConfig(ACTConfig):
     active_phase_labels_path: str | None = None
     use_joint_history: bool = False
     joint_history_path: str | None = None
+    use_goal_geometry: bool = False
     use_motion_macros: bool = False
     motion_labels_path: str | None = None
     use_pose_memory: bool = False
@@ -72,6 +73,10 @@ class DiamondACTConfig(ACTConfig):
         if self.joint_history_path and not self.use_joint_history:
             raise ValueError("joint_history_path requires use_joint_history")
 
+        if self.use_goal_geometry and (
+            self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY
+        ):
+            raise ValueError("Goal geometry requires joint angles in radians")
         if self.motion_labels_path and not self.use_motion_macros:
             raise ValueError("motion_labels_path requires use_motion_macros")
         if self.use_motion_macros and (

@@ -16,6 +16,7 @@ from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
+from .goal_geometry import GoalGeometry
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET, MOTION_OUTPUT_SIZE
 from .pinch_kinematics import PinchKinematics
@@ -117,6 +118,8 @@ class DiamondACTPolicy(ACTPolicy):
             geometry_size += len(HISTORY_AGES) * config.robot_state_feature.shape[0]
         if config.use_pose_memory:
             geometry_size += len(POSE_AGES) * CUBE_COUNT * POSE_SIZE
+        if config.use_goal_geometry:
+            geometry_size += GoalGeometry.output_size
         target_input_size = geometry_size + config.robot_state_feature.shape[0]
         target_logits = CUBE_COUNT + 1 + len(TaskPhase)
         if config.active_target_loss_weight:
@@ -162,8 +165,11 @@ class DiamondACTPolicy(ACTPolicy):
             config.pose_encoder, config.robot_state_feature.shape[0], len(self.pose_camera_keys)
         )
         self.pinch_kinematics = (
-            PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
+            PinchKinematics()
+            if config.pinch_loss_weight or config.use_motion_macros or config.use_goal_geometry
+            else None
         )
+        self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
         if config.active_target_loss_weight:
             self.active_target = nn.Sequential(
@@ -213,6 +219,9 @@ class DiamondACTPolicy(ACTPolicy):
             if POSE_HISTORY not in batch:
                 raise ValueError("Pose memory training requires a matching pose_memory_path")
             geometry = torch.cat((geometry, batch[POSE_HISTORY].flatten(1)), dim=1)
+        if self.goal_geometry is not None:
+            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
+            geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
         if self.active_target is None:
             return geometry, None
 
@@ -315,7 +324,7 @@ class DiamondACTPolicy(ACTPolicy):
             "waypoint_loss": waypoint_loss.detach().item(),
             "waypoint_duration_loss": duration_loss.detach().item(),
         }
-        if self.pinch_kinematics is not None:
+        if self.config.pinch_loss_weight:
             anchor = batch[OBS_STATE].unsqueeze(1)
             predicted = actions * self.residual_action_scale + anchor
             expert = batch[ACTION] * self.residual_action_scale + anchor
