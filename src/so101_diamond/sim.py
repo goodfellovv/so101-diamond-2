@@ -117,7 +117,7 @@ class DiamondSim:
     def reset(self, seed: int, group: str = "mixed") -> None:
         self.set_layout(sample_layout(seed, group))
 
-    def set_layout(self, layout: Layout) -> None:
+    def set_layout(self, layout: Layout, *, settle_steps: int = 8) -> None:
         self.layout = layout
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[self.joint_addresses] = layout.arm
@@ -132,8 +132,9 @@ class DiamondSim:
             self.data.qpos[q : q + 3] = pos
             self.data.qpos[q + 3 : q + 7] = quat
         mujoco.mj_forward(self.model, self.data)
-        mujoco.mj_step(self.model, self.data, nstep=self.substeps * 8)
-        mujoco.mj_forward(self.model, self.data)
+        if settle_steps:
+            mujoco.mj_step(self.model, self.data, nstep=self.substeps * settle_steps)
+            mujoco.mj_forward(self.model, self.data)
         self._hold = 0
 
     @property
