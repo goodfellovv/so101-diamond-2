@@ -45,6 +45,7 @@ def _preview(output: Path, seed: int | None) -> None:
 
 def main() -> None:
     from .learning import SPLIT_START, collect, demonstrations, evaluate, seeds
+    from .macro_rollout import add_cli_arguments, run_cli
     from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
     parser = argparse.ArgumentParser(prog="diamond", description=__doc__)
@@ -56,6 +57,8 @@ def main() -> None:
     expert = commands.add_parser("expert", help="check contact-based demos without rendering RGB")
     record = commands.add_parser("collect", help="record successful demos into LeRobot v3")
     test = commands.add_parser("evaluate", help="evaluate a local or Hugging Face ACT checkpoint")
+    motion = commands.add_parser("evaluate-motion", help="evaluate a motion-chunk ACT policy")
+    add_cli_arguments(motion)
 
     for command in (expert, record, test):
         command.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
@@ -83,6 +86,8 @@ def main() -> None:
     try:
         if args.command == "preview":
             _preview(args.output, args.seed)
+        elif args.command == "evaluate-motion":
+            run_cli(args)
         elif args.command == "expert":
             accepted = 0
             with DiamondSim() as sim:
