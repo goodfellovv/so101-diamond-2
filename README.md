@@ -49,10 +49,17 @@ ACT использует предсказанные позы вместе с RGB
 исполнении достаточно тех же двух камер и положений суставов.
 
 ```bash
-diamond collect data/demos --episodes 180 --max-attempts 3000
+diamond collect data/demos --episodes 180 --max-attempts 3000 --workers 8
 python -m so101_diamond.train --config_path=configs/pose_act.json
 diamond evaluate outputs/pose_act/checkpoints/last/pretrained_model --split validation --report outputs/validation.json
 ```
 
+В режиме `mixed` сбор распределяет эпизоды поровну по трём группам
+(разница не более одного). Параметр `--workers` ускоряет проверку физики
+демонстраций. RGB записывается после проверки траекторий. Для нескольких процессов
+сбора удобно задать `OPENBLAS_NUM_THREADS=1`.
+
 Для конфигурации `pose_act.json` нужны данные с полем `diamond.cube_pose`.
+Предобученную зрительную сеть можно загрузить через
+`--policy.pose_encoder_init=path/to/pose.safetensors`.
 Конфигурация `act.json` остаётся доступной для сравнения с обычным ACT.
