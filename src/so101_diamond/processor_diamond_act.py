@@ -12,6 +12,7 @@ from lerobot.processor.converters import batch_to_transition
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET, MacroTargets
+from .motion_context import MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
@@ -34,6 +35,7 @@ def _batch_with_training_labels(
     active_phases=None,
     pose_memory=None,
     motion_targets=None,
+    motion_history=False,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
@@ -47,6 +49,10 @@ def _batch_with_training_labels(
             transition[TransitionKey.COMPLEMENTARY_DATA][MACRO_TARGET] = motion_targets.chunk(
                 indices
             )
+            if motion_history:
+                transition[TransitionKey.OBSERVATION][MOTION_HISTORY] = motion_targets.history(
+                    indices
+                )
         if waypoint_labels is not None:
             transition[TransitionKey.COMPLEMENTARY_DATA][WAYPOINT_LABEL] = waypoint_labels[indices]
         if active_phases is not None:
@@ -110,7 +116,11 @@ def _use_training_labels(preprocessor, config):
             raise ValueError("Pose memory must cover the same dataset as other sidecars")
     motion_targets = None
     if config.motion_labels_path is not None:
-        motion_targets = MacroTargets(config.motion_labels_path, config.chunk_size)
+        motion_targets = MacroTargets(
+            config.motion_labels_path,
+            config.chunk_size,
+            boundary_priority=config.use_motion_history,
+        )
         if any(
             feature is not None and len(feature) != len(motion_targets)
             for feature in (labels, history, active_phases)
@@ -123,6 +133,7 @@ def _use_training_labels(preprocessor, config):
         active_phases=active_phases,
         pose_memory=pose_memory,
         motion_targets=motion_targets,
+        motion_history=config.use_motion_history,
     )
 
 

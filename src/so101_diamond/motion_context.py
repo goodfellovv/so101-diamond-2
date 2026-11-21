@@ -1,0 +1,35 @@
+"""Episode-local context for motions already issued by the policy."""
+
+import numpy as np
+
+from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
+from .motion import JointMove, Motion
+
+MOTION_OUTPUT_SIZE = 20
+MOTION_HISTORY = "observation.motion_history"
+HISTORY_COUNT = 2
+HISTORY_WIDTH = MOTION_OUTPUT_SIZE + 1
+
+
+class MotionHistory:
+    def __init__(self) -> None:
+        self.records = np.zeros((HISTORY_COUNT, HISTORY_WIDTH), dtype=np.float32)
+
+    def observe(self) -> np.ndarray:
+        return self.records.copy()
+
+    def append(self, motion: Motion) -> None:
+        row = np.zeros(HISTORY_WIDTH, dtype=np.float32)
+        if isinstance(motion, JointMove):
+            row[0] = 1
+            row[2:8] = motion.target
+            row[17] = np.log1p(motion.steps)
+        else:
+            row[1] = 1
+            row[8:11] = (motion.position - POSITION_ORIGIN_M) / POSITION_SCALE_M
+            row[11:17] = motion.frame[:, :2].T.reshape(-1)
+            row[19] = np.log(motion.speed)
+        row[18] = np.log1p(motion.settle)
+        row[-1] = 1
+        self.records[:-1] = self.records[1:]
+        self.records[-1] = row

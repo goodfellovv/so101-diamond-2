@@ -13,9 +13,9 @@ from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
 from .motion import SPEED, CartesianLine, JointMove, Motion, MotionController, MotionFailure
+from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, MotionHistory
 from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
-MOTION_OUTPUT_SIZE = 20
 OBJECTIVES = ("assembly", "first-lift")
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
@@ -90,6 +90,7 @@ class _MacroRollout(_Rollout):
         limit: int,
         use_history: bool,
         objective: str,
+        use_motion_history: bool,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -98,6 +99,7 @@ class _MacroRollout(_Rollout):
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
         self.lift_score = _LiftScore(sim) if objective == "first-lift" else None
+        self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
         self.last_command = initial
@@ -109,6 +111,12 @@ class _MacroRollout(_Rollout):
             read_pinch=self._read_pinch,
             send=self._send,
         )
+
+    def observe(self, renderer: mujoco.Renderer) -> dict:
+        observation = super().observe(renderer)
+        if self.motion_history is not None:
+            observation[MOTION_HISTORY] = self.motion_history.observe()
+        return observation
 
     def _read_pinch(self) -> np.ndarray:
         data = self.controller.kinematics
@@ -142,6 +150,8 @@ class _MacroRollout(_Rollout):
                 raise MotionFailure("Predicted Cartesian segment is out of reach")
         self.controller.target = self.last_command.astype(float)
         self.controller.execute(motion)
+        if self.motion_history is not None:
+            self.motion_history.append(motion)
 
     def run_motion(self, prediction: np.ndarray) -> dict | None:
         self.macros += 1
@@ -199,6 +209,7 @@ def evaluate_macro(
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
     use_history = getattr(policy.config, "use_joint_history", False)
+    use_motion_history = getattr(policy.config, "use_motion_history", False)
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -209,7 +220,7 @@ def evaluate_macro(
     def start(sim: DiamondSim, request: tuple[int, str]) -> _MacroRollout:
         seed, name = request
         sim.reset(seed, name, domain=domain)
-        return _MacroRollout(sim, seed, name, limit, use_history, objective)
+        return _MacroRollout(sim, seed, name, limit, use_history, objective, use_motion_history)
 
     active = [start(first, next(pending))]
     active.extend(start(DiamondSim(model=first.model), next(pending)) for _ in range(size - 1))

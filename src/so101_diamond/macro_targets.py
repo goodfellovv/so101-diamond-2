@@ -6,13 +6,15 @@ import numpy as np
 import torch
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
+from .motion_context import HISTORY_COUNT, MOTION_OUTPUT_SIZE
 
 MACRO_TARGET = "diamond.motion_macros"
-MOTION_OUTPUT_SIZE = 20
 
 
 class MacroTargets:
-    def __init__(self, path: Path | str, chunk_size: int) -> None:
+    def __init__(
+        self, path: Path | str, chunk_size: int, *, boundary_priority: bool = False
+    ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
             self.stop = file["stop"]
@@ -49,10 +51,11 @@ class MacroTargets:
         ) / POSITION_SCALE_M
         frames = params[cartesian, 3:12].reshape(-1, 3, 3)
         self.targets[cartesian, 11:17] = frames[:, :, :2].transpose(0, 2, 1).reshape(-1, 6)
-        self.targets[:, 17] = np.log1p(steps)
+        self.targets[joint, 17] = np.log1p(steps[joint])
         self.targets[:, 18] = np.log1p(settle)
         self.targets[cartesian, 19] = np.log(params[cartesian, 12])
-        self.steps, self.settle, self.kind = steps, settle, kind
+        self.steps, self.settle = steps, settle
+        self.boundary_priority = boundary_priority
         self.offsets = np.arange(chunk_size)
         self.discount = np.power(0.85, self.offsets).astype(np.float32)
 
@@ -73,6 +76,16 @@ class MacroTargets:
         elapsed = frames - self.start[current]
         target[:, 0, 17] = np.log1p(np.maximum(0, self.steps[current] - elapsed))
         target[:, 0, 18] = np.log1p(np.minimum(self.settle[current], self.stop[current] - frames))
-        emphasis = np.where(elapsed == 0, 4.0, 1.0).astype(np.float32)
+        at_start, inside = (10.0, 0.4) if self.boundary_priority else (4.0, 1.0)
+        emphasis = np.where(elapsed == 0, at_start, inside).astype(np.float32)
         weight = valid * self.discount * emphasis[:, None]
         return torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1))
+
+    def history(self, indices: torch.Tensor) -> torch.Tensor:
+        current = np.searchsorted(self.stop, indices.numpy(), side="right")
+        rows = current[:, None] - np.arange(HISTORY_COUNT, 0, -1)
+        valid_range = rows >= 0
+        rows = rows.clip(min=0)
+        valid = valid_range & (self.episode[rows] == self.episode[current, None])
+        values = self.targets[rows] * valid[..., None]
+        return torch.from_numpy(np.concatenate((values, valid[..., None]), axis=-1))

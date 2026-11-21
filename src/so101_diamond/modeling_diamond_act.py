@@ -17,7 +17,8 @@ from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_TARGET, MOTION_OUTPUT_SIZE
+from .macro_targets import MACRO_TARGET
+from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_HISTORY, MOTION_OUTPUT_SIZE
 from .pinch_kinematics import PinchKinematics
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
@@ -117,6 +118,8 @@ class DiamondACTPolicy(ACTPolicy):
             geometry_size += len(HISTORY_AGES) * config.robot_state_feature.shape[0]
         if config.use_pose_memory:
             geometry_size += len(POSE_AGES) * CUBE_COUNT * POSE_SIZE
+        if config.use_motion_history:
+            geometry_size += HISTORY_COUNT * HISTORY_WIDTH
         target_input_size = geometry_size + config.robot_state_feature.shape[0]
         target_logits = CUBE_COUNT + 1 + len(TaskPhase)
         if config.active_target_loss_weight:
@@ -213,6 +216,15 @@ class DiamondACTPolicy(ACTPolicy):
             if POSE_HISTORY not in batch:
                 raise ValueError("Pose memory training requires a matching pose_memory_path")
             geometry = torch.cat((geometry, batch[POSE_HISTORY].flatten(1)), dim=1)
+        if self.config.use_motion_history:
+            if MOTION_HISTORY not in batch:
+                raise ValueError("This policy requires its executed motion history")
+            commands = batch[MOTION_HISTORY]
+            if self.training:
+                values = commands[..., 2:-1]
+                values = values + 0.035 * torch.randn_like(values) * commands[..., -1:]
+                commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
+            geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
         if self.active_target is None:
             return geometry, None
 
