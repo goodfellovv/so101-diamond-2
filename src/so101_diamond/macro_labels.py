@@ -38,6 +38,13 @@ def _replay(episode: dict, *, outcome: str) -> tuple[np.ndarray, list[MotionSpan
             pass
 
         simulation = StagedSim
+    elif outcome == "partial_assembly":
+        from .partial_demo import PartialAssemblyExpert, PartialStagedSim
+
+        class Teacher(MotionTracing, PartialAssemblyExpert):
+            pass
+
+        simulation = PartialStagedSim
     else:
         Teacher, simulation = TracedExpert, DiamondSim
 
@@ -147,7 +154,7 @@ def main() -> None:
 
     manifest = json.loads((args.dataset / "generation.json").read_text())
     outcome = manifest.get("outcome", "assembly")
-    if outcome not in {"assembly", "first_lift", "compression"}:
+    if outcome not in {"assembly", "first_lift", "compression", "partial_assembly"}:
         parser.error(f"Unknown demonstration outcome {outcome!r}")
     episodes = [
         {**item, "domain": item.get("domain", manifest.get("domain"))}
