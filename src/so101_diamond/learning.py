@@ -69,9 +69,9 @@ def demonstrations(
 _worker_sim: DiamondSim | None = None
 
 
-def _start_worker() -> None:
+def _start_worker(simulation: type[DiamondSim]) -> None:
     global _worker_sim
-    _worker_sim = DiamondSim()
+    _worker_sim = simulation()
 
 
 def _worker_plan(request: tuple[int, str], *, domain: str, teacher: type[Expert]) -> Demonstration:
@@ -93,7 +93,10 @@ def _plan_candidates(
         return
     # Each spawned worker owns a MuJoCo model. No renderer or EGL context is shared.
     with ProcessPoolExecutor(
-        max_workers=workers, mp_context=get_context("spawn"), initializer=_start_worker
+        max_workers=workers,
+        mp_context=get_context("spawn"),
+        initializer=_start_worker,
+        initargs=(type(sim),),
     ) as pool:
         plan = partial(_worker_plan, domain=domain, teacher=teacher)
         while batch := list(islice(requests, workers * 2)):
@@ -158,7 +161,8 @@ def collect(
     *,
     domain: str = "grid",
     teacher: type[Expert] = Expert,
-    verify: Callable[[DiamondSim], bool] = lambda sim: sim.succeeded,
+    verify: Callable[[DiamondSim], bool] | None = None,
+    simulation: type[DiamondSim] = DiamondSim,
     outcome: str = "assembly",
 ) -> None:
     if workers < 1:
@@ -170,7 +174,7 @@ def collect(
     plans = []
     accepted = []
     dataset = None
-    with DiamondSim() as sim:
+    with simulation() as sim:
         requests = _balanced_requests(remaining, candidates)
         for result in _plan_candidates(sim, requests, workers, domain=domain, teacher=teacher):
             attempts[result.group] += 1
@@ -195,7 +199,8 @@ def collect(
             for seed, name, actions, _ in plans:
                 sim.reset(seed, name, domain=domain)
                 _add_replay_frames(sim, dataset, actions)
-                if not verify(sim):
+                verified = sim.succeeded if verify is None else verify(sim)
+                if not verified:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
                 accepted.append(
