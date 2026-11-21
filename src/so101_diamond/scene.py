@@ -111,6 +111,9 @@ def make_scene() -> tuple[str, dict[str, bytes]]:
 
     robot.find("actuator/position[@name='gripper']").set("forcerange", "-0.48 0.48")
     gripper = world.find(".//body[@name='gripper']")
+    # The scene's cameras are fixed. The stock wrist-camera mount interferes
+    # with side-facing grasps close to the base.
+    gripper.remove(gripper.find("body[@name='camera_mount']"))
     _add_gripper_pads(gripper)
     ET.SubElement(gripper, "site", name="pinch", pos="0.007 0 -0.098", size="0.001", group="3")
     return ET.tostring(robot, encoding="unicode"), assets

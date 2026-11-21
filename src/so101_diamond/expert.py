@@ -90,6 +90,19 @@ class Expert:
         joints = self._solve(pos, rotation, self.target[:5])
         self._move(np.r_[joints, self.target[-1]], settle=settle)
 
+    def _line(self, position: np.ndarray, orientation: Rotation, settle: int = 2) -> None:
+        """Move along a straight Cartesian segment near the table."""
+        start = self.sim.data.site_xpos[self.site].copy()
+        steps = max(2, int(np.ceil(np.linalg.norm(position - start) * FPS / 0.15)))
+        for fraction in np.linspace(0, 1, steps + 1)[1:]:
+            joints = self._solve(
+                start + fraction * (position - start), orientation, self.target[:5]
+            )
+            self.target = np.r_[joints, self.target[-1]]
+            self._step(self.target)
+        for _ in range(settle):
+            self._step(self.target)
+
     def _held_pose(self, idx: int) -> tuple[np.ndarray, Rotation]:
         pinch = self.sim.data.site_xpos[self.site]
         grip = Rotation.from_matrix(self.sim.data.site_xmat[self.site].reshape(3, 3))
@@ -105,9 +118,9 @@ class Expert:
         self._pose(np.r_[cube_position[:2], CLEARANCE], orientation)
         cube_position = cube_position - 0.003 * orientation.as_matrix()[:, 0]
         self._pose(np.r_[cube_position[:2], 0.045], orientation)
-        self._pose(cube_position, orientation, settle=4)
+        self._line(cube_position, orientation, settle=4)
         self._gripper(CLOSED, settle=8)
-        self._pose(np.r_[cube_position[:2], CLEARANCE], orientation, settle=3)
+        self._line(np.r_[cube_position[:2], CLEARANCE], orientation, settle=3)
         if self.sim.cube_positions[idx, 2] < 0.060:
             raise ExpertFailure(f"Cube {idx} slipped during lift")
         return self._held_pose(idx)
@@ -167,9 +180,11 @@ class Expert:
         height = 0.033 if neighbor_in_jaw_path else HALF_CUBE + 0.0005
         drop_xy = xy - (0.0043 * axis if neighbor_in_jaw_path else 0)
         release_point = np.r_[drop_xy, height] - orient.apply(offset)
-        self._pose(release_point, orient, settle=5)
+        self._line(release_point, orient, settle=5)
         self._gripper(RELEASE, settle=4)
-        self._pose(np.r_[release_point[:2], CLEARANCE], orient, settle=4)
+        escape = release_point - 0.003 * orient.as_matrix()[:, 0]
+        self._line(escape + 0.003 * UP, orient)
+        self._line(np.r_[escape[:2], CLEARANCE], orient, settle=4)
         actual = self.sim.cube_positions[idx]
         if np.linalg.norm(actual[:2] - xy) > 0.007 or abs(actual[2] - HALF_CUBE) > 0.004:
             raise ExpertFailure(f"Cube {idx} missed slot {slot}: {actual.round(4)}")
