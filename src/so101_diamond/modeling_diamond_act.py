@@ -17,7 +17,7 @@ from .cube_labels import CUBE_POSE, POSE_SIZE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .pinch_kinematics import PinchKinematics
 from .scene import CAMERAS, CUBE_COUNT
-from .waypoint_labels import WAYPOINT_LABEL
+from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 
 class CubePoseEncoder(nn.Module):
@@ -110,6 +110,10 @@ class DiamondACTPolicy(ACTPolicy):
         geometry_size = CUBE_COUNT * POSE_SIZE
         if config.use_joint_history:
             geometry_size += len(HISTORY_AGES) * config.robot_state_feature.shape[0]
+        target_input_size = geometry_size + config.robot_state_feature.shape[0]
+        target_logits = CUBE_COUNT + 1 + len(TaskPhase)
+        if config.active_target_loss_weight:
+            geometry_size += POSE_SIZE + target_logits
         geometry_feature = PolicyFeature(FeatureType.ENV, (geometry_size,))
         model_config = replace(
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
@@ -125,7 +129,11 @@ class DiamondACTPolicy(ACTPolicy):
             self.model.action_head = nn.Linear(head.in_features, 2 * head.out_features + 1)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
-            config, pose_encoder_init=None, waypoint_labels_path=None, joint_history_path=None
+            config,
+            pose_encoder_init=None,
+            waypoint_labels_path=None,
+            joint_history_path=None,
+            active_phase_labels_path=None,
         )
         scale = config.residual_action_scale
         self.register_buffer(
@@ -142,20 +150,58 @@ class DiamondACTPolicy(ACTPolicy):
             config.pose_encoder, config.robot_state_feature.shape[0], len(self.pose_camera_keys)
         )
         self.pinch_kinematics = PinchKinematics() if config.pinch_loss_weight else None
+        self.active_target = None
+        if config.active_target_loss_weight:
+            self.active_target = nn.Sequential(
+                nn.Linear(target_input_size, 128), nn.SiLU(), nn.Linear(128, target_logits)
+            )
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_init(load_file(config.pose_encoder_init))
 
     def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
         return self.pose_encoder([batch[key] for key in self.pose_camera_keys], batch[OBS_STATE])
 
-    def _geometry(self, batch: dict[str, Tensor], poses: Tensor) -> Tensor:
+    def _geometry(
+        self, batch: dict[str, Tensor], poses: Tensor
+    ) -> tuple[Tensor, tuple[Tensor, Tensor] | None]:
         geometry = poses.flatten(1)
         if self.config.use_joint_history:
             if JOINT_HISTORY not in batch:
                 raise ValueError("Joint history is required for this checkpoint")
             delta = batch[JOINT_HISTORY] - batch[OBS_STATE].unsqueeze(1)
             geometry = torch.cat((geometry, (delta / self.residual_action_scale).flatten(1)), dim=1)
-        return geometry
+        if self.active_target is None:
+            return geometry, None
+
+        logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
+        cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
+        selection = cubes.softmax(dim=1)
+        target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
+        geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
+        return geometry, (cubes, phases)
+
+    def _active_target_loss(
+        self, poses: Tensor, labels: Tensor, active: Tensor, logits: tuple[Tensor, Tensor]
+    ) -> tuple[Tensor, dict]:
+        # Sidecar ids refer to original bodies. Pose queries have no fixed body identity.
+        with torch.no_grad():
+            assignments = self.pose_encoder.assignments
+            alternatives = labels.reshape(-1, CUBE_COUNT, POSE_SIZE)[:, assignments, :3]
+            distances = (poses[:, None, :, :3] - alternatives).square().sum((-1, -2))
+            matched = assignments[distances.argmin(dim=1)]
+            active_ids, phase_ids = active.long().unbind(dim=1)
+            query = (matched == active_ids[:, None]).long().argmax(dim=1)
+            query = torch.where(active_ids >= 0, query, CUBE_COUNT)
+        cube_logits, phase_logits = logits
+        loss = F.cross_entropy(cube_logits, query) + F.cross_entropy(phase_logits, phase_ids)
+        return loss, {
+            "active_target_loss": loss.detach().item(),
+            "active_cube_accuracy": (cube_logits.argmax(dim=1) == query).float().mean().item(),
+            "active_phase_accuracy": (phase_logits.argmax(dim=1) == phase_ids)
+            .float()
+            .mean()
+            .item(),
+        }
 
     def _unpack_modes(self, output: Tensor) -> tuple[Tensor, Tensor]:
         modes = self.config.action_modes
@@ -243,7 +289,8 @@ class DiamondACTPolicy(ACTPolicy):
         poses, pose_loss = self.pose_encoder.predict_with_loss(
             [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
         )
-        act_batch = {**batch, OBS_ENV_STATE: self._geometry(batch, poses)}
+        geometry, target_logits = self._geometry(batch, poses)
+        act_batch = {**batch, OBS_ENV_STATE: geometry}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
@@ -254,18 +301,26 @@ class DiamondACTPolicy(ACTPolicy):
             action_loss, stats = self._mode_loss(act_batch)
         else:
             action_loss, stats = super().forward(act_batch)
-        return action_loss + self.config.pose_loss_weight * pose_loss, {
-            **stats,
-            "pose_loss": pose_loss.detach().item(),
-        }
+        loss = action_loss + self.config.pose_loss_weight * pose_loss
+        stats["pose_loss"] = pose_loss.detach().item()
+        if target_logits is not None:
+            if ACTIVE_PHASE_LABEL not in batch:
+                raise ValueError(
+                    "Active-target supervision requires aligned active_phase_labels_path"
+                )
+            target_loss, target_stats = self._active_target_loss(
+                poses, batch[CUBE_POSE], batch[ACTIVE_PHASE_LABEL], target_logits
+            )
+            loss = loss + self.config.active_target_loss_weight * target_loss
+            stats.update(target_stats)
+        return loss, stats
 
     @torch.no_grad()
     def predict_action_chunk(self, batch: dict[str, Tensor]) -> Tensor:
         self.eval()
         poses = self._estimate_poses(batch)
-        actions = super().predict_action_chunk(
-            {**batch, OBS_ENV_STATE: self._geometry(batch, poses)}
-        )
+        geometry, _ = self._geometry(batch, poses)
+        actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: geometry})
         if self.config.waypoint_loss_weight:
             actions, _, _ = self._waypoint_chunk(actions)
         elif self.config.action_modes > 1:

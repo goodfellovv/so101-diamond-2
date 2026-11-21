@@ -11,7 +11,8 @@ from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .waypoint_labels import WAYPOINT_LABEL
+from .scene import CUBE_COUNT
+from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 RGB_MEAN = (0.485, 0.456, 0.406)
 RGB_STD = (0.229, 0.224, 0.225)
@@ -24,14 +25,22 @@ def _rgb_stats(config, dataset_stats):
     return stats
 
 
-def _batch_with_training_labels(batch, waypoint_labels=None, joint_history=None):
+def _batch_with_training_labels(
+    batch, waypoint_labels=None, joint_history=None, active_phases=None
+):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
         transition[TransitionKey.COMPLEMENTARY_DATA][CUBE_POSE] = batch[CUBE_POSE]
-    if "index" in batch and (waypoint_labels is not None or joint_history is not None):
+    if "index" in batch and any(
+        labels is not None for labels in (waypoint_labels, joint_history, active_phases)
+    ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
         if waypoint_labels is not None:
             transition[TransitionKey.COMPLEMENTARY_DATA][WAYPOINT_LABEL] = waypoint_labels[indices]
+        if active_phases is not None:
+            transition[TransitionKey.COMPLEMENTARY_DATA][ACTIVE_PHASE_LABEL] = active_phases[
+                indices
+            ]
         if joint_history is not None:
             transition[TransitionKey.OBSERVATION][JOINT_HISTORY] = joint_history[indices]
     observation = transition[TransitionKey.OBSERVATION]
@@ -60,8 +69,26 @@ def _use_training_labels(preprocessor, config):
         if labels is not None and len(array) != len(labels):
             raise ValueError("Joint history and waypoint labels must cover the same dataset")
         history = torch.from_numpy(array)
+    active_phases = None
+    if config.active_phase_labels_path is not None:
+        array = np.load(config.active_phase_labels_path, allow_pickle=False)
+        if array.ndim != 2 or array.shape[1] != 2 or array.dtype != np.int8:
+            raise ValueError("Active phase labels must contain int8 body and phase IDs")
+        if any(feature is not None and len(array) != len(feature) for feature in (labels, history)):
+            raise ValueError("Active phase labels must cover the same dataset as other sidecars")
+        if (
+            np.any(array[:, 0] < -1)
+            or np.any(array[:, 0] >= CUBE_COUNT)
+            or np.any(array[:, 1] < 0)
+            or np.any(array[:, 1] >= len(TaskPhase))
+        ):
+            raise ValueError("Active phase labels contain an unknown body or phase ID")
+        active_phases = torch.from_numpy(array)
     preprocessor.to_transition = partial(
-        _batch_with_training_labels, waypoint_labels=labels, joint_history=history
+        _batch_with_training_labels,
+        waypoint_labels=labels,
+        joint_history=history,
+        active_phases=active_phases,
     )
 
 
