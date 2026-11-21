@@ -9,7 +9,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
-from pyarrow.parquet import ParquetFile
 
 WAYPOINT_LABEL = "diamond.waypoint"
 
@@ -60,6 +59,8 @@ def _replay(episode: dict) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _recorded_actions(root: Path, episodes: list[dict]) -> np.ndarray:
+    from pyarrow.parquet import ParquetFile
+
     commands = []
     count = 0
     stops = np.cumsum([episode["steps"] for episode in episodes])
