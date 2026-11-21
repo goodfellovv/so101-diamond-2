@@ -5,7 +5,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS
+from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
 from .sim import ANGLE_TOLERANCE, FPS, HOLD_STEPS, HOME, DiamondSim
 
 OPEN = 0.43
@@ -15,7 +15,6 @@ UP = np.array([0.0, 0.0, 1.0])
 CLEARANCE = 0.078
 GRASP_HEIGHT = 0.020
 PICK_OFFSET = 0.003
-STAGING_OFFSET = np.array([0.007, 0.010])
 STAGING_XY_TOLERANCE = 0.007
 STAGING_Z_TOLERANCE = 0.004
 PAD_EDGE_REACH = 0.008
@@ -23,7 +22,6 @@ FIXED_PAD_OFFSET = 0.0165
 NOMINAL_PAD_DISTANCE = 0.034
 PAD_DISTANCE_PER_RADIAN = 0.074
 COMPRESSION_SIDES = ((1, -1), (1, 1), (0, -1), (0, 1))
-TURN_XY = np.array([0.294, 0.148])
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
 

@@ -45,7 +45,7 @@ def _preview(output: Path, seed: int | None) -> None:
 
 def main() -> None:
     from .learning import SPLIT_START, collect, demonstrations, evaluate, seeds
-    from .sim import FACE_NAMES, DiamondSim
+    from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
     parser = argparse.ArgumentParser(prog="diamond", description=__doc__)
     commands = parser.add_subparsers(required=True, dest="command")
@@ -61,6 +61,8 @@ def main() -> None:
         command.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
         command.add_argument("--seed-offset", type=int, default=0)
         command.add_argument("--episodes", type=_positive, default=30)
+    for command in (record, test):
+        command.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
     expert.add_argument("--split", choices=SPLIT_START, default="validation")
     record.add_argument("root", type=Path)
     record.add_argument("--repo-id", default="local/so101-diamond-demos")
@@ -93,7 +95,13 @@ def main() -> None:
         elif args.command == "collect":
             candidates = seeds("train", args.seed_offset, args.max_attempts)
             collect(
-                args.root, args.repo_id, args.group, args.episodes, candidates, workers=args.workers
+                args.root,
+                args.repo_id,
+                args.group,
+                args.episodes,
+                candidates,
+                workers=args.workers,
+                domain=args.domain,
             )
         else:
             candidates = seeds(args.split, args.seed_offset, args.episodes)
@@ -104,9 +112,12 @@ def main() -> None:
                 candidates,
                 args.max_steps,
                 batch_size=args.batch_size,
+                domain=args.domain,
             )
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, indent=2) + "\n")
-            print(json.dumps({key: report[key] for key in ("overall", "groups")}, indent=2))
+            print(
+                json.dumps({key: report[key] for key in ("domain", "overall", "groups")}, indent=2)
+            )
     except ValueError as error:
         parser.error(str(error))
