@@ -98,3 +98,14 @@ python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
 
 При исполнении используются предсказанные цели и поправки. Файл меток нужен
 для обучения и возобновления обучения.
+
+Для варианта с историей суставов подготовьте файл из того же датасета и
+укажите `--policy.use_joint_history=true` и
+`--policy.joint_history_path=outputs/joint-history.npy` в команде обучения.
+
+```bash
+python -m so101_diamond.joint_history data/demos outputs/joint-history.npy
+```
+
+При оценке история пополняется измеренными положениями после каждого шага
+приводов. Политика видит три прошлых измерения за 16, 8 и 4 шага.

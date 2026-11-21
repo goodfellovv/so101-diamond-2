@@ -22,6 +22,8 @@ class DiamondACTConfig(ACTConfig):
     waypoint_loss_weight: float = 0.0
     waypoint_labels_path: str | None = None
     pinch_loss_weight: float = 0.0
+    use_joint_history: bool = False
+    joint_history_path: str | None = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -53,6 +55,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pinch_loss_weight must be nonnegative and finite")
         if self.pinch_loss_weight and not self.waypoint_loss_weight:
             raise ValueError("Pinch supervision requires the waypoint action head")
+        if self.use_joint_history and not self.waypoint_loss_weight:
+            raise ValueError("Joint history requires waypoint supervision")
+        if self.joint_history_path and not self.use_joint_history:
+            raise ValueError("joint_history_path requires use_joint_history")
 
         if self.residual_action_scale is not None:
             if not self.residual_action_scale or any(

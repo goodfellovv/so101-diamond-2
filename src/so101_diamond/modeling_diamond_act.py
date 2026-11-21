@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
+from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .pinch_kinematics import PinchKinematics
 from .scene import CAMERAS, CUBE_COUNT
 from .waypoint_labels import WAYPOINT_LABEL
@@ -106,7 +107,10 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError("Diamond ACT requires robot joint positions and RGB images")
         if config.env_state_feature is not None:
             raise ValueError("Diamond ACT computes its own geometry from the camera observations")
-        geometry_feature = PolicyFeature(FeatureType.ENV, (CUBE_COUNT * POSE_SIZE,))
+        geometry_size = CUBE_COUNT * POSE_SIZE
+        if config.use_joint_history:
+            geometry_size += len(HISTORY_AGES) * config.robot_state_feature.shape[0]
+        geometry_feature = PolicyFeature(FeatureType.ENV, (geometry_size,))
         model_config = replace(
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
         )
@@ -120,7 +124,9 @@ class DiamondACTPolicy(ACTPolicy):
             head = self.model.action_head
             self.model.action_head = nn.Linear(head.in_features, 2 * head.out_features + 1)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
-        self.config = replace(config, pose_encoder_init=None, waypoint_labels_path=None)
+        self.config = replace(
+            config, pose_encoder_init=None, waypoint_labels_path=None, joint_history_path=None
+        )
         scale = config.residual_action_scale
         self.register_buffer(
             "residual_action_scale",
@@ -141,6 +147,15 @@ class DiamondACTPolicy(ACTPolicy):
 
     def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
         return self.pose_encoder([batch[key] for key in self.pose_camera_keys], batch[OBS_STATE])
+
+    def _geometry(self, batch: dict[str, Tensor], poses: Tensor) -> Tensor:
+        geometry = poses.flatten(1)
+        if self.config.use_joint_history:
+            if JOINT_HISTORY not in batch:
+                raise ValueError("Joint history is required for this checkpoint")
+            delta = batch[JOINT_HISTORY] - batch[OBS_STATE].unsqueeze(1)
+            geometry = torch.cat((geometry, (delta / self.residual_action_scale).flatten(1)), dim=1)
+        return geometry
 
     def _unpack_modes(self, output: Tensor) -> tuple[Tensor, Tensor]:
         modes = self.config.action_modes
@@ -228,7 +243,7 @@ class DiamondACTPolicy(ACTPolicy):
         poses, pose_loss = self.pose_encoder.predict_with_loss(
             [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
         )
-        act_batch = {**batch, OBS_ENV_STATE: poses.flatten(1)}
+        act_batch = {**batch, OBS_ENV_STATE: self._geometry(batch, poses)}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
@@ -248,7 +263,9 @@ class DiamondACTPolicy(ACTPolicy):
     def predict_action_chunk(self, batch: dict[str, Tensor]) -> Tensor:
         self.eval()
         poses = self._estimate_poses(batch)
-        actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        actions = super().predict_action_chunk(
+            {**batch, OBS_ENV_STATE: self._geometry(batch, poses)}
+        )
         if self.config.waypoint_loss_weight:
             actions, _, _ = self._waypoint_chunk(actions)
         elif self.config.action_modes > 1:
