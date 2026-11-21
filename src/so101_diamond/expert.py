@@ -2,9 +2,9 @@
 
 import mujoco
 import numpy as np
-from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from .motion import MotionController, MotionFailure
 from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
 from .sim import ANGLE_TOLERANCE, FPS, HOLD_STEPS, HOME, DiamondSim
 
@@ -22,11 +22,7 @@ FIXED_PAD_OFFSET = 0.0165
 NOMINAL_PAD_DISTANCE = 0.034
 PAD_DISTANCE_PER_RADIAN = 0.074
 COMPRESSION_SIDES = ((1, -1), (1, 1), (0, -1), (0, 1))
-SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
-
-
-class ExpertFailure(RuntimeError):
-    """The expert could not complete a physical demonstration."""
+ExpertFailure = MotionFailure
 
 
 def gripper_frame(axis: np.ndarray, up: np.ndarray = UP) -> Rotation:
@@ -36,62 +32,24 @@ def gripper_frame(axis: np.ndarray, up: np.ndarray = UP) -> Rotation:
     return Rotation.from_matrix(np.column_stack((axis, np.cross(up, axis), up)))
 
 
-class Expert:
+class Expert(MotionController):
     def __init__(self, sim: DiamondSim) -> None:
+        super().__init__(
+            sim.model,
+            initial=sim.state,
+            nominal=HOME,
+            frequency=FPS,
+            read_pinch=lambda: sim.data.site_xpos[self.site],
+            send=sim.step,
+        )
         self.sim = sim
-        self.target = sim.state.astype(float)
         self.action_log: list[np.ndarray] = []
         self.placed: list[int] = []
-        self.kinematics = mujoco.MjData(sim.model)
-        self.site = sim.model.site("pinch").id
-
-    def _solve(self, position: np.ndarray, rotation: Rotation, initial: np.ndarray) -> np.ndarray:
-        addresses = self.sim.joint_addresses[:5]
-        desired = rotation.as_matrix()
-        bounds = self.sim.limits[:5].T
-
-        def residual(joints: np.ndarray) -> np.ndarray:
-            self.kinematics.qpos[addresses] = joints
-            mujoco.mj_kinematics(self.sim.model, self.kinematics)
-            actual_pos = self.kinematics.site_xpos[self.site]
-            actual = self.kinematics.site_xmat[self.site].reshape(3, 3)
-            return np.concatenate(
-                ((actual_pos - position) * 120, (actual - desired).ravel() * 0.65)
-            )
-
-        fallback = np.r_[initial[0], HOME[1:4], initial[4]]
-        # The two standard seeds can converge at the same wrist limit.
-        neutral_wrist = np.r_[fallback[:4], 0.0]
-        opposite_wrist = np.r_[fallback[:4], -initial[4]]
-        for guess in (initial, fallback, neutral_wrist, opposite_wrist):
-            result = least_squares(
-                residual,
-                np.clip(guess, *bounds),
-                bounds=bounds,
-                max_nfev=40,
-                ftol=1e-5,
-                xtol=1e-5,
-                gtol=1e-5,
-            )
-            error = residual(result.x)
-            if np.linalg.norm(error[:3]) <= 0.28 and np.linalg.norm(error[3:]) <= 0.26:
-                return result.x
-        raise ExpertFailure(f"Unreachable pinch pose {position.round(3)}")
-
-    def _move(self, target: np.ndarray, settle: int = 2) -> None:
-        start = self.target
-        span = np.max(np.abs(target - start) / SPEED)
-        steps = max(2, int(np.ceil(span * FPS * 1.5)))
-        for t in np.linspace(0, 1, steps + 1)[1:]:
-            self._step(start + (target - start) * (3 * t**2 - 2 * t**3))
-        self.target = target
-        for _ in range(settle):
-            self._step(target)
 
     def _step(self, action: np.ndarray) -> None:
         action = action.astype(np.float32)
         self.action_log.append(action)
-        self.sim.step(action)
+        super()._step(action)
 
     def _gripper(self, value: float, settle: int = 3) -> None:
         self._move(np.r_[self.target[:5], value], settle=settle)
@@ -99,21 +57,6 @@ class Expert:
     def _pose(self, pos: np.ndarray, rotation: Rotation, settle: int = 2) -> None:
         joints = self._solve(pos, rotation, self.target[:5])
         self._move(np.r_[joints, self.target[-1]], settle=settle)
-
-    def _line(
-        self, position: np.ndarray, orientation: Rotation, settle: int = 2, speed: float = 0.15
-    ) -> None:
-        """Move along a straight Cartesian segment near the table."""
-        start = self.sim.data.site_xpos[self.site].copy()
-        steps = max(2, int(np.ceil(np.linalg.norm(position - start) * FPS / speed)))
-        for fraction in np.linspace(0, 1, steps + 1)[1:]:
-            joints = self._solve(
-                start + fraction * (position - start), orientation, self.target[:5]
-            )
-            self.target = np.r_[joints, self.target[-1]]
-            self._step(self.target)
-        for _ in range(settle):
-            self._step(self.target)
 
     def _held_pose(self, idx: int) -> tuple[np.ndarray, Rotation]:
         pinch = self.sim.data.site_xpos[self.site]
