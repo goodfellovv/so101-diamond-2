@@ -13,12 +13,11 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from .cube_labels import CUBE_POSE, POSE_SIZE, POSITION_SCALE_M, encode_cube_poses
 from .modeling_diamond_act import make_pose_encoder
+from .processor_diamond_act import RGB_MEAN, RGB_STD
 from .scene import CAMERAS, CUBE_COUNT, GOAL_CENTER, HALF_CUBE, JOINTS, QUADRANTS
 from .sim import FACE_ROTATIONS, IMAGE_SIZE, DiamondSim, sample_layout
 
 ARM_RANGE = np.array([0.49, 0.39, 0.48, 0.66, 1.4, 0.0])
-RGB_MEAN = (0.485, 0.456, 0.406)
-RGB_STD = (0.229, 0.224, 0.225)
 CAMERA_KEYS = tuple(f"observation.images.{name}" for name in CAMERAS)
 
 

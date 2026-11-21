@@ -13,6 +13,7 @@ class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
     pose_encoder_init: str | None = None
     pose_encoder: str = "coarse"
+    imagenet_rgb: bool = False
     # Radians per model output unit, in the order of the dataset's joints.
     # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
     residual_action_scale: list[float] | None = None
@@ -27,6 +28,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pose_loss_weight must be positive")
         if self.pose_encoder not in ("coarse", "calibrated"):
             raise ValueError("pose_encoder must be coarse or calibrated")
+        if self.imagenet_rgb and self.normalization_mapping.get("VISUAL") != (
+            NormalizationMode.MEAN_STD
+        ):
+            raise ValueError("ImageNet RGB requires MEAN_STD visual normalization")
 
         if self.action_modes < 1:
             raise ValueError("action_modes must be positive")
