@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "so101-diamond-2"
+version = "0.1.0"
+description = "Vision-based SO-101 diamond assembly with MuJoCo and LeRobot ACT"
+requires-python = ">=3.12"
+dependencies = ["mujoco==3.17.0", "numpy>=2,<3", "scipy>=1.14,<2", "pillow>=11,<14"]
+
+[project.optional-dependencies]
+train = ["lerobot[training]==0.7.0"]
+
+[project.scripts]
+diamond = "so101_diamond.cli:main"
+
+[tool.setuptools.package-data]
+so101_diamond = ["assets/robot/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

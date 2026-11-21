@@ -1,0 +1,8 @@
+The Robot Studio SO101 MJCF and STL meshes are derived from MuJoCo Menagerie,
+robotstudio_so101 at commit 0059d4335f8156206f63a35662313385f7ad6d74.
+https://github.com/google-deepmind/mujoco_menagerie/tree/0059d4335f8156206f63a35662313385f7ad6d74/robotstudio_so101
+
+The meshes were simplified for faster RGB
+rendering. The scene code also replaces the finger collision shapes with pads
+and adds a raised base, tabletop, cameras and cubes. The upstream Apache 2.0
+license is included in this directory.

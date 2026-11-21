@@ -1,0 +1,203 @@
+"""State reset, RGB observations, servo commands and task success in MuJoCo."""
+
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.transform import Rotation
+
+from .scene import (
+    CAMERAS,
+    CUBE_COUNT,
+    GOAL_XY,
+    GOAL_YAW,
+    HALF_CUBE,
+    JOINTS,
+    make_scene,
+)
+
+FPS = 20
+IMAGE_SIZE = 144
+HOME = np.array([0.0, -0.60, 1.02, 0.70, 0.0, 0.65])
+FACE_NAMES = ("blue_up", "blue_down", "blue_side")
+FACE_ROTATIONS = Rotation.from_euler(
+    "xyz",
+    [[0, 0, 0], [180, 0, 0], [90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0]],
+    degrees=True,
+)
+POSITION_TOLERANCE = 0.0025
+ANGLE_TOLERANCE = np.deg2rad(8)
+HOLD_STEPS = 15
+
+
+@dataclass(frozen=True)
+class Layout:
+    """A reproducible scene before contact settling."""
+
+    arm: np.ndarray
+    positions: np.ndarray
+    rotations: Rotation
+    faces: np.ndarray
+
+    @property
+    def group(self) -> str:
+        if np.any(self.faces == 1):
+            return "blue_down"
+        if np.any(self.faces >= 2):
+            return "blue_side"
+        return "blue_up"
+
+
+def sample_layout(seed: int, group: str = "mixed") -> Layout:
+    rng = np.random.default_rng(seed)
+    if group not in (*FACE_NAMES, "mixed"):
+        raise ValueError(f"Unknown layout group {group!r}")
+    if group == "mixed":
+        group = FACE_NAMES[int(rng.integers(len(FACE_NAMES)))]
+
+    cells = np.array(
+        [
+            [0.153, -0.112],
+            [0.153, -0.054],
+            [0.153, 0.011],
+            [0.153, 0.077],
+            [0.218, -0.102],
+            [0.216, 0.090],
+            [0.278, -0.096],
+            [0.278, 0.091],
+        ]
+    )
+    xy = cells[rng.choice(len(cells), CUBE_COUNT, replace=False)]
+    xy += rng.uniform(-0.006, 0.006, size=(CUBE_COUNT, 2))
+    faces = np.zeros(CUBE_COUNT, dtype=int)
+    index = int(rng.integers(CUBE_COUNT))
+    if group == "blue_side":
+        faces = rng.choice((0, 0, 2, 3, 4, 5), size=CUBE_COUNT)
+        faces[index] = rng.integers(2, 6)
+    if group == "blue_down":
+        faces = rng.integers(0, 6, size=CUBE_COUNT)
+        faces[index] = 1
+    yaw = Rotation.from_rotvec(rng.uniform(-np.pi, np.pi, (CUBE_COUNT, 1)) * [0, 0, 1])
+    arm = HOME + rng.uniform(-1, 1, len(JOINTS)) * [0.25, 0.17, 0.13, 0.19, 0.62, 0.22]
+    return Layout(
+        arm,
+        np.column_stack((xy, np.full(CUBE_COUNT, HALF_CUBE + 0.0005))),
+        yaw * FACE_ROTATIONS[faces],
+        faces,
+    )
+
+
+class DiamondSim:
+    def __init__(self, image_size: int = IMAGE_SIZE) -> None:
+        scene, assets = make_scene()
+        self.model = mujoco.MjModel.from_xml_string(scene, assets)
+        self.data = mujoco.MjData(self.model)
+        self.image_size = image_size
+        self.renderer = None
+        self.render_options = mujoco.MjvOption()
+        self.render_options.geomgroup[3:] = 0
+        self.substeps = round(1 / (FPS * self.model.opt.timestep))
+        self.cubes = [self.model.body(f"cube_{i}").id for i in range(CUBE_COUNT)]
+        self.cube_joints = [self.model.joint(f"cube_{i}") for i in range(CUBE_COUNT)]
+        self.joint_addresses = [self.model.joint(name).qposadr[0] for name in JOINTS]
+        self.actions = np.array([self.model.actuator(name).id for name in JOINTS])
+        self.limits = self.model.actuator_ctrlrange[self.actions]
+        self.goal_rotations = Rotation.from_rotvec(GOAL_YAW[:, None] * [0, 0, 1])
+        self.layout = None
+        self._hold = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.renderer is not None:
+            self.renderer.close()
+
+    def reset(self, seed: int, group: str = "mixed") -> None:
+        self.set_layout(sample_layout(seed, group))
+
+    def set_layout(self, layout: Layout) -> None:
+        self.layout = layout
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[self.joint_addresses] = layout.arm
+        self.data.ctrl[self.actions] = layout.arm
+        for joint, pos, quat in zip(
+            self.cube_joints,
+            layout.positions,
+            layout.rotations.as_quat(scalar_first=True),
+            strict=True,
+        ):
+            q = int(joint.qposadr[0])
+            self.data.qpos[q : q + 3] = pos
+            self.data.qpos[q + 3 : q + 7] = quat
+        mujoco.mj_forward(self.model, self.data)
+        mujoco.mj_step(self.model, self.data, nstep=self.substeps * 8)
+        mujoco.mj_forward(self.model, self.data)
+        self._hold = 0
+
+    @property
+    def state(self) -> np.ndarray:
+        return self.data.qpos[self.joint_addresses].astype(np.float32)
+
+    @property
+    def cube_positions(self) -> np.ndarray:
+        return self.data.xpos[self.cubes]
+
+    @property
+    def cube_rotations(self) -> Rotation:
+        return Rotation.from_matrix(self.data.xmat[self.cubes].reshape(CUBE_COUNT, 3, 3))
+
+    def observe(self) -> dict[str, np.ndarray]:
+        if self.renderer is None:
+            self.renderer = mujoco.Renderer(self.model, self.image_size, self.image_size)
+        observation = {"observation.state": self.state}
+        for camera in CAMERAS:
+            self.renderer.update_scene(self.data, camera=camera, scene_option=self.render_options)
+            self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
+            observation[f"observation.images.{camera}"] = self.renderer.render().copy()
+        return observation
+
+    def step(self, action: np.ndarray) -> bool:
+        action = np.asarray(action)
+        if action.shape != (len(JOINTS),) or not np.isfinite(action).all():
+            raise ValueError("Expected six finite joint position targets")
+        self.data.ctrl[self.actions] = np.clip(action, self.limits[:, 0], self.limits[:, 1])
+        mujoco.mj_step(self.model, self.data, nstep=self.substeps)
+        mujoco.mj_forward(self.model, self.data)
+        self._hold = self._hold + 1 if self.goal_reached() else 0
+        return self.succeeded
+
+    @property
+    def succeeded(self) -> bool:
+        return self._hold >= HOLD_STEPS
+
+    def goal_reached(self) -> bool:
+        positions = self.cube_positions
+        distances = np.linalg.norm(positions[:, None, :2] - GOAL_XY[None], axis=2)
+        cubes, slots = linear_sum_assignment(distances)
+        rotations = (self.goal_rotations[slots].inv() * self.cube_rotations[cubes]).magnitude()
+        if (
+            np.any(distances[cubes, slots] > POSITION_TOLERANCE)
+            or np.any(rotations > ANGLE_TOLERANCE)
+            or np.any(np.abs(positions[:, 2] - HALF_CUBE) > 0.002)
+        ):
+            return False
+
+        # Success requires a released and settled assembly.
+        for joint in self.cube_joints:
+            i = int(joint.dofadr[0])
+            if np.linalg.norm(self.data.qvel[i : i + 3]) > 0.01:
+                return False
+            if np.linalg.norm(self.data.qvel[i + 3 : i + 6]) > 0.25:
+                return False
+        for contact in self.data.contact:
+            left, right = self.model.geom_bodyid[[contact.geom1, contact.geom2]]
+            if (
+                left in self.cubes
+                and right not in (0, *self.cubes)
+                or right in self.cubes
+                and left not in (0, *self.cubes)
+            ):
+                return False
+        return True
