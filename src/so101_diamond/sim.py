@@ -14,6 +14,9 @@ from .scene import (
     GOAL_YAW,
     HALF_CUBE,
     JOINTS,
+    QUADRANTS,
+    STAGING_OFFSET,
+    TURN_XY,
     make_scene,
 )
 
@@ -22,6 +25,16 @@ IMAGE_SIZE = 144
 HOME = np.array([0.0, -0.60, 1.02, 0.70, 0.0, 0.65])
 ARM_OFFSETS = np.array([0.65, 0.37, 0.43, 0.60, 1.40, 0.36])
 FACE_NAMES = ("blue_up", "blue_down", "blue_side")
+PLACEMENT_DOMAINS = ("grid", "continuous")
+
+# Positions in metres. Keep the nominal grasp, staging and turning regions clear.
+CONTINUOUS_XY_LOW = (0.139, -0.128)
+CONTINUOUS_XY_HIGH = (0.300, 0.121)
+CONTINUOUS_REACH = (0.095, 0.270)
+SOURCE_CLEARANCE = 0.050
+STAGING_CLEARANCE = 0.048
+TURN_CLEARANCE = 0.062
+_STAGING_XY = GOAL_XY + STAGING_OFFSET * QUADRANTS
 FACE_ROTATIONS = Rotation.from_euler(
     "xyz",
     [[0, 0, 0], [180, 0, 0], [90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0]],
@@ -45,6 +58,7 @@ class Layout:
     rotations: Rotation
     faces: np.ndarray
     arm_profile: str = "nominal"
+    domain: str = "grid"
 
     @property
     def group(self) -> str:
@@ -111,6 +125,27 @@ def sample_layout(seed: int, group: str = "mixed") -> Layout:
     )
 
 
+def _continuous_xy(rng: np.random.Generator, shoulder: np.ndarray) -> np.ndarray | None:
+    positions = []
+    for _ in range(2000):
+        point = rng.uniform(CONTINUOUS_XY_LOW, CONTINUOUS_XY_HIGH)
+        radius = np.linalg.norm(point - shoulder)
+        if not CONTINUOUS_REACH[0] <= radius <= CONTINUOUS_REACH[1]:
+            continue
+        if np.any(np.linalg.norm(_STAGING_XY - point, axis=1) < STAGING_CLEARANCE):
+            continue
+        if np.linalg.norm(TURN_XY - point) < TURN_CLEARANCE:
+            continue
+        if positions and np.any(
+            np.linalg.norm(np.asarray(positions) - point, axis=1) < SOURCE_CLEARANCE
+        ):
+            continue
+        positions.append(point)
+        if len(positions) == CUBE_COUNT:
+            return np.asarray(positions)
+    return None
+
+
 class DiamondSim:
     def __init__(
         self, image_size: int = IMAGE_SIZE, *, model: mujoco.MjModel | None = None
@@ -141,15 +176,51 @@ class DiamondSim:
         if self.renderer is not None:
             self.renderer.close()
 
-    def reset(self, seed: int, group: str = "mixed") -> None:
+    def reset(self, seed: int, group: str = "mixed", *, domain: str = "grid") -> None:
+        if domain not in PLACEMENT_DOMAINS:
+            raise ValueError(f"Unknown placement domain {domain!r}")
         layout = sample_layout(seed, group)
+        if domain == "continuous":
+            self._reset_continuous(layout, seed)
+            return
         if seed % 2:
             layout = self._expanded_arm_pose(layout, seed)
         self.set_layout(layout)
 
+    def _reset_continuous(self, layout: Layout, seed: int) -> None:
+        # Keep face, yaw and nominal-arm draws identical across domains.
+        rng = np.random.default_rng(seed + 41_200_000 + 100_000 * FACE_NAMES.index(layout.group))
+        shoulder = self.model.body("shoulder").pos[:2]
+        for _ in range(100):
+            xy = _continuous_xy(rng, shoulder)
+            if xy is None:
+                continue
+            candidate = replace(
+                layout,
+                positions=np.column_stack((xy, layout.positions[:, 2])),
+                domain="continuous",
+            )
+            self.set_layout(candidate, settle_steps=0)
+            if self._arm_in_contact():
+                continue
+            if seed % 2:
+                candidate = self._expanded_arm_pose(candidate, seed)
+                if candidate.arm_profile != "expanded":
+                    continue
+            self.set_layout(candidate)
+            if not self._arm_in_contact():
+                return
+        raise RuntimeError(f"Could not sample a contact-free continuous layout for seed {seed}")
+
+    def _arm_in_contact(self) -> bool:
+        background = (0, *self.cubes)
+        return any(
+            any(body not in background for body in self.model.geom_bodyid[[c.geom1, c.geom2]])
+            for c in self.data.contact
+        )
+
     def _expanded_arm_pose(self, layout: Layout, seed: int) -> Layout:
         rng = np.random.default_rng(seed + 19_000_000)
-        background = (0, *self.cubes)
         for _ in range(30):
             offset = rng.uniform(-ARM_OFFSETS, ARM_OFFSETS)
             if np.max(np.abs(offset[[0, 4]])) < 0.55:
@@ -159,10 +230,7 @@ class DiamondSim:
             self.set_layout(candidate, settle_steps=0)
             if not 0.047 < self.data.site("pinch").xpos[2] < 0.22:
                 continue
-            if all(
-                all(body in background for body in self.model.geom_bodyid[[c.geom1, c.geom2]])
-                for c in self.data.contact
-            ):
+            if not self._arm_in_contact():
                 return candidate
         return layout
 
