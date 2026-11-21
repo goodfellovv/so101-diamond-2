@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
+from .pinch_kinematics import PinchKinematics
 from .scene import CUBE_COUNT
 from .waypoint_labels import WAYPOINT_LABEL
 
@@ -103,6 +104,7 @@ class DiamondACTPolicy(ACTPolicy):
         self.pose_encoder = CubePoseEncoder(
             config.robot_state_feature.shape[0], len(config.image_features)
         )
+        self.pinch_kinematics = PinchKinematics() if config.pinch_loss_weight else None
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_state_dict(load_file(config.pose_encoder_init), strict=True)
 
@@ -175,11 +177,19 @@ class DiamondACTPolicy(ACTPolicy):
         loss = action_loss + self.config.waypoint_loss_weight * (
             waypoint_loss + 0.25 * duration_loss
         )
-        return loss, {
+        stats = {
             "l1_loss": action_loss.detach().item(),
             "waypoint_loss": waypoint_loss.detach().item(),
             "waypoint_duration_loss": duration_loss.detach().item(),
         }
+        if self.pinch_kinematics is not None:
+            anchor = batch[OBS_STATE].unsqueeze(1)
+            predicted = actions * self.residual_action_scale + anchor
+            expert = batch[ACTION] * self.residual_action_scale + anchor
+            pinch_loss = self.pinch_kinematics.loss(predicted, expert, valid)
+            loss = loss + self.config.pinch_loss_weight * pinch_loss
+            stats["pinch_loss"] = pinch_loss.detach().item()
+        return loss, stats
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
