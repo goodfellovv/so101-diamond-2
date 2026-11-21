@@ -1,0 +1,113 @@
+"""Condition LeRobot ACT on cube poses inferred by a neural network."""
+
+from dataclasses import replace
+from itertools import permutations
+
+import torch
+from lerobot.configs import FeatureType, PolicyFeature
+from lerobot.policies.act.modeling_act import ACTPolicy
+from lerobot.utils.constants import OBS_ENV_STATE, OBS_STATE
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .configuration_diamond_act import DiamondACTConfig
+from .cube_labels import CUBE_POSE, POSE_SIZE
+from .scene import CUBE_COUNT
+
+
+class CubePoseEncoder(nn.Module):
+    """Decode one pose per cube from camera pixels and joint feedback."""
+
+    def __init__(self, joints: int, cameras: int):
+        super().__init__()
+        width = 64
+        self.stem = nn.Sequential(
+            nn.Conv2d(3, 32, 5, stride=2, padding=2),
+            nn.GroupNorm(8, 32),
+            nn.SiLU(),
+            nn.Conv2d(32, 48, 3, stride=2, padding=1),
+            nn.GroupNorm(8, 48),
+            nn.SiLU(),
+            nn.Conv2d(48, width, 3, stride=2, padding=1),
+            nn.GroupNorm(8, width),
+            nn.SiLU(),
+        )
+        self.pixel_position = nn.Linear(2, width)
+        self.camera_position = nn.Parameter(torch.randn(cameras, width) * 0.02)
+        self.joint_embedding = nn.Linear(joints, width)
+        self.queries = nn.Parameter(torch.randn(CUBE_COUNT, width) * 0.1)
+        self.decoder = nn.TransformerDecoderLayer(width, 4, 2 * width, 0.0, batch_first=True)
+        self.readout = nn.Linear(width, POSE_SIZE)
+        self.register_buffer(
+            "assignments", torch.tensor(list(permutations(range(CUBE_COUNT)))), persistent=False
+        )
+
+    def forward(self, cameras: list[Tensor], joints: Tensor) -> Tensor:
+        pictures = torch.stack(cameras, dim=1)
+        batch, views = pictures.shape[:2]
+        feature_map = self.stem(pictures.flatten(0, 1))
+        width, rows, cols = feature_map.shape[1:]
+        tokens = feature_map.flatten(2).transpose(1, 2).reshape(batch, views, rows * cols, width)
+        y, x = torch.meshgrid(
+            torch.linspace(-1, 1, rows, device=feature_map.device, dtype=feature_map.dtype),
+            torch.linspace(-1, 1, cols, device=feature_map.device, dtype=feature_map.dtype),
+            indexing="ij",
+        )
+        grid = self.pixel_position(torch.stack((x, y), dim=-1).reshape(-1, 2))
+        tokens = tokens + grid[None, None] + self.camera_position[None, :, None].to(tokens)
+        queries = self.queries[None] + self.joint_embedding(joints)[:, None]
+        return self.readout(self.decoder(queries, tokens.flatten(1, 2)))
+
+    def loss(self, prediction: Tensor, pose_labels: Tensor) -> Tensor:
+        # The cubes are visually identical. Compare the set under all 4! assignments.
+        labels = pose_labels.reshape(-1, CUBE_COUNT, POSE_SIZE)[:, self.assignments]
+        errors = F.smooth_l1_loss(
+            prediction[:, None].expand_as(labels), labels, beta=0.1, reduction="none"
+        )
+        costs = 5 * errors[..., :3].mean((-1, -2)) + errors[..., 3:].mean((-1, -2))
+        return costs.min(dim=1).values.mean()
+
+
+class DiamondACTPolicy(ACTPolicy):
+    config_class = DiamondACTConfig
+    name = "diamond_act"
+
+    def __init__(self, config: DiamondACTConfig, **kwargs):
+        if config.robot_state_feature is None or not config.image_features:
+            raise ValueError("Diamond ACT requires robot joint positions and RGB images")
+        if config.env_state_feature is not None:
+            raise ValueError("Diamond ACT computes its own geometry from the camera observations")
+        geometry_feature = PolicyFeature(FeatureType.ENV, (CUBE_COUNT * POSE_SIZE,))
+        model_config = replace(
+            config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
+        )
+        super().__init__(model_config, **kwargs)
+        # The internal ACT gets a learned geometry token. The saved config declares real inputs.
+        self.config = config
+        self.pose_encoder = CubePoseEncoder(
+            config.robot_state_feature.shape[0], len(config.image_features)
+        )
+
+    def _estimate_poses(self, batch: dict[str, Tensor]) -> Tensor:
+        return self.pose_encoder(
+            [batch[key] for key in self.config.image_features], batch[OBS_STATE]
+        )
+
+    def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+        if CUBE_POSE not in batch:
+            raise ValueError(
+                "Diamond ACT requires cube-pose labels. Record data with diamond collect."
+            )
+        poses = self._estimate_poses(batch)
+        action_loss, stats = super().forward({**batch, OBS_ENV_STATE: poses.flatten(1)})
+        pose_loss = self.pose_encoder.loss(poses, batch[CUBE_POSE])
+        return action_loss + self.config.pose_loss_weight * pose_loss, {
+            **stats,
+            "pose_loss": pose_loss.detach().item(),
+        }
+
+    @torch.no_grad()
+    def predict_action_chunk(self, batch: dict[str, Tensor]) -> Tensor:
+        self.eval()
+        poses = self._estimate_poses(batch)
+        return super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
