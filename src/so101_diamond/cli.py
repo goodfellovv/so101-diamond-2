@@ -45,6 +45,7 @@ def _preview(output: Path, seed: int | None) -> None:
 
 def main() -> None:
     from .learning import SPLIT_START, collect, demonstrations, evaluate, seeds
+    from .recovery import RECOVERY_SEED_OFFSET, collect_recovery
     from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
     parser = argparse.ArgumentParser(prog="diamond", description=__doc__)
@@ -56,12 +57,18 @@ def main() -> None:
     expert = commands.add_parser("expert", help="check contact-based demos without rendering RGB")
     record = commands.add_parser("collect", help="record successful demos into LeRobot v3")
     test = commands.add_parser("evaluate", help="evaluate a local or Hugging Face ACT checkpoint")
+    recovery = commands.add_parser(
+        "collect-recovery", help="record expert suffixes after missed ACT grasps"
+    )
 
-    for command in (expert, record, test):
+    for command in (expert, record, test, recovery):
         command.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
-        command.add_argument("--seed-offset", type=int, default=0)
-        command.add_argument("--episodes", type=_positive, default=30)
-    for command in (record, test):
+        offset = RECOVERY_SEED_OFFSET if command is recovery else 0
+        command.add_argument("--seed-offset", type=int, default=offset)
+        command.add_argument(
+            "--episodes", type=_positive, default=12 if command is recovery else 30
+        )
+    for command in (record, test, recovery):
         command.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
     expert.add_argument("--split", choices=SPLIT_START, default="validation")
     record.add_argument("root", type=Path)
@@ -78,6 +85,12 @@ def main() -> None:
         "--batch-size", type=_positive, default=1, help="independent rollouts per ACT batch"
     )
     test.add_argument("--report", required=True, type=Path)
+    recovery.add_argument("checkpoint")
+    recovery.add_argument("root", type=Path)
+    recovery.add_argument("--repo-id", default="local/so101-diamond-recovery")
+    recovery.add_argument("--max-attempts", type=_positive, default=64)
+    recovery.add_argument("--max-prefix-steps", type=_positive, default=300)
+    recovery.add_argument("--device", default="cuda")
     args = parser.parse_args()
 
     try:
@@ -101,6 +114,18 @@ def main() -> None:
                 args.episodes,
                 candidates,
                 workers=args.workers,
+                domain=args.domain,
+            )
+        elif args.command == "collect-recovery":
+            collect_recovery(
+                args.root,
+                args.repo_id,
+                args.checkpoint,
+                args.device,
+                args.group,
+                args.episodes,
+                seeds("train", args.seed_offset, args.max_attempts),
+                args.max_prefix_steps,
                 domain=args.domain,
             )
         else:

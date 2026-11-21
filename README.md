@@ -79,3 +79,21 @@ MUJOCO_GL=egl python -m so101_diamond.pretrain_vision outputs/pose_encoder.safet
 ```
 
 Конфигурация `act.json` остаётся доступной для сравнения с обычным ACT.
+
+
+## Корректирующие демонстрации
+
+```bash
+diamond collect-recovery outputs/pose_act/checkpoints/last/pretrained_model data/recovery \
+  --episodes 12 --seed-offset 500000 --domain grid
+```
+
+Сборщик запускает замороженный ACT на отдельном диапазоне тренировочных seed.
+Он выбирает состояния перед захватом и после промаха или смещения кубика.
+Кандидаты проходят проверку опоры и скоростей. Причины отсевов включены в
+`generation.json` вместе с долей успешных восстановлений.
+
+В датасет записываются проверенные продолжения демонстратора. Точные снимки
+`mjSTATE_INTEGRATION` хранятся в `snapshots/`. RGB, суставы и метки поз
+используют схему обычного `diamond collect`. Снимки служат для воспроизведения
+демонстраций. Оценку checkpoint выполняет `diamond evaluate`.

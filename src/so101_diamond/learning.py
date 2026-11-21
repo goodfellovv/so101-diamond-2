@@ -107,16 +107,7 @@ def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator
         yield seed, next(name for name in groups if remaining[name])
 
 
-def collect(
-    root: Path,
-    repo_id: str,
-    group: str,
-    episodes: int,
-    candidates: range,
-    workers: int = 1,
-    *,
-    domain: str = "grid",
-) -> None:
+def _create_dataset(root: Path, repo_id: str):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
@@ -132,6 +123,34 @@ def collect(
             "names": ["height", "width", "channels"],
         }
 
+    return LeRobotDataset.create(
+        repo_id=repo_id,
+        root=root,
+        fps=FPS,
+        robot_type="so101",
+        features=features,
+        use_videos=False,
+        image_writer_threads=2,
+    )
+
+
+def _add_replay_frames(sim: DiamondSim, dataset, actions: np.ndarray) -> None:
+    for action in actions:
+        poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
+        dataset.add_frame({**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses})
+        sim.step(action)
+
+
+def collect(
+    root: Path,
+    repo_id: str,
+    group: str,
+    episodes: int,
+    candidates: range,
+    workers: int = 1,
+    *,
+    domain: str = "grid",
+) -> None:
     if workers < 1:
         raise ValueError("workers must be positive")
     quotas = _group_quotas(group, episodes)
@@ -162,25 +181,11 @@ def collect(
             )
 
         try:
-            dataset = LeRobotDataset.create(
-                repo_id=repo_id,
-                root=root,
-                fps=FPS,
-                robot_type="so101",
-                features=features,
-                use_videos=False,
-                image_writer_threads=2,
-            )
+            dataset = _create_dataset(root, repo_id)
             for seed, name, actions, _ in plans:
                 sim.reset(seed, name, domain=domain)
-                done = sim.succeeded
-                for action in actions:
-                    poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
-                    dataset.add_frame(
-                        {**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses}
-                    )
-                    done = sim.step(action)
-                if not done:
+                _add_replay_frames(sim, dataset, actions)
+                if not sim.succeeded:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
                 accepted.append(
