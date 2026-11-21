@@ -10,16 +10,24 @@ from lerobot.processor import load_pretrained_policy_processors
 from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
+from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .waypoint_labels import WAYPOINT_LABEL
 
 
-def _batch_with_training_labels(batch, waypoint_labels=None):
+def _batch_with_training_labels(batch, waypoint_labels=None, joint_history=None):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
         transition[TransitionKey.COMPLEMENTARY_DATA][CUBE_POSE] = batch[CUBE_POSE]
-    if waypoint_labels is not None and "index" in batch:
+    if "index" in batch and (waypoint_labels is not None or joint_history is not None):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
-        transition[TransitionKey.COMPLEMENTARY_DATA][WAYPOINT_LABEL] = waypoint_labels[indices]
+        if waypoint_labels is not None:
+            transition[TransitionKey.COMPLEMENTARY_DATA][WAYPOINT_LABEL] = waypoint_labels[indices]
+        if joint_history is not None:
+            transition[TransitionKey.OBSERVATION][JOINT_HISTORY] = joint_history[indices]
+    observation = transition[TransitionKey.OBSERVATION]
+    history = observation.get(JOINT_HISTORY) if observation is not None else None
+    if history is not None and history.ndim == 2:
+        observation[JOINT_HISTORY] = history.unsqueeze(0)
     return transition
 
 
@@ -33,7 +41,18 @@ def _use_training_labels(preprocessor, config):
                 "Waypoint labels must be a float32 array of joint targets and duration"
             )
         labels = torch.from_numpy(array)
-    preprocessor.to_transition = partial(_batch_with_training_labels, waypoint_labels=labels)
+    history = None
+    if config.joint_history_path is not None:
+        array = np.load(config.joint_history_path, allow_pickle=False)
+        shape = (len(HISTORY_AGES), config.robot_state_feature.shape[0])
+        if array.ndim != 3 or array.shape[1:] != shape or array.dtype != np.float32:
+            raise ValueError("Joint history must be a float32 array of older joint observations")
+        if labels is not None and len(array) != len(labels):
+            raise ValueError("Joint history and waypoint labels must cover the same dataset")
+        history = torch.from_numpy(array)
+    preprocessor.to_transition = partial(
+        _batch_with_training_labels, waypoint_labels=labels, joint_history=history
+    )
 
 
 def make_diamond_act_pre_post_processors(config, dataset_stats=None):

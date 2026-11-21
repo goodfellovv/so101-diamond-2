@@ -15,6 +15,7 @@ import numpy as np
 
 from .cube_labels import CUBE_POSE, POSE_COLUMNS, encode_cube_poses
 from .expert import Expert, ExpertFailure
+from .joint_history import JOINT_HISTORY, JointHistory
 from .scene import CAMERAS, JOINTS
 from .sim import FACE_NAMES, FPS, IMAGE_SIZE, DiamondSim
 
@@ -229,10 +230,13 @@ def _load_act(checkpoint: str, device: str):
 def load_policy(
     checkpoint: str,
     device: str,
+    *,
+    joint_history: JointHistory | None = None,
 ) -> tuple[Callable[[Observation], np.ndarray], Callable[[], None], int]:
     import torch
 
     policy, preprocess, postprocess = _load_act(checkpoint, device)
+    config = policy.config
 
     @torch.inference_mode()
     def act(observation: Observation) -> np.ndarray:
@@ -242,17 +246,18 @@ def load_policy(
             if key.startswith("observation.images."):
                 tensor = tensor.permute(2, 0, 1).float().div_(255)
             data[key] = tensor
+        if joint_history is not None and getattr(config, "use_joint_history", False):
+            data[JOINT_HISTORY] = torch.from_numpy(joint_history.observation())
         action = postprocess(policy.select_action(preprocess(data)))
         return action.squeeze(0).cpu().numpy()
 
-    config = policy.config
     observation_period = config.n_action_steps if config.temporal_ensemble_coeff is None else 1
     return act, policy.reset, observation_period
 
 
 def _load_batch_policy(
     checkpoint: str, device: str, slots: int
-) -> tuple[Callable[[list[Observation], list[int]], np.ndarray], Callable[[int], None]]:
+) -> tuple[Callable[[list[Observation], list[int]], np.ndarray], Callable[[int], None], bool]:
     import torch
     from lerobot.policies.act.modeling_act import ACTTemporalEnsembler
 
@@ -288,7 +293,7 @@ def _load_batch_policy(
             commands = chunks[:, : config.n_action_steps]
         return postprocess(commands.flatten(0, 1)).reshape(commands.shape).cpu().numpy()
 
-    return predict, reset_slot
+    return predict, reset_slot, getattr(config, "use_joint_history", False)
 
 
 def _summary(successes: int, count: int) -> dict:
@@ -319,17 +324,20 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
 def _evaluate_single(
     checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int
 ) -> Iterator[dict]:
-    act, reset_policy, observation_period = load_policy(checkpoint, device)
+    history = JointHistory()
+    act, reset_policy, observation_period = load_policy(checkpoint, device, joint_history=history)
     with DiamondSim() as sim:
         for seed, name in requests:
             sim.reset(seed, name)
             reset_policy()
+            history.reset(sim.state)
             observation = sim.observe()
             for step in range(limit):
                 # LeRobot ACT consumes its queued actions between consecutive observations.
                 if step and step % observation_period == 0:
                     observation = sim.observe()
                 success = sim.step(act(observation))
+                history.advance(sim.state)
                 if success:
                     break
             yield _episode_result(sim, seed, name, success, step + 1)
@@ -341,10 +349,19 @@ class _Rollout:
     seed: int
     group: str
     steps: int = 0
+    history: JointHistory | None = None
+
+    def observe(self, renderer: mujoco.Renderer) -> Observation:
+        observation = self.sim.observe(renderer=renderer)
+        if self.history is not None:
+            observation[JOINT_HISTORY] = self.history.observation()
+        return observation
 
     def run_chunk(self, actions: np.ndarray, limit: int) -> dict | None:
         for action in actions[: limit - self.steps]:
             success = self.sim.step(action)
+            if self.history is not None:
+                self.history.advance(self.sim.state)
             self.steps += 1
             if success or self.steps == limit:
                 return _episode_result(self.sim, self.seed, self.group, success, self.steps)
@@ -355,7 +372,7 @@ def _evaluate_batch(
     checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, batch_size: int
 ) -> Iterator[dict]:
     size = min(batch_size, len(requests))
-    predict, reset_slot = _load_batch_policy(checkpoint, device, size)
+    predict, reset_slot, use_history = _load_batch_policy(checkpoint, device, size)
     first = DiamondSim()
     # MuJoCo keeps simulation state in MjData. The model is read-only during rollout.
     sims = [first, *(DiamondSim(model=first.model) for _ in range(size - 1))]
@@ -371,7 +388,10 @@ def _evaluate_batch(
             sim = sims[slot]
             sim.reset(seed, name)
             reset_slot(slot)
-            active[slot] = _Rollout(sim, seed, name)
+            history = JointHistory() if use_history else None
+            if history is not None:
+                history.reset(sim.state)
+            active[slot] = _Rollout(sim, seed, name, history=history)
 
     for slot in range(size):
         refill(slot)
@@ -385,7 +405,7 @@ def _evaluate_batch(
         while active:
             slots = list(active)
             rollouts = list(active.values())
-            observations = [rollout.sim.observe(renderer=renderer) for rollout in rollouts]
+            observations = [rollout.observe(renderer) for rollout in rollouts]
             chunks = predict(observations, slots)
             completed = list(
                 pool.map(lambda rollout, chunk: rollout.run_chunk(chunk, limit), rollouts, chunks)
