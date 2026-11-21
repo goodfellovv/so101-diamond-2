@@ -120,6 +120,7 @@ def _use_training_labels(preprocessor, config):
             config.motion_labels_path,
             config.chunk_size,
             boundary_priority=config.use_motion_history,
+            spatial=config.use_spatial_motions,
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

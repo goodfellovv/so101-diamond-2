@@ -1,0 +1,57 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+
+import mujoco
+import numpy as np
+import torch
+from lerobot.lerobot_types import TransitionKey
+
+from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
+from so101_diamond.macro_targets import MACRO_TARGET
+from so101_diamond.processor_diamond_act import _use_training_labels
+from so101_diamond.sim import DiamondSim
+
+
+class MotionTargetTest(TestCase):
+    def test_processor_selects_spatial_motion_targets(self):
+        joints = np.array([0.1, -0.6, 1.0, 0.7, -0.3, 0.43])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "macro.npz"
+            params = np.zeros((1, 13))
+            params[0, :6] = joints
+            np.savez(
+                path,
+                start=[0],
+                stop=[6],
+                episode_index=[0],
+                kind=[0],
+                steps=[4],
+                settle=[2],
+                params=params,
+            )
+            config = SimpleNamespace(
+                waypoint_labels_path=None,
+                joint_history_path=None,
+                active_phase_labels_path=None,
+                pose_memory_path=None,
+                motion_labels_path=path,
+                chunk_size=1,
+                use_motion_history=False,
+                use_spatial_motions=True,
+            )
+            preprocessor = SimpleNamespace()
+            _use_training_labels(preprocessor, config)
+            transition = preprocessor.to_transition({"index": torch.tensor([0])})
+            actual = transition[TransitionKey.COMPLEMENTARY_DATA][MACRO_TARGET][0, 0].numpy()
+
+        with DiamondSim() as sim:
+            sim.data.qpos[sim.joint_addresses] = joints
+            mujoco.mj_kinematics(sim.model, sim.data)
+            site = sim.data.site("pinch")
+            expected = (site.xpos - POSITION_ORIGIN_M) / POSITION_SCALE_M
+            axes = site.xmat.reshape(3, 3)[:, :2].T.reshape(-1)
+            np.testing.assert_allclose(actual[8:11], expected, atol=1e-6)
+            np.testing.assert_allclose(actual[11:17], axes, atol=1e-6)
+        self.assertAlmostEqual(float(actual[2]), joints[-1], places=6)
