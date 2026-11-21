@@ -21,6 +21,7 @@ class DiamondACTConfig(ACTConfig):
     mode_loss_weight: float = 0.15
     waypoint_loss_weight: float = 0.0
     waypoint_labels_path: str | None = None
+    pinch_loss_weight: float = 0.0
 
     def __post_init__(self):
         super().__post_init__()
@@ -47,6 +48,11 @@ class DiamondACTConfig(ACTConfig):
             self.residual_action_scale is None or self.action_modes != 1 or self.use_vae
         ):
             raise ValueError("Waypoint supervision requires residual actions, one mode and no VAE")
+
+        if not 0 <= self.pinch_loss_weight < math.inf:
+            raise ValueError("pinch_loss_weight must be nonnegative and finite")
+        if self.pinch_loss_weight and not self.waypoint_loss_weight:
+            raise ValueError("Pinch supervision requires the waypoint action head")
 
         if self.residual_action_scale is not None:
             if not self.residual_action_scale or any(
