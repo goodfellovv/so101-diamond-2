@@ -65,6 +65,9 @@ def main() -> None:
     record.add_argument("root", type=Path)
     record.add_argument("--repo-id", default="local/so101-diamond-demos")
     record.add_argument("--max-attempts", type=_positive, default=600)
+    record.add_argument(
+        "--workers", type=_positive, default=1, help="parallel physics planning processes"
+    )
     test.add_argument("checkpoint")
     test.add_argument("--split", choices=("validation", "test"), default="test")
     test.add_argument("--max-steps", type=_positive, default=2400)
@@ -86,7 +89,9 @@ def main() -> None:
             print(f"{accepted}/{args.episodes} successful demonstrations")
         elif args.command == "collect":
             candidates = seeds("train", args.seed_offset, args.max_attempts)
-            collect(args.root, args.repo_id, args.group, args.episodes, candidates)
+            collect(
+                args.root, args.repo_id, args.group, args.episodes, candidates, workers=args.workers
+            )
         else:
             candidates = seeds(args.split, args.seed_offset, args.episodes)
             report = evaluate(args.checkpoint, args.device, args.group, candidates, args.max_steps)

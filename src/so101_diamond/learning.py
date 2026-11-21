@@ -3,7 +3,11 @@
 import json
 import math
 from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor
+from itertools import cycle, islice
+from multiprocessing import get_context
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -24,24 +28,82 @@ def seeds(split: str, offset: int, count: int) -> range:
     return range(base + offset, base + offset + count)
 
 
+class Demonstration(NamedTuple):
+    seed: int
+    group: str
+    actions: np.ndarray | None
+    failure: str
+
+
+def _plan(sim: DiamondSim, seed: int, group: str) -> Demonstration:
+    sim.reset(seed, group)
+    expert = Expert(sim)
+    try:
+        success = expert.run()
+    except ExpertFailure as error:
+        return Demonstration(seed, sim.layout.group, None, str(error))
+    if not success:
+        return Demonstration(seed, sim.layout.group, None, "assembly outside final tolerances")
+    return Demonstration(
+        seed, sim.layout.group, np.asarray(expert.action_log, dtype=np.float32), ""
+    )
+
+
 def demonstrations(
     sim: DiamondSim,
     group: str,
     candidates: range,
-) -> Iterator[tuple[int, list[np.ndarray] | None, str]]:
+) -> Iterator[tuple[int, np.ndarray | None, str]]:
     for seed in candidates:
-        sim.reset(seed, group)
-        expert = Expert(sim)
-        try:
-            success = expert.run()
-        except ExpertFailure as error:
-            yield seed, None, str(error)
-        else:
-            reason = "" if success else "assembly outside final tolerances"
-            yield seed, expert.action_log if success else None, reason
+        result = _plan(sim, seed, group)
+        yield result.seed, result.actions, result.failure
 
 
-def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: range) -> None:
+_worker_sim: DiamondSim | None = None
+
+
+def _start_worker() -> None:
+    global _worker_sim
+    _worker_sim = DiamondSim()
+
+
+def _worker_plan(request: tuple[int, str]) -> Demonstration:
+    assert _worker_sim is not None
+    return _plan(_worker_sim, *request)
+
+
+def _plan_candidates(
+    sim: DiamondSim, requests: Iterator[tuple[int, str]], workers: int
+) -> Iterator[Demonstration]:
+    if workers == 1:
+        for request in requests:
+            yield _plan(sim, *request)
+        return
+    # Each spawned worker owns a MuJoCo model. No renderer or EGL context is shared.
+    with ProcessPoolExecutor(
+        max_workers=workers, mp_context=get_context("spawn"), initializer=_start_worker
+    ) as pool:
+        while batch := list(islice(requests, workers * 2)):
+            yield from pool.map(_worker_plan, batch)
+
+
+def _group_quotas(group: str, episodes: int) -> dict[str, int]:
+    names = FACE_NAMES if group == "mixed" else (group,)
+    base, extra = divmod(episodes, len(names))
+    return {name: base + int(i < extra) for i, name in enumerate(names)}
+
+
+def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator[tuple[int, str]]:
+    groups = cycle(remaining)
+    for seed in candidates:
+        if not any(remaining.values()):
+            return
+        yield seed, next(name for name in groups if remaining[name])
+
+
+def collect(
+    root: Path, repo_id: str, group: str, episodes: int, candidates: range, workers: int = 1
+) -> None:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
@@ -57,27 +119,48 @@ def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: ran
             "names": ["height", "width", "channels"],
         }
 
-    dataset = None
-    accepted = []
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    quotas = _group_quotas(group, episodes)
+    remaining = quotas.copy()
+    attempts = dict.fromkeys(quotas, 0)
     failures: dict[str, int] = {}
+    plans = []
+    accepted = []
+    dataset = None
     with DiamondSim() as sim:
+        requests = _balanced_requests(remaining, candidates)
+        for result in _plan_candidates(sim, requests, workers):
+            attempts[result.group] += 1
+            if result.actions is None:
+                category = result.failure.split(":")[0]
+                failures[category] = failures.get(category, 0) + 1
+            elif remaining[result.group]:
+                plans.append(result)
+                remaining[result.group] -= 1
+                print(
+                    f"planned {len(plans)}/{episodes}, {result.group}, seed {result.seed}, "
+                    f"{len(result.actions)} steps",
+                    flush=True,
+                )
+        if not plans:
+            raise RuntimeError(
+                f"No successful demonstrations. Attempts {attempts}. Failures {failures}"
+            )
+
         try:
-            for seed, actions, reason in demonstrations(sim, group, candidates):
-                if actions is None:
-                    category = reason.split(":")[0]
-                    failures[category] = failures.get(category, 0) + 1
-                    continue
-                if dataset is None:
-                    dataset = LeRobotDataset.create(
-                        repo_id=repo_id,
-                        root=root,
-                        fps=FPS,
-                        robot_type="so101",
-                        features=features,
-                        use_videos=False,
-                        image_writer_threads=2,
-                    )
-                sim.reset(seed, group)
+            dataset = LeRobotDataset.create(
+                repo_id=repo_id,
+                root=root,
+                fps=FPS,
+                robot_type="so101",
+                features=features,
+                use_videos=False,
+                image_writer_threads=2,
+            )
+            for seed, name, actions, _ in plans:
+                sim.reset(seed, name)
+                done = sim.succeeded
                 for action in actions:
                     poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
                     dataset.add_frame(
@@ -87,24 +170,28 @@ def collect(root: Path, repo_id: str, group: str, episodes: int, candidates: ran
                 if not done:
                     raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
                 dataset.save_episode()
-                accepted.append({"seed": seed, "group": sim.layout.group, "steps": len(actions)})
-                print(
-                    f"episode {len(accepted)}/{episodes}, seed {seed}, {len(actions)} steps",
-                    flush=True,
-                )
-                if len(accepted) == episodes:
-                    break
+                accepted.append({"seed": seed, "group": name, "steps": len(actions)})
+                print(f"recorded {len(accepted)}/{episodes}, {name}, seed {seed}", flush=True)
         finally:
             if dataset is not None:
                 dataset.finalize()
                 (root / "generation.json").write_text(
-                    json.dumps({"episodes": accepted, "failures": failures}, indent=2) + "\n"
+                    json.dumps(
+                        {
+                            "episodes": accepted,
+                            "requested_by_group": quotas,
+                            "attempted_by_group": attempts,
+                            "failures": failures,
+                        },
+                        indent=2,
+                    )
+                    + "\n"
                 )
 
     if len(accepted) != episodes:
         raise RuntimeError(
             f"Collected {len(accepted)} of {episodes} requested demonstrations. "
-            f"Failures: {failures}"
+            f"Unfilled quotas: {remaining}. Failures: {failures}"
         )
 
 
