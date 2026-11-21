@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .scene import CUBE_COUNT
+from .waypoint_labels import WAYPOINT_LABEL
 
 
 class CubePoseEncoder(nn.Module):
@@ -88,8 +89,11 @@ class DiamondACTPolicy(ACTPolicy):
             self.model.action_head = nn.Linear(
                 head.in_features, config.action_modes * (head.out_features + 1)
             )
+        if config.waypoint_loss_weight:
+            head = self.model.action_head
+            self.model.action_head = nn.Linear(head.in_features, 2 * head.out_features + 1)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
-        self.config = replace(config, pose_encoder_init=None)
+        self.config = replace(config, pose_encoder_init=None, waypoint_labels_path=None)
         scale = config.residual_action_scale
         self.register_buffer(
             "residual_action_scale",
@@ -138,6 +142,45 @@ class DiamondACTPolicy(ACTPolicy):
             stats["kld_loss"] = kld.detach().item()
         return loss, stats
 
+    def _waypoint_chunk(self, output: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        joints = self.config.action_feature.shape[0]
+        residuals = output[..., :joints]
+        waypoint = output[:, 0, joints:-1]
+        log_duration = output[:, 0, -1].float()
+        # Zero remaining steps means the next command is already at the waypoint.
+        commands_until_waypoint = log_duration.clamp(0, 6).exp()
+        command = torch.arange(1, residuals.shape[1] + 1, device=residuals.device)
+        progress = (command[None] / commands_until_waypoint[:, None]).clamp(max=1)
+        return residuals + progress[..., None] * waypoint[:, None], waypoint, log_duration
+
+    def _waypoint_loss(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+        if WAYPOINT_LABEL not in batch:
+            raise ValueError("Waypoint supervision requires aligned waypoint_labels_path")
+        output, _ = self.model(
+            {**batch, OBS_IMAGES: [batch[key] for key in self.config.image_features]}
+        )
+        actions, waypoint, log_duration = self._waypoint_chunk(output)
+        valid = ~batch["action_is_pad"]
+        errors = (actions - batch[ACTION]).abs().masked_fill(~valid[..., None], 0)
+        action_loss = errors.sum() / (valid.sum() * actions.shape[-1]).clamp_min(1)
+
+        labels = batch[WAYPOINT_LABEL]
+        target = (labels[:, :-1] - batch[OBS_STATE]) / self.residual_action_scale
+        waypoint_errors = (waypoint - target).abs().mean(dim=-1)
+        duration_errors = (log_duration - labels[:, -1].log1p()).abs()
+        has_target = valid.any(dim=-1)
+        count = has_target.sum().clamp_min(1)
+        waypoint_loss = waypoint_errors.masked_fill(~has_target, 0).sum() / count
+        duration_loss = duration_errors.masked_fill(~has_target, 0).sum() / count
+        loss = action_loss + self.config.waypoint_loss_weight * (
+            waypoint_loss + 0.25 * duration_loss
+        )
+        return loss, {
+            "l1_loss": action_loss.detach().item(),
+            "waypoint_loss": waypoint_loss.detach().item(),
+            "waypoint_duration_loss": duration_loss.detach().item(),
+        }
+
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
             raise ValueError(
@@ -149,7 +192,9 @@ class DiamondACTPolicy(ACTPolicy):
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
-        if self.config.action_modes > 1:
+        if self.config.waypoint_loss_weight:
+            action_loss, stats = self._waypoint_loss(act_batch)
+        elif self.config.action_modes > 1:
             action_loss, stats = self._mode_loss(act_batch)
         else:
             action_loss, stats = super().forward(act_batch)
@@ -164,7 +209,9 @@ class DiamondACTPolicy(ACTPolicy):
         self.eval()
         poses = self._estimate_poses(batch)
         actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: poses.flatten(1)})
-        if self.config.action_modes > 1:
+        if self.config.waypoint_loss_weight:
+            actions, _, _ = self._waypoint_chunk(actions)
+        elif self.config.action_modes > 1:
             chunks, logits = self._unpack_modes(actions)
             rows = torch.arange(len(chunks), device=chunks.device)
             actions = chunks[rows, logits.argmax(dim=1)]

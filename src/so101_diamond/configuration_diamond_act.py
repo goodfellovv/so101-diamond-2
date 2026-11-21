@@ -17,6 +17,8 @@ class DiamondACTConfig(ACTConfig):
     residual_action_scale: list[float] | None = None
     action_modes: int = 1
     mode_loss_weight: float = 0.15
+    waypoint_loss_weight: float = 0.0
+    waypoint_labels_path: str | None = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -30,6 +32,13 @@ class DiamondACTConfig(ACTConfig):
                 raise ValueError("Action modes require chunk execution without temporal ensembling")
             if not 0 < self.mode_loss_weight < math.inf:
                 raise ValueError("mode_loss_weight must be positive and finite")
+
+        if not 0 <= self.waypoint_loss_weight < math.inf:
+            raise ValueError("waypoint_loss_weight must be nonnegative and finite")
+        if self.waypoint_loss_weight and (
+            self.residual_action_scale is None or self.action_modes != 1 or self.use_vae
+        ):
+            raise ValueError("Waypoint supervision requires residual actions, one mode and no VAE")
 
         if self.residual_action_scale is not None:
             if not self.residual_action_scale or any(
