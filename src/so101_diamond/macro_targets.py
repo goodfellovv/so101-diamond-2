@@ -62,6 +62,7 @@ class MacroTargets:
             settle = file["settle"]
             params = file["params"]
             prehistory = file["prehistory"] if "prehistory" in file else None
+            self.supervision_stop = file.get("supervision_stop")
         n = len(kind)
         if (
             n < 1
@@ -89,6 +90,20 @@ class MacroTargets:
             else None
         )
         self.episode_start = np.searchsorted(self.episode, np.arange(self.episode[-1] + 1))
+        if self.supervision_stop is not None:
+            first = self.episode_start
+            last = np.r_[first[1:], n] - 1
+            cutoffs = self.supervision_stop
+            if (
+                self.episode.dtype.kind not in "iu"
+                or not np.array_equal(self.episode[first], np.arange(len(first)))
+                or cutoffs.shape != first.shape
+                or cutoffs.dtype.kind not in "iu"
+                or np.any(cutoffs <= self.start[first])
+                or np.any(cutoffs > self.stop[last])
+                or not np.isin(cutoffs, self.stop).all()
+            ):
+                raise ValueError("Supervision stops must be macro ends within their own episodes")
         joint = kind == 0
         cartesian = kind == 1
         if np.any(params[cartesian, 12] <= 0):
@@ -156,6 +171,8 @@ class MacroTargets:
             boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
                 roles[:-1] != roles[1:]
             ).any(axis=1)
+            if self.supervision_stop is not None:
+                boundaries[np.searchsorted(self.stop, self.supervision_stop)] = 1
             self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
         if grasp_frame_anchor:
             self.targets[:, GRASP_FRAME_INDEX] = roles[:, 1] == TaskPhase.PICK
@@ -188,6 +205,8 @@ class MacroTargets:
         valid = (next_motion < len(self.targets)) & (
             self.episode[rows] == self.episode[current, None]
         )
+        if self.supervision_stop is not None:
+            valid &= self.stop[rows] <= self.supervision_stop[self.episode[current, None]]
         target = self.targets[rows]
         elapsed = frames - self.start[current]
         target[:, 0, 17] = np.log1p(np.maximum(0, self.steps[current] - elapsed))

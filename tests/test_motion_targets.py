@@ -10,14 +10,60 @@ from lerobot.lerobot_types import TransitionKey
 from lerobot.utils.constants import OBS_STATE
 
 from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from so101_diamond.macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET
-from so101_diamond.motion_context import MOTION_HISTORY
+from so101_diamond.macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_JOINT_TARGET,
+    MACRO_TARGET,
+    MacroTargets,
+)
+from so101_diamond.motion_context import MOTION_HISTORY, QUERY_BOUNDARY_INDEX
 from so101_diamond.processor_diamond_act import _use_training_labels
 from so101_diamond.sim import DiamondSim
 from so101_diamond.waypoint_labels import TaskPhase
 
 
 class MotionTargetTest(TestCase):
+    def test_supervision_stop_masks_future_and_post_cut_motion_targets(self):
+        indices = torch.tensor([0, 2, 3, 5, 6])
+        phases = np.zeros((7, 2), dtype=np.int8)
+        labels = dict(
+            start=[0, 2, 3, 5, 6],
+            stop=[2, 3, 5, 6, 7],
+            episode_index=[0, 0, 1, 1, 1],
+            kind=[0] * 5,
+            steps=[2, 1, 2, 1, 1],
+            settle=[0] * 5,
+            params=np.ones((5, 13)),
+        )
+        options = dict(spatial=True, active_phases=phases, joint_fallback=True)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "macros.npz"
+            np.savez(path, **labels)
+            full = MacroTargets(path, 3, **options)
+            np.savez(path, **labels, supervision_stop=[3, 6])
+            cut = MacroTargets(path, 3, **options)
+            expected = torch.tensor(
+                [
+                    [True, True, False],
+                    [True, False, False],
+                    [True, True, False],
+                    [True, False, False],
+                    [False, False, False],
+                ]
+            )
+            target, _, joints = cut.supervision(indices)
+            torch.testing.assert_close(target[..., -1] > 0, expected)
+            torch.testing.assert_close(joints.ne(0).any(-1), expected)
+            torch.testing.assert_close(
+                target[:2][expected[:2]], full.chunk(indices[:2])[expected[:2]]
+            )
+            torch.testing.assert_close(cut.history(indices), full.history(indices))
+            self.assertEqual(target[3, 0, QUERY_BOUNDARY_INDEX], 1)
+            for stops in ([2, 3], [3, 4], [5, 6]):
+                np.savez(path, **labels, supervision_stop=stops)
+                with self.assertRaisesRegex(ValueError, "macro ends within their own episodes"):
+                    MacroTargets(path, 3, **options)
+
     def test_joint_endpoint_labels_align_without_changing_spatial_targets_or_history(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -161,7 +207,6 @@ class MotionTargetTest(TestCase):
         self.assertAlmostEqual(float(actual[2]), joints[-1], places=6)
 
     def test_recovery_history_starts_from_measured_commands(self):
-        from so101_diamond.macro_targets import MacroTargets
         from so101_diamond.motion_context import HISTORY_WIDTH
 
         with TemporaryDirectory() as directory:
