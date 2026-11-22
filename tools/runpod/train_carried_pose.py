@@ -131,10 +131,10 @@ def _inputs(root, model, args, indices, states, stops):
     return crops, joints
 
 
-def _load(model, args):
+def _reference_records(roots, labels):
     records = []
     offset = 0
-    for root in args.roots:
+    for root in roots:
         source, _ = correction_source(root)
         manifest = json.loads((root / "generation.json").read_text())
         features = json.loads((root / "meta/info.json").read_text())["features"]
@@ -150,13 +150,33 @@ def _load(model, args):
         offset += source.frames
     seeds = np.concatenate([seeds for _, _, _, seeds in records])
     ends = np.concatenate([start + stops for _, start, stops, _ in records])
+    if (
+        np.unique(seeds).size != len(seeds)
+        or not np.array_equal(labels["episode_seed"], seeds)
+        or not np.array_equal(labels["episode_stop"], ends)
+    ):
+        raise ValueError("Contact labels do not match the ordered video roots and episodes")
+    return records, offset
+
+
+def _reference_states(root, stops):
+    states, episode_ids = _read_dataset(root)
+    if states.shape != (stops[-1], len(JOINTS)) or not np.array_equal(
+        episode_ids, np.repeat(np.arange(len(stops)), np.diff(stops, prepend=0))
+    ):
+        raise ValueError(f"Recorded states are misaligned in {root}")
+    return states
+
+
+def _validation_seeds(seeds, fraction, seed):
+    count = min(len(seeds) - 1, max(1, round(fraction * len(seeds))))
+    rank = sorted(seeds, key=lambda episode: np.random.default_rng([seed, episode]).random())
+    return set(rank[:count])
+
+
+def _load(model, args):
     with np.load(args.labels, allow_pickle=False) as labels:
-        if (
-            np.unique(seeds).size != len(seeds)
-            or not np.array_equal(labels["episode_seed"], seeds)
-            or not np.array_equal(labels["episode_stop"], ends)
-        ):
-            raise ValueError("Contact labels do not match the ordered video roots and episodes")
+        records, offset = _reference_records(args.roots, labels)
         bits = labels["contact_bits"]
         grasped = labels["grasped_cube"]
         poses = labels["grasped_pose_in_pinch"]
@@ -174,14 +194,8 @@ def _load(model, args):
     chunks = [[], []]
     split = {"train_seeds": [], "validation_seeds": []}
     for root, offset, stops, seeds in records:
-        states, episode_ids = _read_dataset(root)
-        if states.shape != (stops[-1], len(JOINTS)) or not np.array_equal(
-            episode_ids, np.repeat(np.arange(len(stops)), np.diff(stops, prepend=0))
-        ):
-            raise ValueError(f"Recorded states are misaligned in {root}")
-        count = min(len(seeds) - 1, max(1, round(args.validation_fraction * len(seeds))))
-        rank = sorted(seeds, key=lambda seed: np.random.default_rng([args.seed, seed]).random())
-        held_out = set(rank[:count])
+        states = _reference_states(root, stops)
+        held_out = _validation_seeds(seeds, args.validation_fraction, args.seed)
         indices, carried_all, validation = [], [], []
         for seed, start, stop in zip(seeds, np.r_[0, stops[:-1]], stops, strict=True):
             sl = slice(offset + start, offset + stop)

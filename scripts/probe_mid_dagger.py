@@ -26,7 +26,7 @@ def _fixtures(path):
         yield manifest, report.get("checkpoint"), episode
 
 
-def _load_start(sim, manifest, episode):
+def _load_start(sim, manifest, episode, *, staged_counts=(1, 2), held_cube=None):
     source = manifest.parent / episode["snapshot"]
     with np.load(source, allow_pickle=False) as data:
         state, joints, motions = (
@@ -53,8 +53,8 @@ def _load_start(sim, manifest, episode):
         raise ValueError(f"Invalid integration snapshot or histories in {source}")
     count = episode["staged_cubes"]
     domain, group = episode["domain"], episode["group"]
-    if count not in (1, 2) or domain not in PLACEMENT_DOMAINS or group not in FACE_NAMES:
-        raise ValueError(f"Expected a one- or two-staged assembly fixture in {source}")
+    if count not in staged_counts or domain not in PLACEMENT_DOMAINS or group not in FACE_NAMES:
+        raise ValueError(f"Unexpected staged count, domain or face group in {source}")
     slots = tuple(episode["occupied_slots"])
     start = RecoveryStart(
         state,
@@ -71,7 +71,9 @@ def _load_start(sim, manifest, episode):
     _restore(sim, start)
     if not np.array_equal(_integration(sim), state) or not np.array_equal(sim.state, joints[-1]):
         raise ValueError(f"Restored integration or last joint observation differs in {source}")
-    occupied = tuple(sorted(staged_assignments(Expert(sim))))
+    occupied = tuple(
+        sorted(slot for slot, cube in staged_assignments(Expert(sim)).items() if cube != held_cube)
+    )
     if occupied != tuple(sorted(slots)) or len(occupied) != count:
         raise ValueError(f"Saved and measured staging slots disagree in {source}")
     return start
