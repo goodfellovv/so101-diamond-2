@@ -4,6 +4,7 @@ import argparse
 import json
 from collections import Counter
 from dataclasses import dataclass
+from operator import itemgetter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
@@ -54,6 +55,7 @@ from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 from so101_diamond.waypoint_labels import TaskPhase
 
 EVENT = "native_held_release"
+CANONICAL_SLOT_ORDER = "canonical-slot"
 SEED_OFFSETS = {
     "pre-open": {
         "train": {"grid": 950_000, "continuous": 955_000},
@@ -89,13 +91,16 @@ def _held_geometry(sim: DiamondSim, probe: Expert, cube: int) -> dict[int, int] 
     return {slot: other for slot, other in staged_assignments(probe).items() if other != cube}
 
 
-def _vacant_slots(probe: Expert, cube: int, occupied: dict[int, int]) -> list[tuple[float, int]]:
+def _vacant_slots(
+    probe: Expert, cube: int, occupied: dict[int, int], strategy: str = "nearest"
+) -> list[tuple[float, int]]:
     xy = probe.sim.cube_positions[cube, :2]
-    return sorted(
+    candidates = [
         (float(np.linalg.norm(xy - probe._staging_xy(slot))), slot)
         for slot in range(CUBE_COUNT)
         if slot not in occupied
-    )
+    ]
+    return sorted(candidates, key=itemgetter(1) if strategy == CANONICAL_SLOT_ORDER else None)
 
 
 def _vacant_target(probe: Expert, cube: int, occupied: dict[int, int]) -> tuple[int, float]:
@@ -108,10 +113,10 @@ def _plan_for_slot(
 ) -> tuple[RecoveryPlan, dict] | None:
     probe = Expert(sim)
     start, cube, occupied = release.start, release.cube, release.occupied
-    feasible_slot = strategy == "feasible-slot"
+    feasible_slot = strategy in ("feasible-slot", CANONICAL_SLOT_ORDER)
     if feasible_slot:
         _restore(sim, start)
-    candidates = _vacant_slots(probe, cube, occupied)
+    candidates = _vacant_slots(probe, cube, occupied, strategy)
     if not feasible_slot:
         assert candidates[0][1] == release.slot
         candidates = candidates[:1]
@@ -459,12 +464,15 @@ def _read_start(sim: DiamondSim, manifest: Path, row: dict) -> RecoveryStart:
 
 
 def _valid_slot_choice(probe: Expert, cube: int, occupied: dict[int, int], row: dict) -> bool:
-    candidates = [slot for _, slot in _vacant_slots(probe, cube, occupied)]
     chosen = row["target_slot"]
     strategy = row.get("slot_strategy", "nearest")
+    candidates = [slot for _, slot in _vacant_slots(probe, cube, occupied, strategy)]
     if strategy == "nearest":
         return chosen == candidates[0]
-    if strategy != "feasible-slot" or row.get("capture") != "first-held":
+    if (
+        strategy not in ("feasible-slot", CANONICAL_SLOT_ORDER)
+        or row.get("capture") != "first-held"
+    ):
         return False
     rank = candidates.index(chosen)
     return rank + 1 == row.get("slot_rank") and candidates[:rank] == [
@@ -472,7 +480,7 @@ def _valid_slot_choice(probe: Expert, cube: int, occupied: dict[int, int], row: 
     ]
 
 
-def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
+def _restore_fixture(sim: DiamondSim, manifest: Path, row: dict) -> tuple[Release, Expert]:
     start = _read_start(sim, manifest, row)
     sim.layout = SimpleNamespace(**{key: row[key] for key in ("domain", "group", "arm_profile")})
     occupied = {int(slot): cube for slot, cube in row["occupied"].items()}
@@ -494,6 +502,12 @@ def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
     if np.flatnonzero(_LiftScore(sim).pad_support(sim) == 3).tolist() != [cube]:
         raise ValueError(f"Expected one pinned two-pad hold in {manifest}")
 
+    return Release(start, cube, slot, occupied, row.get("predicted_phase")), probe
+
+
+def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
+    fixture, probe = _restore_fixture(sim, manifest, row)
+    start, cube, slot, occupied = fixture.start, fixture.cube, fixture.slot, fixture.occupied
     result = {"fixture": row}
     for role, (policy, preprocess) in actors.items():
         _restore(sim, start)
@@ -662,7 +676,8 @@ def main() -> None:
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
     scoring.add_argument(
-        "--allow-incomplete-fixtures", action="store_true",
+        "--allow-incomplete-fixtures",
+        action="store_true",
         help="score the accepted subset of a diagnostic collection",
     )
     scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
