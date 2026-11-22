@@ -73,16 +73,71 @@ def _held_pose_loss(
     return positives / covered.sum().clamp_min(1) + hand_negative
 
 
+def _hand_negative_loss(
+    detected: _Detections,
+    targets: Tensor,
+    occupied: Tensor,
+    hand_count: int,
+    height_origin: Tensor,
+    metrics: dict[str, float] | None,
+) -> Tensor:
+    """Calibrate the strongest false held proposal in each clearly non-held frame."""
+    hand = slice(-hand_count, None)
+    with torch.no_grad():
+        pinch = detected.centers[:, hand].mean(1, keepdim=True)
+        locations = targets[..., :3]
+        non_held = ~_held_region(locations, pinch, height_origin).any(-1)
+        refined = detected.hypotheses[:, hand, :3]
+        distance_sq = (refined[:, :, None] - locations[:, None]).square().sum(-1).amin(-1)
+        radius_sq = (OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)) ** 2
+        # A refined hypothesis can approach a real cube even if its lattice point is background.
+        wrong = (
+            non_held[:, None]
+            & _held_region(refined, pinch, height_origin)
+            & ~occupied[:, hand]
+            & (distance_sq > radius_sq)
+        )
+    hardest = detected.logits[:, hand].masked_fill(~wrong, -torch.inf).amax(-1)
+    mined = wrong.any(-1)
+    count = mined.sum().clamp_min(1)
+    loss = F.softplus(hardest).sum() / count
+    if metrics is not None:
+        values = torch.stack(
+            (
+                loss.detach(),
+                non_held.sum().float(),
+                mined.sum().float(),
+                (hardest > 0).sum().float(),
+                hardest.detach().masked_fill(~mined, 0).sum() / count,
+            )
+        ).tolist()
+        names = (
+            "hand_negative_loss",
+            "hand_negative_non_held_frames",
+            "hand_negative_mined_frames",
+            "hand_negative_positive_logit_frames",
+            "hand_negative_mean_max_logit",
+        )
+        metrics.update(zip(names, values, strict=True))
+    return loss
+
+
 class DenseCubePoseEncoder(ProjectedRGBFeatures):
     """Predict occupancy and a subpixel pose at every candidate center."""
 
     def __init__(
-        self, joints: int, *, held_pose_loss_weight: float = 0.0, single_held_peak: bool = False
+        self,
+        joints: int,
+        *,
+        held_pose_loss_weight: float = 0.0,
+        hand_negative_loss_weight: float = 0.0,
+        single_held_peak: bool = False,
     ):
         super().__init__()
         if joints != len(JOINTS):
             raise ValueError("Dense cube detection requires the six SO-101 joint positions")
         self.held_pose_loss_weight = held_pose_loss_weight
+        self.hand_negative_loss_weight = hand_negative_loss_weight
         self.single_held_peak = single_held_peak
         floor = torch.cartesian_prod(
             torch.tensor(FLOOR_X_MM) / 1000,
@@ -160,7 +215,12 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
         return self._detect(cameras, joints).poses
 
     def predict_with_loss(
-        self, cameras: list[Tensor], joints: Tensor, labels: Tensor
+        self,
+        cameras: list[Tensor],
+        joints: Tensor,
+        labels: Tensor,
+        *,
+        metrics: dict[str, float] | None = None,
     ) -> tuple[Tensor, Tensor]:
         detected = self._detect(cameras, joints)
         targets = labels.reshape(-1, CUBE_COUNT, POSE_SIZE)
@@ -190,6 +250,11 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
                 detected, targets, positives, len(self.hand), self.position_origin[2]
             )
             loss = loss + self.held_pose_loss_weight * held_loss
+        if self.hand_negative_loss_weight:
+            hand_negative = _hand_negative_loss(
+                detected, targets, positives, len(self.hand), self.position_origin[2], metrics
+            )
+            loss = loss + self.hand_negative_loss_weight * hand_negative
         return detected.poses, loss
 
     def load_init(self, weights: dict[str, Tensor]) -> None:

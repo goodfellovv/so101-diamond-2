@@ -5,12 +5,45 @@ import torch
 from so101_diamond.dense_pose import (
     DenseCubePoseEncoder,
     _Detections,
+    _hand_negative_loss,
     _held_pose_loss,
     _held_region,
 )
 
 
 class DenseHeldPoseTest(TestCase):
+    def test_mines_only_the_strongest_unambiguous_hand_negative(self):
+        centers = torch.tensor([[
+            [0.4, 0, -0.25], [-0.08, 0, 0.1], [0, 0, 0.1], [0.08, 0, 0.1],
+            [0, -0.08, 0.1], [0, 0.08, 0.1],
+        ]]).expand(3, -1, -1)
+        proposals = centers.clone()
+        proposals[0, -1, 2] = -0.06
+        hypotheses = torch.cat((proposals, torch.zeros(3, 6, 6)), -1).requires_grad_()
+        logits = torch.tensor([[100., 1., 6., 0.9, -1., 9.]] * 3, requires_grad=True)
+        targets = torch.zeros(3, 4, 9)
+        targets[..., :3] = torch.tensor([0.5, 0.5, -0.25])
+        targets[0, 0, :3] = torch.tensor([0, 0.08, -0.11])
+        targets[1, 0, :3] = torch.tensor([0, 0, 0.1])
+        occupied = torch.zeros(3, 6, dtype=torch.bool)
+        occupied[0, 2] = True
+        occupied[2, :] = True
+        metrics = {}
+        detected = _Detections(hypotheses[:, :4], centers, hypotheses, logits)
+
+        loss = _hand_negative_loss(detected, targets, occupied, 5, torch.tensor(0.04), metrics)
+        loss.backward()
+
+        expected = torch.zeros_like(logits)
+        expected[0, 1] = logits.detach()[0, 1].sigmoid()
+        torch.testing.assert_close(logits.grad, expected)
+        self.assertIsNone(hypotheses.grad)
+        self.assertEqual(metrics["hand_negative_non_held_frames"], 2)
+        self.assertEqual(metrics["hand_negative_mined_frames"], 1)
+        self.assertEqual(metrics["hand_negative_positive_logit_frames"], 1)
+        self.assertEqual(metrics["hand_negative_mean_max_logit"], 1)
+        self.assertEqual(metrics["hand_negative_loss"], loss.item())
+
     def test_single_held_peak_keeps_global_order_and_original_local_suppression(self):
         centers = torch.tensor(
             [

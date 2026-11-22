@@ -34,6 +34,7 @@ SO101_EVAL_WORKERS=2 (concurrent domains, 1 or 2), SO101_CPU_THREADS=1,
 SO101_EVAL_SHARDS_PER_DOMAIN=1 (1 to 3), and SO101_PYTHON=python3.
 Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
 SO101_HELD_POSE_LOSS_WEIGHT and SO101_SINGLE_HELD_PEAK override held-cube perception.
+SO101_HAND_NEGATIVE_LOSS_WEIGHT enables hard-negative training on the hand lattice.
 SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
 SO101_MIDPOINT_TICKS=800, SO101_MIDPOINT_EXIT_POSES=primary,
@@ -80,6 +81,9 @@ train() {
     local -a perception=()
     if [[ -n ${SO101_HELD_POSE_LOSS_WEIGHT:-} ]]; then
         perception+=(--policy.dense_held_pose_loss_weight="$SO101_HELD_POSE_LOSS_WEIGHT")
+    fi
+    if [[ -n ${SO101_HAND_NEGATIVE_LOSS_WEIGHT:-} ]]; then
+        perception+=(--policy.dense_hand_negative_loss_weight="$SO101_HAND_NEGATIVE_LOSS_WEIGHT")
     fi
     if [[ -n ${SO101_SINGLE_HELD_PEAK:-} ]]; then
         perception+=(--policy.dense_single_held_peak="$SO101_SINGLE_HELD_PEAK")

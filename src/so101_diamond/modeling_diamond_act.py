@@ -123,6 +123,7 @@ def make_pose_encoder(
     camera_count: int,
     *,
     dense_held_pose_loss_weight: float = 0.0,
+    dense_hand_negative_loss_weight: float = 0.0,
     dense_single_held_peak: bool = False,
 ) -> CubePoseEncoder | CalibratedCubePoseEncoder | DenseCubePoseEncoder:
     if scheme == "coarse":
@@ -135,6 +136,7 @@ def make_pose_encoder(
         return DenseCubePoseEncoder(
             joints,
             held_pose_loss_weight=dense_held_pose_loss_weight,
+            hand_negative_loss_weight=dense_hand_negative_loss_weight,
             single_held_peak=dense_single_held_peak,
         )
     raise ValueError(f"Unknown pose encoder {scheme!r}")
@@ -230,6 +232,7 @@ class DiamondACTPolicy(ACTPolicy):
             config.robot_state_feature.shape[0],
             len(self.pose_camera_keys),
             dense_held_pose_loss_weight=config.dense_held_pose_loss_weight,
+            dense_hand_negative_loss_weight=config.dense_hand_negative_loss_weight,
             dense_single_held_peak=config.dense_single_held_peak,
         )
         self.pinch_kinematics = (
@@ -666,9 +669,16 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError(
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
             )
+        pose_metrics: dict[str, float] = {}
+        loss_options = (
+            {"metrics": pose_metrics} if self.config.dense_hand_negative_loss_weight else {}
+        )
         with self._pose_precision(batch):
             poses, pose_loss = self.pose_encoder.predict_with_loss(
-                [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
+                [batch[key] for key in self.pose_camera_keys],
+                batch[OBS_STATE],
+                batch[CUBE_POSE],
+                **loss_options,
             )
         target_labels = None
         if self.active_target is not None:
@@ -697,6 +707,7 @@ class DiamondACTPolicy(ACTPolicy):
             action_loss, stats = super().forward(act_batch)
         loss = action_loss + self.config.pose_loss_weight * pose_loss
         stats["pose_loss"] = pose_loss.detach().item()
+        stats.update(pose_metrics)
         if target_logits is not None:
             assert target_labels is not None
             target_loss, target_stats = self._active_target_loss(target_labels, target_logits)
