@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -44,6 +44,7 @@ from so101_diamond.recovery import (
     RecoveryPlan,
     RecoveryStart,
     _integration,
+    _loose_rejection,
     _restore,
     _snapshot,
     _write_recovery,
@@ -51,11 +52,12 @@ from so101_diamond.recovery import (
     _write_snapshot,
 )
 from so101_diamond.scene import CUBE_COUNT
-from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
+from so101_diamond.sim import FACE_NAMES, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 from so101_diamond.waypoint_labels import TaskPhase
 
 EVENT = "native_held_release"
 CANONICAL_SLOT_ORDER = "canonical-slot"
+RELEASE_REGRESSION_WINDOW = 120
 SEED_OFFSETS = {
     "pre-open": {
         "train": {"grid": 950_000, "continuous": 955_000},
@@ -75,9 +77,14 @@ class Release:
     slot: int
     occupied: dict[int, int]
     phase: str | None
+    regression: dict | None = None
 
 
 class _PreRelease(Exception):
+    pass
+
+
+class _ReleaseReplayDrift(Exception):
     pass
 
 
@@ -251,6 +258,104 @@ class _ReleaseRollout(_MacroRollout):
         return super().run_motion(prediction)
 
 
+@dataclass
+class _TrackedRelease:
+    release: Release
+    actions: list[np.ndarray] = field(default_factory=list)
+    opening_step: int | None = None
+    detached_step: int | None = None
+    outcome: str | None = None
+    hold: int = 0
+
+
+class _ReleaseRegressionRollout(_ReleaseRollout):
+    """Keep the first-held snapshot if the original release produces a settled regression."""
+
+    tracked: _TrackedRelease | None = None
+
+    def run_motion(self, prediction: np.ndarray) -> dict | None:
+        track = self.tracked
+        if track is not None:
+            if track.opening_step is None:
+                held = np.flatnonzero(self.lift_score.pad_support(self.sim) == 3)
+                if held.tolist() != [track.release.cube]:
+                    self.tracked = None
+            elif prediction[0] >= prediction[1] and prediction[2] < STAGED_RELEASE_MIN_JAW_RAD:
+                self.tracked = None  # Another grasp would confound the release outcome.
+        if self.tracked is None and (release := self.release(prediction)) is not None:
+            self.tracked = _TrackedRelease(release)
+        track = self.tracked
+        if track is not None and track.opening_step is None and self._opening_motion(prediction):
+            if _held_geometry(self.sim, self.probe, track.release.cube) != track.release.occupied:
+                self.rejected["three_slots_not_preserved_at_opening"] += 1
+                self.tracked = None
+            else:
+                track.opening_step = self.steps
+        return _MacroRollout.run_motion(self, prediction)
+
+    def _step_success(self, assembly_succeeded: bool) -> bool:
+        success = super()._step_success(assembly_succeeded)
+        track = self.tracked
+        if success or track is None:
+            return success
+        track.actions.append(self.last_command.copy())
+        if track.opening_step is None:
+            return False
+        if self.steps - track.opening_step > RELEASE_REGRESSION_WINDOW:
+            self.rejected["no_settled_outcome_after_opening"] += 1
+            self.tracked = None
+            return False
+
+        release = track.release
+        _, touched = _cube_contacts(self.sim)
+        detached = (
+            self.sim.state[-1] >= STAGED_RELEASE_MIN_JAW_RAD
+            and self.sim.cubes[release.cube] not in touched
+        )
+        outcome, lost = None, []
+        if detached:
+            if track.detached_step is None:
+                track.detached_step = self.steps
+            if _loose_rejection(self.sim) is None:
+                staged = staged_assignments(self.probe)
+                lost = [slot for slot, cube in release.occupied.items() if staged.get(slot) != cube]
+                if lost:
+                    outcome = "prior_staging_lost"
+                elif staged.get(release.slot) != release.cube:
+                    outcome = "final_release_missed"
+                else:
+                    outcome = "final_release_verified"
+        track.hold = (track.hold if track.outcome == outcome else 0) + 1 if outcome else 0
+        track.outcome = outcome
+        if track.hold >= HOLD_STEPS:
+            if outcome == "final_release_verified":
+                self.rejected["native_final_release_verified"] += 1
+                self.tracked = None
+            else:
+                self._replay_regression(track, lost)
+        return False
+
+    def _replay_regression(self, track: _TrackedRelease, lost: list[int]) -> None:
+        start = track.release.start
+        if len(track.actions) != self.steps - start.step:
+            raise RuntimeError("Executed commands do not cover the release witness interval")
+        terminal, hold = _integration(self.sim), self.sim._hold
+        _restore(self.sim, start)
+        for command in track.actions:
+            self.sim.step(command)
+        if not np.array_equal(_integration(self.sim), terminal) or self.sim._hold != hold:
+            raise _ReleaseReplayDrift
+        _restore(self.sim, start)
+        raise _PreRelease(replace(track.release, regression={
+            "outcome": track.outcome,
+            "opening_step": track.opening_step,
+            "detached_step": track.detached_step,
+            "verified_step": self.steps,
+            "lost_slots": sorted(lost),
+            "replayed_action_frames": len(track.actions),
+        }))
+
+
 def _load_actors(bundle: Path, primary_checkpoint: str, device: str) -> dict:
     paths = {
         "primary": primary_checkpoint,
@@ -283,7 +388,10 @@ def _check_policy(policy, cadence: int) -> None:
 def _capture(sim, seed, group, actors, args, rejected) -> Release | None:
     for policy, _ in actors.values():
         policy.reset()
-    rollout = _ReleaseRollout(sim, seed, group, actors["primary"], args, rejected)
+    rollout_class = (
+        _ReleaseRegressionRollout if args.require_release_regression else _ReleaseRollout
+    )
+    rollout = rollout_class(sim, seed, group, actors["primary"], args, rejected)
     while True:
         commands = _predict_assembly_handoff(
             rollout,
@@ -303,8 +411,15 @@ def _capture(sim, seed, group, actors, args, rejected) -> Release | None:
             result = rollout.run_predictions(commands[0])
         except _PreRelease as event:
             return event.args[0]
+        except _ReleaseReplayDrift:
+            rejected["release_regression_replay_drift"] += 1
+            return None
         if result is not None:
-            rejected["no_admitted_opening"] += 1
+            reason = (
+                "no_release_regression" if args.require_release_regression
+                else "no_admitted_opening"
+            )
+            rejected[reason] += 1
             return None
 
 
@@ -321,7 +436,8 @@ def collect(args: argparse.Namespace) -> None:
     actors = _load_actors(args.bundle, checkpoint, args.device)
     if args.phase and not actors["primary"][0].config.active_target_loss_weight:
         raise ValueError("The phase filter requires a trained primary phase head")
-    snapshots_only = args.split == "validation" or args.fixtures_only
+    fixtures_only = args.fixtures_only or args.require_release_regression
+    snapshots_only = args.split == "validation" or fixtures_only
     if snapshots_only:
         args.root.mkdir(parents=True, exist_ok=False)
     remaining = _group_quotas(args.group, args.episodes)
@@ -386,6 +502,8 @@ def collect(args: argparse.Namespace) -> None:
                         "teacher": plan.teacher,
                         "steps": len(plan.actions),
                         "snapshot": snapshot,
+                        **({"release_regression": release.regression}
+                           if release.regression else {}),
                     }
                 )
                 remaining[group] -= 1
@@ -420,12 +538,14 @@ def collect(args: argparse.Namespace) -> None:
                 "phase": args.phase,
                 "near_slot_m": args.near_slot_m if args.capture == "pre-open" else None,
                 "max_prefix_steps": args.max_prefix_steps,
+                **({"require_release_regression": True, "release_window": RELEASE_REGRESSION_WINDOW}
+                   if args.require_release_regression else {}),
             },
             "attempted": attempted,
             "rejections": dict(rejected),
             "state_spec": "mjSTATE_INTEGRATION",
             "episodes": episodes,
-            **({"fixtures_only": True} if args.fixtures_only else {}),
+            **({"fixtures_only": True} if fixtures_only else {}),
         },
     )
     if not complete:
@@ -670,6 +790,10 @@ def main() -> None:
     collection.add_argument(
         "--fixtures-only", action="store_true", help="save exact snapshots without training frames"
     )
+    collection.add_argument(
+        "--require-release-regression", action="store_true",
+        help="save stage-three first-held training fixtures only after a verified native miss",
+    )
     collection.add_argument("--max-attempts", type=int, default=72)
     collection.add_argument("--max-prefix-steps", type=int, default=PREFIX_STEPS)
     collection.add_argument("--near-slot-m", type=float, default=NEAR_SLOT_M)
@@ -693,6 +817,10 @@ def main() -> None:
     scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
     args = parser.parse_args()
     if args.command == "collect":
+        if args.require_release_regression and (
+            args.split != "train" or args.capture != "first-held" or list(args.staged) != [3]
+        ):
+            parser.error("Regression requires --split train --capture first-held --staged 3")
         if args.slot_strategy == "feasible-slot" and args.capture != "first-held":
             parser.error("--slot-strategy feasible-slot requires --capture first-held")
         if not 0 < args.episodes <= args.max_attempts or args.max_prefix_steps < 1:
