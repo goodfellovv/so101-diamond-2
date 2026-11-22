@@ -21,6 +21,7 @@ HEATMAP_SIGMA_MM = 4.0
 HELD_MIN_HEIGHT_M = 0.030
 HELD_MAX_PINCH_DISTANCE_M = 0.026
 HELD_RANK_MARGIN = 1.0
+OPEN_GRIPPER_MIN_RAD = 0.28
 
 
 class _Detections(NamedTuple):
@@ -77,13 +78,19 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
     """Predict occupancy and a subpixel pose at every candidate center."""
 
     def __init__(
-        self, joints: int, *, held_pose_loss_weight: float = 0.0, single_held_peak: bool = False
+        self,
+        joints: int,
+        *,
+        held_pose_loss_weight: float = 0.0,
+        single_held_peak: bool = False,
+        open_gripper_mask: bool = False,
     ):
         super().__init__()
         if joints != len(JOINTS):
             raise ValueError("Dense cube detection requires the six SO-101 joint positions")
         self.held_pose_loss_weight = held_pose_loss_weight
         self.single_held_peak = single_held_peak
+        self.open_gripper_mask = open_gripper_mask
         floor = torch.cartesian_prod(
             torch.tensor(FLOOR_X_MM) / 1000,
             torch.tensor(FLOOR_Y_MM) / 1000,
@@ -132,7 +139,14 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
         held = None
         if self.single_held_peak:
             held = _held_region(refined.detach(), pinch_center, self.position_origin[2])
-        poses = self._peaks(hypotheses, logits, held=held)
+        peak_logits = logits
+        if self.open_gripper_mask:
+            floor_scores, hand_scores = logits.split((len(self.floor), len(self.hand)), dim=1)
+            jaw_open = joints[:, -1:] >= OPEN_GRIPPER_MIN_RAD
+            # Keep the raw logits for supervision and mask only the NMS candidates.
+            hand_scores = hand_scores.masked_fill(jaw_open, -torch.inf)
+            peak_logits = torch.cat((floor_scores, hand_scores), dim=1)
+        poses = self._peaks(hypotheses, peak_logits, held=held)
         return _Detections(poses, centers, hypotheses, logits)
 
     @staticmethod

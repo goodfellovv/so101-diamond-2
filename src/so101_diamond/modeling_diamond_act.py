@@ -124,6 +124,7 @@ def make_pose_encoder(
     *,
     dense_held_pose_loss_weight: float = 0.0,
     dense_single_held_peak: bool = False,
+    dense_open_gripper_mask: bool = False,
 ) -> CubePoseEncoder | CalibratedCubePoseEncoder | DenseCubePoseEncoder:
     if scheme == "coarse":
         return CubePoseEncoder(joints, camera_count)
@@ -136,6 +137,7 @@ def make_pose_encoder(
             joints,
             held_pose_loss_weight=dense_held_pose_loss_weight,
             single_held_peak=dense_single_held_peak,
+            open_gripper_mask=dense_open_gripper_mask,
         )
     raise ValueError(f"Unknown pose encoder {scheme!r}")
 
@@ -231,6 +233,7 @@ class DiamondACTPolicy(ACTPolicy):
             len(self.pose_camera_keys),
             dense_held_pose_loss_weight=config.dense_held_pose_loss_weight,
             dense_single_held_peak=config.dense_single_held_peak,
+            dense_open_gripper_mask=config.dense_open_gripper_mask,
         )
         self.pinch_kinematics = (
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None

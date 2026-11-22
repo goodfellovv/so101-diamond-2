@@ -17,6 +17,7 @@ class DiamondACTConfig(ACTConfig):
     pose_encoder: str = "coarse"
     dense_held_pose_loss_weight: float = 0.0
     dense_single_held_peak: bool = False
+    dense_open_gripper_mask: bool = False
     imagenet_rgb: bool = False
     # Radians per model output unit, in the order of the dataset's joints.
     # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
@@ -63,6 +64,8 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Held pose supervision requires the dense pose encoder")
         if self.dense_single_held_peak and self.pose_encoder != "dense":
             raise ValueError("Single held peak suppression requires the dense pose encoder")
+        if self.dense_open_gripper_mask and self.pose_encoder != "dense":
+            raise ValueError("Open gripper masking requires the dense pose encoder")
         if self.pose_encoder == "dense" and self.normalization_mapping.get("STATE") != (
             NormalizationMode.IDENTITY
         ):
