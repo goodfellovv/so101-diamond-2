@@ -33,6 +33,8 @@ from .waypoint_labels import WaypointTracing, _recorded_actions, _write_labels, 
 
 STATE_SPEC = mujoco.mjtState.mjSTATE_INTEGRATION
 RECOVERY_SEED_OFFSETS = {"grid": 650_000, "continuous": 660_000}
+RESET_REFERENCE_EVENT = "reset_reference"
+FULL_REFERENCE_OUTCOME = "full_reference_assembly"
 LIFT_HEIGHT = HALF_CUBE + 0.015
 MISS_DELAY = 6
 STALL_DELAY = 120
@@ -184,8 +186,11 @@ def _failed_prefix(
 def _plan_recovery(
     sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
 ) -> RecoveryPlan:
+    from_reset = start.event == RESET_REFERENCE_EVENT
+    if from_reset and (start.step != 0 or start.staged_count or start.occupied_slots):
+        raise ValueError("A reset reference must start before any assembly commands")
     _restore(sim, start)
-    if reason := _loose_rejection(sim):
+    if not from_reset and (reason := _loose_rejection(sim)):
         raise ExpertFailure(f"Snapshot is not loose and settled: {reason}")
     if start.staged_count == CUBE_COUNT:
         base = CompressionExpert
@@ -271,15 +276,16 @@ type PrefixSampler = Callable[[DiamondSim, int, str, Counter[str]], tuple[list[R
 def _collect_corrections(
     root: Path,
     repo_id: str,
-    checkpoint: str,
+    checkpoint: str | None,
     group: str,
     episodes: int,
     candidates: range,
-    prefix_steps: int,
+    prefix_steps: int | None,
     sample: PrefixSampler,
     *,
     domain: str,
     motion_options: dict | None = None,
+    collection_outcome: str | None = None,
 ) -> None:
     if (
         not candidates
@@ -287,7 +293,7 @@ def _collect_corrections(
         or not 0 <= candidates.start < candidates.stop <= SPLIT_SIZE
     ):
         raise ValueError("Recovery requires training seed offsets")
-    if episodes < 1 or prefix_steps < 1:
+    if episodes < 1 or (prefix_steps is not None and prefix_steps < 1):
         raise ValueError("Recovery episodes and prefix steps must be positive")
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
@@ -359,7 +365,10 @@ def _collect_corrections(
             root.mkdir(parents=True, exist_ok=True)
             trials = sum(attempted.values())
             report = {
-                "outcome": "spatial_dagger_recovery" if trace_motions else "dagger_recovery",
+                "outcome": collection_outcome or (
+                    "spatial_dagger_recovery" if trace_motions else "dagger_recovery"
+                ),
+                "split": "train",
                 "checkpoint": checkpoint,
                 "domain": domain,
                 "requested_episodes": episodes,
@@ -386,6 +395,8 @@ def _collect_corrections(
     print(f"{len(accepted)}/{episodes} requested recoveries recorded from {trials} trials")
     if not accepted:
         raise RuntimeError("No strictly verified recovery episodes were found")
+    if collection_outcome == FULL_REFERENCE_OUTCOME and len(accepted) != episodes:
+        raise RuntimeError("Full-reference collection did not reach the requested episode quota")
 
 
 def collect_recovery(
