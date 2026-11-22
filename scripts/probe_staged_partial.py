@@ -141,6 +141,7 @@ def main():
     parser.add_argument("baseline")
     parser.add_argument("candidate")
     parser.add_argument("--domain", choices=("both", *PLACEMENT_DOMAINS), default="both")
+    parser.add_argument("--stratum", choices=[name for _, name in STRATA])
     parser.add_argument("--episodes", type=int, default=4, help="valid paired starts per stratum")
     parser.add_argument("--attempts", type=int, default=24)
     parser.add_argument("--max-steps", type=int, default=2400)
@@ -181,6 +182,8 @@ def main():
     with DiamondSim() as sim, torch.inference_mode():
         for domain in domains:
             for i, (count, name) in enumerate(STRATA):
+                if args.stratum is not None and name != args.stratum:
+                    continue
                 offset = OFFSETS[domain] + i * 1000
                 rejected, episodes = Counter(), []
                 for trial, seed in enumerate(seeds("validation", offset, args.attempts)):
