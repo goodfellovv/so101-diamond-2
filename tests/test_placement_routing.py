@@ -5,6 +5,7 @@ from weakref import ref
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.macro_rollout import (
@@ -19,16 +20,18 @@ from so101_diamond.macro_rollout import (
 from so101_diamond.motion import MotionFailure
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import (
+    LATE_ASSEMBLY_TICK_LIMIT,
     LIFT_RECOVERY_TICK_LIMIT,
     PLACEMENT_RETRY_DELAY,
     PLACEMENT_TICK_LIMIT,
     SPECIALIST_RETRY_DELAY,
     TURN_TICK_LIMIT,
+    LateAssemblyRouting,
     LiftRecoveryRouting,
     PlacementRouting,
     TurnRouting,
 )
-from so101_diamond.scene import CUBE_COUNT, HALF_CUBE, TURN_XY
+from so101_diamond.scene import CUBE_COUNT, GOAL_YAW, HALF_CUBE, TURN_XY
 from so101_diamond.waypoint_labels import TaskPhase
 
 PINCH = np.array([0.23, 0.0, 0.075])
@@ -43,6 +46,13 @@ def _poses(*, held: bool, blue_up: bool = True, at_turn: bool = False) -> np.nda
         positions[0, :2] = TURN_XY
     if not blue_up:
         frames[0] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]] if at_turn else np.diag([1, -1, -1])
+    return encode_cube_poses(positions, frames).reshape(CUBE_COUNT, -1)
+
+
+def _late_poses(errors: tuple, *, displacement: float = 0.0) -> np.ndarray:
+    positions = np.column_stack((STAGING_CENTERS, np.full(CUBE_COUNT, HALF_CUBE)))
+    positions[-1, 1] += displacement
+    frames = Rotation.from_euler("z", GOAL_YAW + np.deg2rad(errors)).as_matrix()
     return encode_cube_poses(positions, frames).reshape(CUBE_COUNT, -1)
 
 
@@ -197,6 +207,69 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(turn_route.report(rollout.steps)["turn_timeouts"], 1)
         turn[0].predict_motion_chunk.assert_not_called()
 
+    def test_late_assembly_requires_three_staged_cubes_and_clearance(self):
+        route = LateAssemblyRouting()
+        poses = _late_poses((0, -6, 10, -90), displacement=0.019)[[2, 0, 3, 1]]
+        self.assertTrue(route.can_enter(0, poses, PINCH, 0.33))
+        self.assertFalse(route.can_enter(0, poses, PINCH, 0.25))
+        self.assertFalse(route.can_enter(0, poses, PINCH - [0, 0, 0.04], 0.33))
+        for errors, distance in (
+            ((0, 0, 0, 0), 0),
+            ((0, 0, 50, 90), 0),
+            ((0, 0, 0, 19), 0),
+            ((0, 0, 0, 90), 0.021),
+        ):
+            self.assertFalse(
+                route.can_enter(0, _late_poses(errors, displacement=distance), PINCH, 0.33)
+            )
+
+    def test_late_assembly_latches_until_rgb_staging_or_timeout(self):
+        rollout = self._rollout()
+        route = rollout.late_assembly_routing = LateAssemblyRouting()
+        rollout.staged_yaw_tolerance_deg = 18
+        primary = self._primary(_late_poses((0, 0, 0, 90)))
+        late = self._specialist(2)
+        staged = self._specialist(3)
+        joints = np.array([0, 0, 0, 0, 0, 0.33], dtype=np.float32)
+
+        def query():
+            return _predict_assembly_handoff(
+                rollout,
+                [{"observation.state": joints}],
+                primary,
+                None,
+                1,
+                3,
+                late_assembly=late,
+                staged=staged,
+                staged_motions_per_query=3,
+            )[0, 0, 0]
+
+        self.assertEqual(query(), 2)
+        primary[0].poses = _poses(held=True)
+        rollout.steps = 80
+        joints[-1] = 0.20
+        self.assertEqual(query(), 2)
+        primary[0].poses = _late_poses((0, 0, 0, 0))
+        rollout.steps = 160
+        self.assertEqual(query(), 3)
+        self.assertEqual(route.intervals, [{"start_step": 0, "end_step": 160, "reason": "staged"}])
+
+        joints[-1] = 0.33
+        primary[0].poses = _late_poses((0, 0, 0, -90))
+        rollout.staged_cadence_step = None
+        self.assertEqual(query(), 2)
+        rollout.limit = 1800
+        rollout.history = None
+        rollout._step_success = Mock(return_value=False)
+        rollout.sim = SimpleNamespace(limits=np.array([[-1, 1]] * 6), step=Mock(return_value=False))
+        rollout.steps += LATE_ASSEMBLY_TICK_LIMIT - 1
+        with self.assertRaises(_PlacementTimeout):
+            rollout._send(np.zeros(6))
+        self.assertEqual(query(), 1)
+        self.assertEqual(route.retry_at, rollout.steps + SPECIALIST_RETRY_DELAY)
+        self.assertEqual(route.report(rollout.steps)["late_assembly_timeouts"], 1)
+
     def test_first_lift_recovery_requires_consecutive_rejections_and_exits_once(self):
         rollout = self._rollout()
         route = rollout.lift_recovery_routing = LiftRecoveryRouting()
@@ -346,6 +419,7 @@ class PlacementRoutingTest(TestCase):
         rollout.placement_routing = PlacementRouting()
         rollout.turn_routing = None
         rollout.lift_recovery_routing = None
+        rollout.late_assembly_routing = None
         rollout.staged_cadence_step = None
         rollout.staged_yaw_tolerance_deg = None
         rollout.steps = 0

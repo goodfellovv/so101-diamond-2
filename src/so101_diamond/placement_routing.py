@@ -5,8 +5,8 @@ from typing import ClassVar
 
 import numpy as np
 
-from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from .scene import TURN_XY
+from .cube_labels import POSE_SIZE, POSITION_ORIGIN_M, POSITION_SCALE_M
+from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
 from .waypoint_labels import TaskPhase
 
 PLACEMENT_TICK_LIMIT = 160
@@ -15,8 +15,12 @@ LIFT_RECOVERY_TICK_LIMIT = 600
 LIFT_RECOVERY_REJECTIONS = 4
 LIFT_RECOVERY_HEIGHT_M = 0.055
 LIFT_RECOVERY_RADIUS_M = 0.026
+LATE_ASSEMBLY_TICK_LIMIT = 480
+LATE_ASSEMBLY_STAGE_YAW_DEG = 18.0
 SPECIALIST_RETRY_DELAY = 40
 PLACEMENT_RETRY_DELAY = SPECIALIST_RETRY_DELAY
+STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
+STAGED_XY_TOLERANCE_M = 0.011
 
 
 def _centers(poses: np.ndarray) -> np.ndarray:
@@ -35,6 +39,36 @@ def _blue_status(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     norm = np.linalg.norm(blue, axis=-1)
     valid = np.isfinite(poses).all(-1) & (norm > 1e-6)
     return valid, blue[:, 2] >= 0.90 * norm
+
+
+def _staging_alignment(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    if poses.shape != (CUBE_COUNT, POSE_SIZE) or not np.isfinite(poses).all():
+        return None
+    centers = _centers(poses)
+    if np.any(np.abs(centers[:, 2] - HALF_CUBE) > 0.007):
+        return None
+    normals = np.cross(poses[:, 3:6], poses[:, 6:9])
+    magnitude = np.linalg.norm(normals, axis=-1)
+    if np.any((magnitude < 1e-6) | (normals[:, 2] < 0.90 * magnitude)):
+        return None
+    distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
+    slots = distances.argmin(axis=-1)
+    if len(np.unique(slots)) != CUBE_COUNT:
+        return None
+    x_axes = poses[:, 3:5].astype(np.float64)
+    yaw = np.arctan2(x_axes[:, 1], x_axes[:, 0])
+    error = (yaw - GOAL_YAW[slots] + np.pi) % (2 * np.pi) - np.pi
+    return distances[np.arange(CUBE_COUNT), slots], np.abs(error)
+
+
+def estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None = None) -> bool:
+    alignment = _staging_alignment(poses)
+    if alignment is None:
+        return False
+    distances, yaw_error = alignment
+    return not np.any(distances > STAGED_XY_TOLERANCE_M) and (
+        yaw_tolerance_deg is None or bool(np.all(yaw_error <= np.deg2rad(yaw_tolerance_deg)))
+    )
 
 
 @dataclass
@@ -114,6 +148,24 @@ class TurnRouting(_SpecialistRouting):
         )
         valid, blue_up = _blue_status(poses)
         return bool(np.any(station & valid & blue_up))
+
+
+class LateAssemblyRouting(_TimedRouting):
+    name = "late_assembly"
+    tick_limit = LATE_ASSEMBLY_TICK_LIMIT
+
+    def can_enter(self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
+        if step < self.retry_at or not (jaw >= 0.28 and pinch[2] >= 0.045):
+            return False
+        alignment = _staging_alignment(poses)
+        if alignment is None:
+            return False
+        distances, yaw_error = alignment
+        staged = (distances <= STAGED_XY_TOLERANCE_M) & (
+            yaw_error <= np.deg2rad(LATE_ASSEMBLY_STAGE_YAW_DEG)
+        )
+        needs_rotation = (distances <= 0.020) & (yaw_error >= np.deg2rad(20))
+        return bool(staged.sum() == CUBE_COUNT - 1 and np.all(staged | needs_rotation))
 
 
 @dataclass

@@ -25,8 +25,16 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
-from .placement_routing import LiftRecoveryRouting, PlacementRouting, TurnRouting
-from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET
+from .placement_routing import (
+    LATE_ASSEMBLY_STAGE_YAW_DEG,
+    STAGING_CENTERS,
+    LateAssemblyRouting,
+    LiftRecoveryRouting,
+    PlacementRouting,
+    TurnRouting,
+)
+from .placement_routing import estimated_cubes_staged as _estimated_cubes_staged
+from .scene import CUBE_COUNT, HALF_CUBE
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 from .waypoint_labels import TaskPhase
 
@@ -36,32 +44,6 @@ LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
-STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
-
-
-def _estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None = None) -> bool:
-    if not np.isfinite(poses).all():
-        return False
-    centers = POSITION_ORIGIN_M + POSITION_SCALE_M * poses[:, :3]
-    if np.any(np.abs(centers[:, 2] - HALF_CUBE) > 0.007):
-        return False
-    normals = np.cross(poses[:, 3:6], poses[:, 6:9])
-    magnitude = np.linalg.norm(normals, axis=-1)
-    if np.any((magnitude < 1e-6) | (normals[:, 2] < 0.90 * magnitude)):
-        return False
-    distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
-    slots = distances.argmin(axis=-1)
-    # The staging tolerance circles are disjoint, so each close cube has one slot.
-    if len(np.unique(slots)) != CUBE_COUNT or np.any(
-        distances[np.arange(CUBE_COUNT), slots] > 0.011
-    ):
-        return False
-    if yaw_tolerance_deg is None:
-        return True
-    x_axes = poses[:, 3:5].astype(np.float64)
-    yaw = np.arctan2(x_axes[:, 1], x_axes[:, 0])
-    error = (yaw - GOAL_YAW[slots] + np.pi) % (2 * np.pi) - np.pi
-    return bool(np.all(np.abs(error) <= np.deg2rad(yaw_tolerance_deg)))
 
 
 def decode_motion(
@@ -177,6 +159,7 @@ class _MacroRollout(_Rollout):
         self.placement_routing: PlacementRouting | None = None
         self.turn_routing: TurnRouting | None = None
         self.lift_recovery_routing: LiftRecoveryRouting | None = None
+        self.late_assembly_routing: LateAssemblyRouting | None = None
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -224,9 +207,8 @@ class _MacroRollout(_Rollout):
         success = self._step_success(success)
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
-        if (
-            self.placement_routing is not None and self.placement_routing.timed_out(self.steps)
-        ) or (self.turn_routing is not None and self.turn_routing.timed_out(self.steps)):
+        routes = (self.placement_routing, self.turn_routing, self.late_assembly_routing)
+        if any(route is not None and route.timed_out(self.steps) for route in routes):
             raise _SpecialistTimeout
         lift = self.lift_recovery_routing
         if lift is not None and lift.started_at is not None:
@@ -531,6 +513,8 @@ def _predict_assembly_handoff(
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
     lift_observer: Callable[[list[dict]], np.ndarray] | None = None,
+    late_assembly: tuple | None = None,
+    late_assembly_motions_per_query: int = 3,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
@@ -542,6 +526,12 @@ def _predict_assembly_handoff(
 
     pinch = rollout._read_pinch()
     jaw = float(observations[0]["observation.state"][-1])
+    late = None
+    if late_assembly is not None:
+        late = rollout.late_assembly_routing
+        assert late is not None
+        if late.timed_out(rollout.steps):
+            late.finish(rollout.steps, "timeout")
     lift = None
     if lift_recovery is not None:
         lift = rollout.lift_recovery_routing
@@ -598,9 +588,19 @@ def _predict_assembly_handoff(
         route.finish(rollout.steps, "released")
 
     if staged_motions_per_query is not None and rollout.use_staged_cadence(estimate):
+        if late is not None and late.started_at is not None:
+            late.finish(rollout.steps, "staged")
         if staged is not None:
             return _predict_specialist(rollout, observations, staged, staged_motions_per_query)
         motions_per_query = staged_motions_per_query
+    elif late is not None and (
+        late.started_at is not None or late.can_enter(rollout.steps, estimate, pinch, jaw)
+    ):
+        if late.started_at is None:
+            late.started_at = rollout.steps
+        return _predict_specialist(
+            rollout, observations, late_assembly, late_assembly_motions_per_query
+        )
     elif phases is not None and np.isfinite(phases[0]).all():
         phase = int(phases[0].argmax())
         for route, actor, cadence in routes:
@@ -643,6 +643,8 @@ def evaluate_macro(
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
     lift_observer_checkpoint: str | None = None,
+    late_assembly_checkpoint: str | None = None,
+    late_assembly_motions_per_query: int = 3,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -655,6 +657,13 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    if late_assembly_checkpoint is not None:
+        if objective != "assembly" or batch_size != 1 or late_assembly_motions_per_query < 1:
+            raise ValueError("Late assembly requires assembly, batch size 1 and positive cadence")
+        if staged_motions_per_query is None:
+            staged_motions_per_query = motions_per_query
+        if staged_yaw_tolerance_deg is None:
+            staged_yaw_tolerance_deg = LATE_ASSEMBLY_STAGE_YAW_DEG
     if staged_motions_per_query is not None and (
         objective != "assembly" or staged_motions_per_query < 1
     ):
@@ -734,6 +743,13 @@ def evaluate_macro(
         if lift_recovery_motions_per_query > lift_policy.config.chunk_size:
             raise ValueError("Lift recovery cadence exceeds the checkpoint's chunk length")
         lift_recovery = lift_policy, lift_preprocess
+    late_assembly = None
+    if late_assembly_checkpoint is not None:
+        late_policy, late_preprocess, _ = _load_act(late_assembly_checkpoint, device)
+        _validate_staged_policy(policy, late_policy, label="late assembly")
+        if late_assembly_motions_per_query > late_policy.config.chunk_size:
+            raise ValueError("Late assembly cadence exceeds the checkpoint's chunk length")
+        late_assembly = late_policy, late_preprocess
     specialist = None
     if staged_checkpoint is not None:
         staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
@@ -771,6 +787,8 @@ def evaluate_macro(
             rollout.turn_routing = TurnRouting()
         if lift_recovery is not None:
             rollout.lift_recovery_routing = LiftRecoveryRouting()
+        if late_assembly is not None:
+            rollout.late_assembly_routing = LateAssemblyRouting()
         return rollout
 
     active = [start(first, next(pending))]
@@ -783,7 +801,7 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            if placement is not None or turn is not None or lift_recovery is not None:
+            if any(actor is not None for actor in (placement, turn, lift_recovery, late_assembly)):
                 chunks = _predict_assembly_handoff(
                     active[0],
                     observations,
@@ -796,6 +814,8 @@ def evaluate_macro(
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
                     lift_observer=lift_observer,
+                    late_assembly=late_assembly,
+                    late_assembly_motions_per_query=late_assembly_motions_per_query,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
                 )
@@ -839,6 +859,8 @@ def evaluate_macro(
                     result.update(rollout.turn_routing.report(rollout.steps))
                 if rollout.lift_recovery_routing is not None:
                     result.update(rollout.lift_recovery_routing.report(rollout.steps))
+                if rollout.late_assembly_routing is not None:
+                    result.update(rollout.late_assembly_routing.report(rollout.steps))
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -886,6 +908,14 @@ def evaluate_macro(
         **(
             {"lift_observer_checkpoint": lift_observer_checkpoint}
             if lift_observer_checkpoint is not None
+            else {}
+        ),
+        **(
+            {
+                "late_assembly_checkpoint": late_assembly_checkpoint,
+                "late_assembly_motions_per_query": late_assembly_motions_per_query,
+            }
+            if late_assembly_checkpoint is not None
             else {}
         ),
         **(
@@ -943,6 +973,10 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
     parser.add_argument("--lift-observer-checkpoint", help="RGB pose encoder for confirming a lift")
     parser.add_argument(
+        "--late-assembly-checkpoint", help="ACT checkpoint for correcting the final staged cube"
+    )
+    parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
+    parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
         help="allowed RGB heading error before switching staged cadence",
@@ -979,6 +1013,8 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,
         lift_observer_checkpoint=args.lift_observer_checkpoint,
+        late_assembly_checkpoint=args.late_assembly_checkpoint,
+        late_assembly_motions_per_query=args.late_assembly_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )
