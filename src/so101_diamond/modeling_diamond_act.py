@@ -18,6 +18,7 @@ from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
+from .initial_pose_context import INITIAL_POSE_CONTEXT, INITIAL_POSE_SHAPE, InitialPoseMemory
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
@@ -172,6 +173,8 @@ class DiamondACTPolicy(ACTPolicy):
             geometry_size += POSE_SIZE + target_logits
         if config.use_goal_geometry:
             geometry_size += GoalGeometry.output_size
+        if config.use_initial_pose_context:
+            geometry_size += CUBE_COUNT * POSE_SIZE
         geometry_feature = PolicyFeature(FeatureType.ENV, (geometry_size,))
         model_config = replace(
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
@@ -213,6 +216,7 @@ class DiamondACTPolicy(ACTPolicy):
             motion_labels_path=None,
             motion_phase_weights=None,
             pose_memory_path=None,
+            initial_pose_context_path=None,
         )
         scale = config.residual_action_scale
         self.register_buffer(
@@ -256,14 +260,16 @@ class DiamondACTPolicy(ACTPolicy):
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_init(load_file(config.pose_encoder_init))
         self._pose_memory = None
-        if config.use_pose_memory:
+        self._initial_pose_memory = InitialPoseMemory() if config.use_initial_pose_context else None
+        if config.use_pose_memory or config.use_initial_pose_context:
             self.pose_encoder.eval().requires_grad_(False)
+        if config.use_pose_memory:
             period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
             self._pose_memory = PoseMemory(period)
 
     def train(self, mode: bool = True):
         super().train(mode)
-        if self.config.use_pose_memory:
+        if self.config.use_pose_memory or self.config.use_initial_pose_context:
             self.pose_encoder.eval()
         return self
 
@@ -272,9 +278,12 @@ class DiamondACTPolicy(ACTPolicy):
         memory = getattr(self, "_pose_memory", None)
         if memory is not None:
             memory.reset()
+        initial = getattr(self, "_initial_pose_memory", None)
+        if initial is not None:
+            initial.reset()
 
     def _pose_precision(self, batch: dict[str, Tensor]):
-        if self.config.use_pose_memory:
+        if self.config.use_pose_memory or self.config.use_initial_pose_context:
             return torch.autocast(device_type=batch[OBS_STATE].device.type, enabled=False)
         return nullcontext()
 
@@ -323,6 +332,11 @@ class DiamondACTPolicy(ACTPolicy):
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
+        if self.config.use_initial_pose_context:
+            initial = batch.get(INITIAL_POSE_CONTEXT)
+            if initial is None or initial.shape != (len(poses), *INITIAL_POSE_SHAPE):
+                raise ValueError("Expected initial RGB poses of shape (batch, 4, 9)")
+            geometry = torch.cat((geometry, initial.flatten(1)), dim=1)
         return geometry, target_logits
 
     def _active_target_loss(
@@ -605,6 +619,8 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
         poses = self._estimate_poses(batch)
+        if self._initial_pose_memory is not None:
+            batch = {**batch, INITIAL_POSE_CONTEXT: self._initial_pose_memory.update(poses)}
         geometry, target_logits = self._geometry(batch, poses)
         output, _ = self.model(
             {

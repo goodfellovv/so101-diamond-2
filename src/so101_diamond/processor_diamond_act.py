@@ -10,6 +10,7 @@ from lerobot.processor import load_pretrained_policy_processors
 from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
+from .initial_pose_context import INITIAL_POSE_CONTEXT, read_initial_sidecar
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET, MacroTargets
 from .motion_context import MOTION_HISTORY
@@ -36,6 +37,7 @@ def _batch_with_training_labels(
     pose_memory=None,
     motion_targets=None,
     motion_history=False,
+    initial_pose_context=None,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
@@ -68,13 +70,22 @@ def _batch_with_training_labels(
         if pose_memory is not None:
             transition[TransitionKey.OBSERVATION][POSE_HISTORY] = pose_memory[indices]
     observation = transition[TransitionKey.OBSERVATION]
+    if initial_pose_context is not None and "episode_index" in batch:
+        contexts, starts = initial_pose_context
+        episode = batch["episode_index"].reshape(-1).to(device="cpu", dtype=torch.long)
+        if torch.any((episode < 0) | (episode >= len(contexts))):
+            raise ValueError("The initial pose sidecar does not cover these episodes")
+        frames = batch["index"].reshape(-1).cpu() - batch["frame_index"].reshape(-1).cpu()
+        if not torch.equal(starts[episode], frames):
+            raise ValueError("The initial pose sidecar does not match these episode starts")
+        observation[INITIAL_POSE_CONTEXT] = contexts[episode]
     history = observation.get(JOINT_HISTORY) if observation is not None else None
     if history is not None and history.ndim == 2:
         observation[JOINT_HISTORY] = history.unsqueeze(0)
     return transition
 
 
-def _use_training_labels(preprocessor, config):
+def _use_training_labels(preprocessor, config, pretrained_path=None):
     labels = None
     if config.waypoint_labels_path is not None:
         array = np.load(config.waypoint_labels_path, allow_pickle=False)
@@ -162,6 +173,10 @@ def _use_training_labels(preprocessor, config):
             for feature in (labels, history, active_phases)
         ):
             raise ValueError("Motion labels must cover the same dataset as other sidecars")
+    initial_pose_context = None
+    if context_path := getattr(config, "initial_pose_context_path", None):
+        poses, starts = read_initial_sidecar(context_path, pretrained_path, config)
+        initial_pose_context = torch.from_numpy(poses), torch.from_numpy(starts)
     preprocessor.to_transition = partial(
         _batch_with_training_labels,
         waypoint_labels=labels,
@@ -170,6 +185,7 @@ def _use_training_labels(preprocessor, config):
         pose_memory=pose_memory,
         motion_targets=motion_targets,
         motion_history=config.use_motion_history,
+        initial_pose_context=initial_pose_context,
     )
 
 
@@ -210,5 +226,5 @@ def make_diamond_act_pre_post_processors_from_pretrained(
         preprocessor_config_filename=preprocessor_config_filename,
         postprocessor_config_filename=postprocessor_config_filename,
     )
-    _use_training_labels(preprocessor, config)
+    _use_training_labels(preprocessor, config, pretrained_path=pretrained_path)
     return preprocessor, postprocessor

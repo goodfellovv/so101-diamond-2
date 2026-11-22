@@ -49,6 +49,8 @@ class DiamondACTConfig(ACTConfig):
     motion_phase_weights: list[float] | None = None
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
+    use_initial_pose_context: bool = False
+    initial_pose_context_path: str | None = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -103,6 +105,12 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:
             raise ValueError("Goal geometry requires spatial motions")
+        if self.use_initial_pose_context and (
+            not self.use_spatial_motions or not self.imagenet_rgb
+        ):
+            raise ValueError("Initial pose context requires spatial motions and ImageNet RGB")
+        if self.initial_pose_context_path and not self.use_initial_pose_context:
+            raise ValueError("initial_pose_context_path requires use_initial_pose_context")
         if self.use_compression_anchors and not self.use_spatial_motions:
             raise ValueError("Compression anchors require spatial motions")
         if self.use_held_placement_anchors and not self.use_spatial_motions:

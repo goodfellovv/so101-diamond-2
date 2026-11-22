@@ -139,3 +139,23 @@ python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
 Файл памяти получают из записанных RGB-кадров и углов суставов теми же весами,
 которые заморожены при обучении. При оценке ACT сохраняет оценки из уже
 обработанных кадров.
+
+## Пространственный ACT с контекстом первого кадра
+
+ACT добавляет оценки четырёх поз из первого запроса к текущим признакам на
+протяжении эпизода. При оценке модель получает первый контекст из RGB и углов
+суставов, очищает его при сбросе и обслуживает один эпизод за раз.
+
+```bash
+python -m so101_diamond.initial_pose_context data/demos "$SPATIAL_ACT" outputs/initial-poses.npz
+python scripts/init_initial_pose_context.py "$SPATIAL_ACT" outputs/spatial-initial-context
+python -m so101_diamond.train --config_path="$SPATIAL_TRAIN_CONFIG" \
+  --policy.path=outputs/spatial-initial-context \
+  --policy.initial_pose_context_path=outputs/initial-poses.npz
+```
+
+Используйте тот же датасет и исходные файлы разметки пространственных движений.
+Новые столбцы проекции изначально нулевые. Веса зрительного энкодера
+заморожены и сверяются с отпечатком в файле контекста. При оценке через
+`so101_diamond.macro_rollout` укажите модель с контекстом основной и
+используйте `--batch-size 1`.

@@ -555,6 +555,8 @@ def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> No
         raise ValueError("Both checkpoints must predict ACT motion chunks")
     if getattr(specialist.config, "use_pose_memory", False):
         raise ValueError(f"The {label} checkpoint cannot use fixed-cadence pose memory")
+    if getattr(specialist.config, "use_initial_pose_context", False):
+        raise ValueError(f"The {label} checkpoint must start without initial pose context")
     schema_flags = ("use_spatial_motions", "use_joint_history", "use_motion_history")
     if (
         primary.config.image_features != specialist.config.image_features
@@ -774,6 +776,9 @@ def evaluate_macro(
         raise ValueError("Staged cadence requires RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
+    use_initial_pose_context = getattr(policy.config, "use_initial_pose_context", False)
+    if use_initial_pose_context and batch_size != 1:
+        raise ValueError("Initial RGB pose context requires batch_size=1")
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
@@ -835,6 +840,8 @@ def evaluate_macro(
     def start(sim: DiamondSim, request: tuple[int, str]) -> _MacroRollout:
         seed, name = request
         sim.reset(seed, name, domain=domain)
+        if use_initial_pose_context:
+            policy.reset()
         rollout = _MacroRollout(
             sim,
             seed,
