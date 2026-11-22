@@ -1,6 +1,7 @@
 """Score a standalone RGB+q carried-pose estimator on exact native held fixtures."""
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +87,8 @@ def main():
         size = args.render_size or int(metadata.get("render_size", IMAGE_SIZE))
         if size not in (144, 256):
             parser.error("Expected a render size of 144 or 256 pixels")
-        model = carried_pose.CarriedPose(rotation_classes=classes)
+        geometry = json.loads(metadata.get("geometry_scorer", "false"))
+        model = carried_pose.CarriedPose(rotation_classes=classes, geometry_scorer=geometry)
         model.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
     model.to(args.device).eval()
 
@@ -123,6 +125,7 @@ def main():
         "policy_commands_executed": False,
         "checkpoint": str(args.checkpoint),
         "orientation": "cubic24" if classes else "continuous",
+        "geometry_scorer": geometry,
         "render_size": size,
         "overall": summary,
         "episodes": rows,
