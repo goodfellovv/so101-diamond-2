@@ -1,4 +1,4 @@
-"""Collect and score exact held PLACE states before a native ACT opening motion."""
+"""Collect and score exact held PLACE states from native ACT rollouts."""
 
 import argparse
 import json
@@ -25,6 +25,7 @@ from so101_diamond.learning import (
     seeds,
 )
 from so101_diamond.macro_rollout import (
+    LIFT_HOLD_STEPS,
     STAGED_RELEASE_MIN_JAW_RAD,
     _LiftScore,
     _MacroRollout,
@@ -53,8 +54,14 @@ from so101_diamond.waypoint_labels import TaskPhase
 
 EVENT = "native_held_release"
 SEED_OFFSETS = {
-    "train": {"grid": 950_000, "continuous": 955_000},
-    "validation": {"grid": 54_000, "continuous": 56_000},
+    "pre-open": {
+        "train": {"grid": 950_000, "continuous": 955_000},
+        "validation": {"grid": 54_000, "continuous": 56_000},
+    },
+    "first-held": {
+        "train": {"grid": 951_000, "continuous": 956_000},
+        "validation": {"grid": 55_000, "continuous": 57_000},
+    },
 }
 
 
@@ -115,11 +122,13 @@ class _ReleaseRollout(_MacroRollout):
         self.primary, self.args, self.rejected = primary, args, rejected
         self.probe = Expert(sim)
 
-    def release(self, prediction: np.ndarray) -> Release | None:
-        if self.last_command[-1] >= STAGED_RELEASE_MIN_JAW_RAD:
-            return None
-        if prediction[0] < prediction[1] or prediction[2] < STAGED_RELEASE_MIN_JAW_RAD:
-            return None
+    def _opening_motion(self, prediction: np.ndarray) -> bool:
+        if (
+            self.last_command[-1] >= STAGED_RELEASE_MIN_JAW_RAD
+            or prediction[0] < prediction[1]
+            or prediction[2] < STAGED_RELEASE_MIN_JAW_RAD
+        ):
+            return False
         try:
             motion = decode_motion(
                 prediction[:MOTION_OUTPUT_SIZE],
@@ -128,20 +137,28 @@ class _ReleaseRollout(_MacroRollout):
                 spatial=True,
             )
         except ValueError:
-            return None
-        if not isinstance(motion, PoseMove) or motion.gripper < STAGED_RELEASE_MIN_JAW_RAD:
-            return None
+            return False
+        return isinstance(motion, PoseMove) and motion.gripper >= STAGED_RELEASE_MIN_JAW_RAD
 
-        held = np.flatnonzero(self.lift_score.pad_support(self.sim) == 3)
-        if len(held) != 1 or not self.lift_score.lifted[held[0]]:
-            return None
+    def release(self, prediction: np.ndarray) -> Release | None:
+        pre_open = self.args.capture == "pre-open"
+        if pre_open:
+            if not self._opening_motion(prediction):
+                return None
+            held = np.flatnonzero(self.lift_score.pad_support(self.sim) == 3)
+            if len(held) != 1 or not self.lift_score.lifted[held[0]]:
+                return None
+        else:
+            held = np.flatnonzero(self.lift_score.held >= LIFT_HOLD_STEPS)
+            if len(held) != 1:
+                return None
         cube = int(held[0])
         occupied = _held_geometry(self.sim, self.probe, cube)
         if occupied is None or len(occupied) not in self.args.staged:
             self.rejected["held_geometry_or_staged_count"] += 1
             return None
         slot, distance = _vacant_target(self.probe, cube, occupied)
-        if distance > self.args.near_slot_m:
+        if pre_open and distance > self.args.near_slot_m:
             self.rejected["opening_outside_staging_area"] += 1
             return None
         phase = None
@@ -235,7 +252,9 @@ def collect(args: argparse.Namespace) -> None:
     if args.root.exists():
         raise FileExistsError(args.root)
     checkpoint = args.checkpoint or str(args.bundle / "q")
-    offset = SEED_OFFSETS[args.split][args.domain] if args.seed_offset is None else args.seed_offset
+    offset = args.seed_offset
+    if offset is None:
+        offset = SEED_OFFSETS[args.capture][args.split][args.domain]
     candidates = seeds(args.split, offset, args.max_attempts)
     actors = _load_actors(args.bundle, checkpoint, args.device)
     if args.phase and not actors["primary"][0].config.active_target_loss_weight:
@@ -264,6 +283,10 @@ def collect(args: argparse.Namespace) -> None:
                     release.slot,
                     release.occupied,
                 )
+                rotation_error = (
+                    sim.goal_rotations[slot].inv() * sim.cube_rotations[cube]
+                ).magnitude()
+                target_xy = Expert._staging_xy(slot) - sim.cube_positions[cube, :2]
                 try:
                     plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
                 except ExpertFailure as error:
@@ -309,6 +332,9 @@ def collect(args: argparse.Namespace) -> None:
                         "occupied": occupied,
                         "held_cube": cube,
                         "target_slot": slot,
+                        "capture": args.capture,
+                        "target_distance_m": float(np.linalg.norm(target_xy)),
+                        "target_orientation_error_deg": float(np.degrees(rotation_error)),
                         "predicted_phase": release.phase,
                         "teacher": plan.teacher,
                         "steps": len(plan.actions),
@@ -341,9 +367,10 @@ def collect(args: argparse.Namespace) -> None:
             f"{args.split}_seed_start": candidates.start,
             f"{args.split}_seed_stop": candidates.stop,
             "capture": {
+                "moment": args.capture,
                 "staged": list(args.staged),
                 "phase": args.phase,
-                "near_slot_m": args.near_slot_m,
+                "near_slot_m": args.near_slot_m if args.capture == "pre-open" else None,
                 "max_prefix_steps": args.max_prefix_steps,
             },
             "attempted": attempted,
@@ -476,11 +503,13 @@ def evaluate(args: argparse.Namespace) -> None:
         }
 
     overall = score(rows)
+    by_capture = {}
     strata = {}
     for row in rows:
         fixture = row["fixture"]
         key = f"{fixture['domain']}/{fixture['staged_cubes']}"
         strata.setdefault(key, []).append(row)
+        by_capture.setdefault(fixture.get("capture", "pre-open"), []).append(row)
     gains = sum(row["candidate"]["success"] and not row["baseline"]["success"] for row in rows)
     losses = sum(row["baseline"]["success"] and not row["candidate"]["success"] for row in rows)
     write_json(
@@ -493,6 +522,7 @@ def evaluate(args: argparse.Namespace) -> None:
             "motions_per_query": args.motions_per_query,
             "overall": overall,
             "strata": {key: score(cases) for key, cases in strata.items()},
+            "by_capture": {moment: score(cases) for moment, cases in by_capture.items()},
             "gains": gains,
             "losses": losses,
             "episodes": rows,
@@ -521,10 +551,21 @@ def main() -> None:
     collection.add_argument("root", type=Path)
     collection.add_argument("--checkpoint")
     collection.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
-    collection.add_argument("--split", choices=SEED_OFFSETS, required=True)
+    collection.add_argument("--split", choices=("train", "validation"), required=True)
+    collection.add_argument(
+        "--capture",
+        choices=SEED_OFFSETS,
+        default="pre-open",
+        help="capture before opening or at the first sustained blue-up hold at a motion boundary",
+    )
     collection.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     collection.add_argument(
-        "--staged", type=int, choices=range(CUBE_COUNT), nargs="+", default=range(CUBE_COUNT)
+        "--staged",
+        type=int,
+        choices=range(CUBE_COUNT),
+        nargs="+",
+        default=range(CUBE_COUNT),
+        help="admit only the listed counts of already staged cubes",
     )
     collection.add_argument(
         "--phase", choices=[phase.name.lower() for phase in TaskPhase], nargs="+"
@@ -533,7 +574,9 @@ def main() -> None:
     collection.add_argument("--max-attempts", type=int, default=72)
     collection.add_argument("--max-prefix-steps", type=int, default=PREFIX_STEPS)
     collection.add_argument("--near-slot-m", type=float, default=NEAR_SLOT_M)
-    collection.add_argument("--seed-offset", type=int)
+    collection.add_argument(
+        "--seed-offset", type=int, help="override the seed offset within this split"
+    )
     collection.add_argument("--device", default="cuda")
     scoring = commands.add_parser("evaluate")
     scoring.add_argument("baseline")
