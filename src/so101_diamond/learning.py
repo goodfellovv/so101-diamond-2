@@ -409,7 +409,7 @@ class _Rollout:
     steps: int = 0
     history: JointHistory | None = None
 
-    def observe(self, renderer: mujoco.Renderer) -> Observation:
+    def observe(self, renderer: mujoco.Renderer | None = None) -> Observation:
         observation = self.sim.observe(renderer=renderer)
         if self.history is not None:
             observation[JOINT_HISTORY] = self.history.observation()

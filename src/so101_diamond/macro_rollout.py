@@ -139,7 +139,7 @@ class _MacroRollout(_Rollout):
             send=self._send,
         )
 
-    def observe(self, renderer: mujoco.Renderer) -> dict:
+    def observe(self, renderer: mujoco.Renderer | None = None) -> dict:
         observation = super().observe(renderer)
         if self.motion_history is not None:
             observation[MOTION_HISTORY] = self.motion_history.observe()
@@ -261,6 +261,25 @@ class _MacroRollout(_Rollout):
         return None
 
 
+def _predict_macros(policy, preprocess, observations: list[dict], count: int) -> np.ndarray:
+    import torch
+
+    batch = {}
+    for key in observations[0]:
+        tensor = torch.from_numpy(np.stack([example[key] for example in observations]))
+        if key.startswith("observation.images."):
+            tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
+        batch[key] = tensor
+    output = policy.predict_motion_chunk(preprocess(batch))
+    if output.ndim != 3 or output.shape[0] != len(observations):
+        raise ValueError("Expected motion predictions for the active rollouts")
+    if output.shape[1] < count:
+        raise ValueError("Motions per query exceeds the predicted chunk length")
+    if output.shape[2] != MOTION_OUTPUT_SIZE:
+        raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
+    return output[:, :count].float().cpu().numpy()
+
+
 def evaluate_macro(
     checkpoint: str,
     device: str,
@@ -304,7 +323,14 @@ def evaluate_macro(
         seed, name = request
         sim.reset(seed, name, domain=domain)
         return _MacroRollout(
-            sim, seed, name, limit, use_history, objective, use_motion_history, spatial,
+            sim,
+            seed,
+            name,
+            limit,
+            use_history,
+            objective,
+            use_motion_history,
+            spatial,
             recover_gripper,
         )
 
@@ -317,20 +343,7 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            batch = {}
-            for key in observations[0]:
-                tensor = torch.from_numpy(np.stack([example[key] for example in observations]))
-                if key.startswith("observation.images."):
-                    tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
-                batch[key] = tensor
-            output = policy.predict_motion_chunk(preprocess(batch))
-            if output.ndim != 3 or output.shape[0] != len(active):
-                raise ValueError("Expected motion predictions for the active rollouts")
-            if output.shape[1] < motions_per_query:
-                raise ValueError("Motions per query exceeds the predicted chunk length")
-            if output.shape[2] != MOTION_OUTPUT_SIZE:
-                raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
-            commands = output[:, :motions_per_query].float().cpu().numpy()
+            commands = _predict_macros(policy, preprocess, observations, motions_per_query)
             updated = []
             completed = pool.map(_MacroRollout.run_predictions, active, commands)
             for rollout, result in zip(active, completed, strict=True):

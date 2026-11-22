@@ -23,6 +23,9 @@ from .learning import (
     load_policy,
     seeds,
 )
+from .macro_labels import _encode as _encode_motions
+from .macro_labels import _save as _save_motions
+from .motion_trace import MotionSpan, MotionTracing
 from .partial_demo import PartialAssemblyExpert, staged_assignments
 from .scene import CUBE_COUNT, HALF_CUBE
 from .sim import FACE_NAMES, HEIGHT_TOLERANCE, PLACEMENT_DOMAINS, DiamondSim
@@ -45,6 +48,8 @@ class RecoveryStart:
     step: int
     event: str
     staged_count: int
+    occupied_slots: tuple[int, ...] = ()
+    motion_prehistory: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ class RecoveryPlan:
     labels: np.ndarray
     terminal: np.ndarray
     teacher: str
+    spans: list[MotionSpan] | None = None
 
 
 def _integration(sim: DiamondSim) -> np.ndarray:
@@ -62,9 +68,25 @@ def _integration(sim: DiamondSim) -> np.ndarray:
 
 
 def _snapshot(
-    sim: DiamondSim, history: JointHistory, step: int, event: str, staged_count: int
+    sim: DiamondSim,
+    history: JointHistory,
+    step: int,
+    event: str,
+    staged_count: int,
+    *,
+    occupied_slots: tuple[int, ...] = (),
+    motion_prehistory: np.ndarray | None = None,
 ) -> RecoveryStart:
-    return RecoveryStart(_integration(sim), sim._hold, history.samples(), step, event, staged_count)
+    return RecoveryStart(
+        _integration(sim),
+        sim._hold,
+        history.samples(),
+        step,
+        event,
+        staged_count,
+        occupied_slots,
+        motion_prehistory,
+    )
 
 
 def _restore(sim: DiamondSim, start: RecoveryStart) -> None:
@@ -159,7 +181,9 @@ def _failed_prefix(
     return ordered[:CANDIDATES_PER_ROLLOUT], "prefix_limit" if ordered else "no_loose_state"
 
 
-def _plan_recovery(sim: DiamondSim, start: RecoveryStart) -> RecoveryPlan:
+def _plan_recovery(
+    sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
+) -> RecoveryPlan:
     _restore(sim, start)
     if reason := _loose_rejection(sim):
         raise ExpertFailure(f"Snapshot is not loose and settled: {reason}")
@@ -173,11 +197,19 @@ def _plan_recovery(sim: DiamondSim, start: RecoveryStart) -> RecoveryPlan:
     class TracedTeacher(WaypointTracing, base):
         pass
 
-    expert = TracedTeacher(sim)
+    if trace_motions:
+
+        class TracedMotionTeacher(MotionTracing, TracedTeacher):
+            pass
+
+        expert = TracedMotionTeacher(sim)
+    else:
+        expert = TracedTeacher(sim)
     if not expert.run():
         raise ExpertFailure("Recovery outside final tolerances")
     actions, labels = traced_labels(expert, include_phases=True)
-    return RecoveryPlan(actions, labels, _integration(sim), base.__name__)
+    spans = expert.spans if trace_motions else None
+    return RecoveryPlan(actions, labels, _integration(sim), base.__name__, spans)
 
 
 def _write_recovery(
@@ -196,28 +228,34 @@ def _write_recovery(
         raise RuntimeError("Recovery replay diverged from the accepted simulation")
     path = Path("snapshots") / f"episode-{episode:06d}.npz"
     (root / path.parent).mkdir(exist_ok=True)
-    np.savez_compressed(
-        root / path,
+    snapshot = dict(
         state=start.integration,
         state_spec=int(STATE_SPEC),
         goal_hold=start.goal_hold,
         joint_history=start.joint_history,
     )
+    if start.motion_prehistory is not None:
+        snapshot["motion_prehistory"] = start.motion_prehistory
+    np.savez_compressed(root / path, **snapshot)
     dataset.save_episode()
     return path.as_posix(), contexts
 
 
-def collect_recovery(
+type PrefixSampler = Callable[[DiamondSim, int, str, Counter[str]], tuple[list[RecoveryStart], str]]
+
+
+def _collect_corrections(
     root: Path,
     repo_id: str,
     checkpoint: str,
-    device: str,
     group: str,
     episodes: int,
     candidates: range,
     prefix_steps: int,
+    sample: PrefixSampler,
     *,
-    domain: str = "grid",
+    domain: str,
+    motion_options: dict | None = None,
 ) -> None:
     if (
         not candidates
@@ -230,8 +268,7 @@ def collect_recovery(
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
 
-    history = JointHistory()
-    act, reset_policy, observation_period = load_policy(checkpoint, device, joint_history=history)
+    trace_motions = motion_options is not None
     remaining = _group_quotas(group, episodes)
     outcomes: Counter[str] = Counter()
     rejected: Counter[str] = Counter()
@@ -241,27 +278,29 @@ def collect_recovery(
     actions = []
     labels = []
     contexts = []
+    spans = []
+    motion_prehistory = []
     dataset = None
 
     with DiamondSim() as sim:
         try:
             for seed, name in _balanced_requests(remaining, candidates):
                 sim.reset(seed, name, domain=domain)
-                reset_policy()
-                history.reset(sim.state)
-                starts, outcome = _failed_prefix(
-                    sim, act, history, observation_period, prefix_steps, rejected
-                )
+                starts, outcome = sample(sim, seed, name, rejected)
                 outcomes[outcome] += 1
                 for start in starts:
                     if not remaining[name]:
                         break
                     attempted[start.event] += 1
                     try:
-                        plan = _plan_recovery(sim, start)
+                        plan = _plan_recovery(sim, start, trace_motions=trace_motions)
                     except ExpertFailure as error:
                         failures[str(error).split(":")[0]] += 1
                         continue
+                    if trace_motions and (plan.spans is None or start.motion_prehistory is None):
+                        raise RuntimeError(
+                            "Accepted motion recovery is missing its temporal context"
+                        )
                     if dataset is None:
                         dataset = _create_dataset(root, repo_id)
                     snapshot, course = _write_recovery(
@@ -281,6 +320,10 @@ def collect_recovery(
                             "snapshot": snapshot,
                         }
                     )
+                    if trace_motions:
+                        accepted[-1]["occupied_slots"] = start.occupied_slots
+                        spans.append(plan.spans)
+                        motion_prehistory.append(start.motion_prehistory)
                     actions.append(plan.actions)
                     labels.append(plan.labels)
                     contexts.append(course)
@@ -296,7 +339,7 @@ def collect_recovery(
             root.mkdir(parents=True, exist_ok=True)
             trials = sum(attempted.values())
             report = {
-                "outcome": "dagger_recovery",
+                "outcome": "spatial_dagger_recovery" if trace_motions else "dagger_recovery",
                 "checkpoint": checkpoint,
                 "domain": domain,
                 "requested_episodes": episodes,
@@ -312,9 +355,12 @@ def collect_recovery(
                 "recoverable_rate": len(accepted) / trials if trials else None,
                 "episodes": accepted,
             }
+            if motion_options is not None:
+                report["motion_rollout"] = motion_options
             (root / "generation.json").write_text(json.dumps(report, indent=2) + "\n")
             if accepted:
-                if not np.array_equal(_recorded_actions(root, accepted), np.concatenate(actions)):
+                recorded = _recorded_actions(root, accepted)
+                if not np.array_equal(recorded, np.concatenate(actions)):
                     raise RuntimeError(
                         "Recovery labels disagree with the recorded actuator commands"
                     )
@@ -322,10 +368,39 @@ def collect_recovery(
                 _write_labels(root / "waypoints.npy", traced[:, :-2])
                 _write_labels(root / "active-phases.npy", traced[:, -2:].astype(np.int8))
                 _write_labels(root / "joint-history.npy", np.concatenate(contexts))
+                if trace_motions:
+                    typed = _encode_motions(accepted, recorded, zip(actions, spans, strict=True))
+                    typed["prehistory"] = np.stack(motion_prehistory)
+                    _save_motions(root / "macros.npz", typed)
 
     print(f"{len(accepted)}/{episodes} requested recoveries recorded from {trials} trials")
     if not accepted:
         raise RuntimeError("No strictly verified recovery episodes were found")
+
+
+def collect_recovery(
+    root: Path,
+    repo_id: str,
+    checkpoint: str,
+    device: str,
+    group: str,
+    episodes: int,
+    candidates: range,
+    prefix_steps: int,
+    *,
+    domain: str = "grid",
+) -> None:
+    history = JointHistory()
+    act, reset_policy, observation_period = load_policy(checkpoint, device, joint_history=history)
+
+    def sample(sim, _seed, _group, rejected):
+        reset_policy()
+        history.reset(sim.state)
+        return _failed_prefix(sim, act, history, observation_period, prefix_steps, rejected)
+
+    _collect_corrections(
+        root, repo_id, checkpoint, group, episodes, candidates, prefix_steps, sample, domain=domain
+    )
 
 
 def main() -> None:

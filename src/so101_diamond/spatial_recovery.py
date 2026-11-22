@@ -1,0 +1,224 @@
+"""Collect strict teacher corrections at spatial ACT observation boundaries."""
+
+import argparse
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+from .expert import CLOSED, Expert
+from .joint_history import JOINT_HISTORY
+from .learning import _load_act, seeds
+from .macro_rollout import _MacroRollout, _predict_macros
+from .motion_context import MOTION_HISTORY
+from .partial_demo import staged_assignments
+from .recovery import (
+    CANDIDATES_PER_ROLLOUT,
+    STALL_DELAY,
+    RecoveryStart,
+    _collect_corrections,
+    _loose_rejection,
+    _snapshot,
+)
+from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
+
+SEED_OFFSETS = {"grid": 670_000, "continuous": 680_000}
+EVENT_PRIORITY = {
+    "stall": 0,
+    "post_displacement": 1,
+    "post_staging": 2,
+    "gripper_recovery": 3,
+    "post_miss": 4,
+    "motion_rejected": 5,
+}
+
+
+def _intervention_event(
+    rollout: _MacroRollout,
+    occupied: tuple[int, ...],
+    initial_xy: np.ndarray,
+    initial_arm: np.ndarray,
+    prior_faults: tuple[int, int],
+) -> str | None:
+    # Scene coordinates select training snapshots only. They are never policy features.
+    if rollout.controller_failures > prior_faults[0]:
+        return "motion_rejected"
+    if rollout.gripper_recoveries > prior_faults[1]:
+        return "gripper_recovery"
+    sim = rollout.sim
+    pinch = sim.data.site("pinch").xpos
+    cube_xy = sim.cube_positions[:, :2]
+    if (
+        rollout.last_command[-1] < CLOSED + 0.12
+        and pinch[2] < 0.045
+        and np.linalg.norm(cube_xy - pinch[:2], axis=1).min() < 0.045
+    ):
+        return "post_miss"
+    if occupied:
+        return "post_staging"
+    if np.linalg.norm(cube_xy - initial_xy, axis=1).max() > 0.004:
+        return "post_displacement"
+    if rollout.steps >= STALL_DELAY and np.max(np.abs(sim.state - initial_arm)) > 0.025:
+        return "stall"
+    return None
+
+
+def _failed_spatial_prefix(
+    rollout: _MacroRollout,
+    predict: Callable[[dict], np.ndarray],
+    rejected: Counter[str],
+) -> tuple[list[RecoveryStart], str]:
+    sim = rollout.sim
+    history = rollout.history
+    motion_history = rollout.motion_history
+    assert history is not None and motion_history is not None
+    initial_xy = sim.cube_positions[:, :2].copy()
+    initial_arm = sim.state
+    probe = Expert(sim)
+    starts: dict[tuple[int, ...], RecoveryStart] = {}
+    prior_faults = (0, 0)
+
+    while True:
+        if rollout.steps:
+            if reason := _loose_rejection(sim):
+                rejected[reason] += 1
+            else:
+                occupied = tuple(sorted(staged_assignments(probe)))
+                event = _intervention_event(
+                    rollout, occupied, initial_xy, initial_arm, prior_faults
+                )
+                previous = starts.get(occupied)
+                if event is not None and (
+                    previous is None or EVENT_PRIORITY[event] > EVENT_PRIORITY[previous.event]
+                ):
+                    starts[occupied] = _snapshot(
+                        sim,
+                        history,
+                        rollout.steps,
+                        event,
+                        len(occupied),
+                        occupied_slots=occupied,
+                        motion_prehistory=motion_history.observe(),
+                    )
+
+        prior_faults = rollout.controller_failures, rollout.gripper_recoveries
+        result = rollout.run_predictions(predict(rollout.observe()))
+        if result is not None:
+            if result["success"]:
+                return [], "completed"
+            break
+
+    ranked = sorted(
+        starts.values(),
+        key=lambda start: (start.staged_count, EVENT_PRIORITY[start.event]),
+        reverse=True,
+    )
+    if not ranked:
+        return [], "no_loose_state"
+    selected = ranked[:CANDIDATES_PER_ROLLOUT]
+    if () in starts and selected[-1].staged_count:
+        # Retain one failed approach for the same episode as its highest-progress correction.
+        selected[-1] = starts[()]
+    return selected, "prefix_limit"
+
+
+def collect_spatial_recovery(
+    checkpoint: str,
+    root: Path,
+    device: str,
+    group: str,
+    episodes: int,
+    candidates: range,
+    prefix_steps: int,
+    *,
+    domain: str = "grid",
+    motions_per_query: int = 1,
+    recover_gripper: bool = False,
+) -> None:
+    import torch
+
+    if motions_per_query < 1:
+        raise ValueError("Motions per query must be positive")
+    if root.exists():
+        raise ValueError(f"Recovery output already exists: {root}")
+    policy, preprocess, _ = _load_act(checkpoint, device)
+    config = policy.config
+    if not getattr(config, "use_motion_macros", False) or not getattr(
+        config, "use_spatial_motions", False
+    ):
+        raise ValueError("Expected a spatial motion ACT checkpoint")
+    use_history = getattr(config, "use_joint_history", False)
+    use_motion_history = getattr(config, "use_motion_history", False)
+
+    @torch.inference_mode()
+    def predict(observation: dict) -> np.ndarray:
+        if not use_history:
+            observation.pop(JOINT_HISTORY)
+        if not use_motion_history:
+            observation.pop(MOTION_HISTORY)
+        return _predict_macros(policy, preprocess, [observation], motions_per_query)[0]
+
+    def sample(sim: DiamondSim, seed: int, name: str, rejected: Counter[str]):
+        policy.reset()
+        rollout = _MacroRollout(
+            sim,
+            seed,
+            name,
+            prefix_steps,
+            True,
+            "assembly",
+            True,
+            spatial=True,
+            recover_gripper=recover_gripper,
+        )
+        return _failed_spatial_prefix(rollout, predict, rejected)
+
+    _collect_corrections(
+        root,
+        f"local/diamond-spatial-dagger-{domain}",
+        checkpoint,
+        group,
+        episodes,
+        candidates,
+        prefix_steps,
+        sample,
+        domain=domain,
+        motion_options={
+            "motions_per_query": motions_per_query,
+            "recover_gripper": recover_gripper,
+        },
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint")
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
+    parser.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
+    parser.add_argument("--episodes", type=int, default=30)
+    parser.add_argument("--max-attempts", type=int, default=90)
+    parser.add_argument("--prefix-steps", type=int, default=2400)
+    parser.add_argument("--seed-offset", type=int)
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--motions-per-query", type=int, default=1)
+    parser.add_argument("--recover-gripper", action="store_true")
+    args = parser.parse_args()
+    offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
+    collect_spatial_recovery(
+        args.checkpoint,
+        args.root,
+        args.device,
+        args.group,
+        args.episodes,
+        seeds("train", offset, args.max_attempts),
+        args.prefix_steps,
+        domain=args.domain,
+        motions_per_query=args.motions_per_query,
+        recover_gripper=args.recover_gripper,
+    )
+
+
+if __name__ == "__main__":
+    main()
