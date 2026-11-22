@@ -108,6 +108,18 @@ def _vacant_target(probe: Expert, cube: int, occupied: dict[int, int]) -> tuple[
     return slot, distance
 
 
+def _attempt_slot(sim, probe, cube, slot, occupied) -> tuple[RecoveryPlan | None, str | None]:
+    try:
+        plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
+    except ExpertFailure as error:
+        return None, str(error).split(":", 1)[0]
+    if not np.all(plan.labels[:, -2:] == (cube, TaskPhase.PLACE)):
+        raise RuntimeError("Teacher PLACE labels differ from the pinned held cube")
+    if staged_assignments(probe) != occupied | {slot: cube}:
+        return None, "staging_assignment_changed"
+    return plan, None
+
+
 def _plan_for_slot(
     sim: DiamondSim, release: Release, strategy: str, rejected: Counter
 ) -> tuple[RecoveryPlan, dict] | None:
@@ -130,23 +142,16 @@ def _plan_for_slot(
         ):
             raise RuntimeError("Restored state changed the pinned hold or occupied slots")
         rotation_error = (sim.goal_rotations[slot].inv() * sim.cube_rotations[cube]).magnitude()
-        try:
-            plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
-        except ExpertFailure as error:
-            reason = str(error).split(":", 1)[0]
-        else:
-            if not np.all(plan.labels[:, -2:] == (cube, TaskPhase.PLACE)):
-                raise RuntimeError("Teacher PLACE labels differ from the pinned held cube")
-            if staged_assignments(probe) == occupied | {slot: cube}:
-                return plan, {
-                    "target_slot": slot,
-                    "slot_strategy": strategy,
-                    "slot_rank": rank,
-                    "slot_rejections": failures,
-                    "target_distance_m": distance,
-                    "target_orientation_error_deg": float(np.degrees(rotation_error)),
-                }
-            reason = "staging_assignment_changed"
+        plan, reason = _attempt_slot(sim, probe, cube, slot, occupied)
+        if plan is not None:
+            return plan, {
+                "target_slot": slot,
+                "slot_strategy": strategy,
+                "slot_rank": rank,
+                "slot_rejections": failures,
+                "target_distance_m": distance,
+                "target_orientation_error_deg": float(np.degrees(rotation_error)),
+            }
         rejected[f"teacher:{reason}"] += 1
         failures.append({"slot": slot, "reason": reason})
         if feasible_slot:
