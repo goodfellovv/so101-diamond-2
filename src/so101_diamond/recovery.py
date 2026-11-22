@@ -280,6 +280,8 @@ def _collect_corrections(
     *,
     domain: str,
     motion_options: dict | None = None,
+    plan_recovery: Callable[[DiamondSim, RecoveryStart], RecoveryPlan] | None = None,
+    collection_outcome: str | None = None,
 ) -> None:
     if (
         not candidates
@@ -315,7 +317,11 @@ def _collect_corrections(
                         break
                     attempted[start.event] += 1
                     try:
-                        plan = _plan_recovery(sim, start, trace_motions=trace_motions)
+                        plan = (
+                            _plan_recovery(sim, start, trace_motions=trace_motions)
+                            if plan_recovery is None
+                            else plan_recovery(sim, start)
+                        )
                     except ExpertFailure as error:
                         failures[str(error).split(":")[0]] += 1
                         continue
@@ -359,7 +365,8 @@ def _collect_corrections(
             root.mkdir(parents=True, exist_ok=True)
             trials = sum(attempted.values())
             report = {
-                "outcome": "spatial_dagger_recovery" if trace_motions else "dagger_recovery",
+                "outcome": collection_outcome
+                or ("spatial_dagger_recovery" if trace_motions else "dagger_recovery"),
                 "checkpoint": checkpoint,
                 "domain": domain,
                 "requested_episodes": episodes,
