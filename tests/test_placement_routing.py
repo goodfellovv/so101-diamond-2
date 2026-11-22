@@ -10,6 +10,8 @@ from scipy.spatial.transform import Rotation
 from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
+    _LiftScore,
+    _load_lift_hold_classifier,
     _load_lift_observer,
     _load_turn_classifier,
     _MacroRollout,
@@ -632,6 +634,60 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(rollout.staged_cadence_step, 60)
         self.assertEqual(observer.call_count, 2)
         self.assertEqual(primary[0].predict_motion_chunk_with_poses.call_count, 2)
+
+    def test_reset_lift_classifier_requires_raised_closed_pinch_and_confidence(self):
+        rollout = self._rollout()
+        route = rollout.lift_recovery_routing = LiftRecoveryRouting(start_at_reset=True)
+        primary = self._primary(_poses(held=False, at_turn=True))
+        recovery = self._specialist(2, count=6)
+        scores = Mock(
+            side_effect=[np.array([0.051, 0.949, 0, 0]), np.array([0.05, 0.30, 0.30, 0.35])]
+        )
+        with patch("so101_diamond.held_orientation.load_held_orientation", return_value=scores):
+            classifier = _load_lift_hold_classifier("held.safetensors", "cpu")
+
+        def query(step, height, jaw):
+            rollout.steps = step
+            rollout._read_pinch.return_value = np.array([0.23, 0.0, height])
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw])}
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                lift_recovery=recovery,
+                lift_hold_classifier=classifier,
+            )[0, 0, 0]
+
+        self.assertEqual(query(0, 0.030, 0.40), 2)
+        self.assertEqual(route.started_at, 0)
+        self.assertEqual(query(40, 0.0549, 0.25), 2)
+        self.assertEqual(query(50, 0.055, 0.2501), 2)
+        scores.assert_not_called()
+        self.assertEqual(query(60, 0.055, 0.25), 2)
+        primary[0].predict_motion_chunk_with_poses.assert_called_once()
+        self.assertEqual(query(70, 0.055, 0.25), 1)
+        self.assertEqual(route.first_rgb_lift_step, 70)
+        self.assertEqual(route.intervals, [{"start_step": 0, "end_step": 70, "reason": "lifted"}])
+        self.assertEqual(query(80, 0.055, 0.25), 1)
+        self.assertEqual(scores.call_count, 2)
+
+    def test_first_physics_lift_tick_requires_three_consecutive_supported_frames(self):
+        rollout = self._rollout()
+        rollout.first_lift_only = False
+        sim = rollout.sim = SimpleNamespace(
+            model=SimpleNamespace(geom=lambda _: SimpleNamespace(id=0)),
+            cubes=[10],
+            cube_positions=np.array([[0.0, 0.0, 0.060]]),
+        )
+        score = rollout.lift_score = _LiftScore(sim)
+        score.pad_support = Mock(side_effect=[np.array([bits]) for bits in (3, 1, 3, 3, 3, 0)])
+        for step in range(1, 7):
+            rollout.steps = step
+            self.assertFalse(rollout._step_success(False))
+            self.assertEqual(rollout.first_physics_lift_step, 5 if step >= 5 else None)
 
     def test_lift_observer_retains_only_encoder_and_reuses_live_b1_packing(self):
         camera = "observation.images.overhead"

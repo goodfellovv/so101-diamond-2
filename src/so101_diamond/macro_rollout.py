@@ -50,6 +50,7 @@ from .waypoint_labels import TaskPhase
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
+LIFT_HOLD_THRESHOLD = 0.95
 NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
@@ -146,6 +147,7 @@ class _LiftScore:
 
 class _MacroRollout(_Rollout):
     staged_handoff: dict | None = None
+    first_physics_lift_step: int | None = None
 
     def __init__(
         self,
@@ -294,6 +296,8 @@ class _MacroRollout(_Rollout):
 
     def _step_success(self, assembly_succeeded: bool) -> bool:
         lifted = self.lift_score.observe(self.sim)
+        if lifted and self.first_physics_lift_step is None:
+            self.first_physics_lift_step = self.steps
         return lifted if self.first_lift_only else assembly_succeeded
 
     def _sample_progress(self) -> None:
@@ -646,6 +650,20 @@ def _load_pose_observer(
 _load_lift_observer = _load_pose_observer
 
 
+def _load_lift_hold_classifier(
+    checkpoint: str, device: str
+) -> Callable[[dict[str, np.ndarray]], bool]:
+    from .held_orientation import HeldFace, load_held_orientation
+
+    classify = load_held_orientation(checkpoint, device)
+
+    def accepts(observation: dict[str, np.ndarray]) -> bool:
+        probability = 1.0 - float(classify(observation)[HeldFace.ABSENT])
+        return LIFT_HOLD_THRESHOLD <= probability <= 1.0
+
+    return accepts
+
+
 def _load_turn_classifier(
     checkpoint: str, device: str, threshold: float
 ) -> Callable[[dict[str, np.ndarray]], bool]:
@@ -732,6 +750,7 @@ def _predict_assembly_handoff(
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
     lift_observer: Callable[[list[dict]], np.ndarray] | None = None,
+    lift_hold_classifier: Callable[[dict[str, np.ndarray]], bool] | None = None,
     late_assembly: tuple | None = None,
     late_assembly_motions_per_query: int = 3,
     assembly_recovery: tuple | None = None,
@@ -766,16 +785,21 @@ def _predict_assembly_handoff(
         if lift.timed_out(rollout.steps):
             lift.finish(rollout.steps, "timeout")
         elif lift.started_at is not None:
-            if not lift.can_observe_lift(pinch, jaw):
+            confirmed = lift.can_observe_lift(
+                pinch, jaw, require_raised_pinch=lift_hold_classifier is not None
+            )
+            if confirmed and lift_hold_classifier is not None:
+                confirmed = lift_hold_classifier(observations[0])
+                if confirmed:
+                    lift.first_rgb_lift_step = rollout.steps
+            elif confirmed and lift_observer is not None:
+                estimate = lift_observer(observations)
+                confirmed = lift.observe_lift(rollout.steps, estimate, pinch, jaw)
+            if not confirmed:
                 return _predict_specialist(
                     rollout, observations, lift_recovery, lift_recovery_motions_per_query
                 )
-            if lift_observer is not None:
-                estimate = lift_observer(observations)
-                if not lift.observe_lift(rollout.steps, estimate, pinch, jaw):
-                    return _predict_specialist(
-                        rollout, observations, lift_recovery, lift_recovery_motions_per_query
-                    )
+            if lift_hold_classifier is not None or lift_observer is not None:
                 lift.finish(rollout.steps, "lifted")
     routes = []
     if placement is not None:
@@ -925,6 +949,8 @@ def evaluate_macro(
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
     lift_observer_checkpoint: str | None = None,
+    lift_hold_classifier: str | None = None,
+    lift_start_at_reset: bool = False,
     late_assembly_checkpoint: str | None = None,
     late_assembly_motions_per_query: int = 3,
     assembly_recovery_checkpoint: str | None = None,
@@ -1010,6 +1036,12 @@ def evaluate_macro(
         raise ValueError("Lift recovery requires assembly, batch size 1 and positive cadence")
     if lift_observer_checkpoint is not None and lift_recovery_checkpoint is None:
         raise ValueError("A lift observer requires a lift-recovery checkpoint")
+    if lift_recovery_checkpoint is None and (
+        lift_hold_classifier is not None or lift_start_at_reset
+    ):
+        raise ValueError("Lift classifier and reset entry require a lift-recovery checkpoint")
+    if lift_hold_classifier is not None and lift_observer_checkpoint is not None:
+        raise ValueError("Choose one lift confirmation model")
     if assembly_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
     ):
@@ -1046,6 +1078,9 @@ def evaluate_macro(
     lift_observer = None
     if lift_observer_checkpoint is not None:
         lift_observer = _load_lift_observer(lift_observer_checkpoint, device, policy)
+    lift_classifier = None
+    if lift_hold_classifier is not None:
+        lift_classifier = _load_lift_hold_classifier(lift_hold_classifier, device)
     turn_observer = None
     if turn_observer_checkpoint is not None and turn_orientation_classifier is None:
         if turn_observer_checkpoint == lift_observer_checkpoint:
@@ -1163,7 +1198,7 @@ def evaluate_macro(
         if turn is not None:
             rollout.turn_routing = TurnRouting(second_turn_enabled=second_turn is not None)
         if lift_recovery is not None:
-            rollout.lift_recovery_routing = LiftRecoveryRouting()
+            rollout.lift_recovery_routing = LiftRecoveryRouting(start_at_reset=lift_start_at_reset)
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
         if assembly_recovery is not None:
@@ -1200,6 +1235,7 @@ def evaluate_macro(
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
                     lift_observer=lift_observer,
+                    lift_hold_classifier=lift_classifier,
                     late_assembly=late_assembly,
                     late_assembly_motions_per_query=late_assembly_motions_per_query,
                     assembly_recovery=assembly_recovery,
@@ -1254,6 +1290,7 @@ def evaluate_macro(
                     result.update(rollout.turn_routing.report(rollout.steps))
                 if rollout.lift_recovery_routing is not None:
                     result.update(rollout.lift_recovery_routing.report(rollout.steps))
+                    result["first_physics_lift_step"] = rollout.first_physics_lift_step
                 if rollout.late_assembly_routing is not None:
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
                 if rollout.assembly_recovery_routing is not None:
@@ -1345,6 +1382,12 @@ def evaluate_macro(
             if lift_observer_checkpoint is not None
             else {}
         ),
+        **(
+            {"lift_hold_classifier": lift_hold_classifier}
+            if lift_hold_classifier is not None
+            else {}
+        ),
+        **({"lift_start_at_reset": True} if lift_start_at_reset else {}),
         **(
             {
                 "late_assembly_checkpoint": late_assembly_checkpoint,
@@ -1443,6 +1486,13 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
     parser.add_argument("--lift-observer-checkpoint", help="RGB pose encoder for confirming a lift")
     parser.add_argument(
+        "--lift-hold-classifier",
+        help="Held orientation safetensors for lift confirmation in place of the pose observer",
+    )
+    parser.add_argument(
+        "--lift-start-at-reset", action="store_true", help="Start with the first-lift ACT actor"
+    )
+    parser.add_argument(
         "--late-assembly-checkpoint", help="ACT checkpoint for correcting the final staged cube"
     )
     parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
@@ -1494,6 +1544,8 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,
         lift_observer_checkpoint=args.lift_observer_checkpoint,
+        lift_hold_classifier=args.lift_hold_classifier,
+        lift_start_at_reset=args.lift_start_at_reset,
         late_assembly_checkpoint=args.late_assembly_checkpoint,
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,

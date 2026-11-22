@@ -291,12 +291,15 @@ class LiftRecoveryRouting(_TimedRouting):
     first_rgb_lift_step: int | None = None
     previous_pinch_height: float | None = None
     height_refreshes: int = 0
+    start_at_reset: bool = False
 
     def record_motion(self, *, rejected: bool) -> None:
         if self.started_at is None and self.first_rgb_lift_step is None:
             self.rejection_streak = self.rejection_streak + 1 if rejected else 0
 
     def can_enter(self, step: int) -> bool:
+        if self.start_at_reset and step == 0 and self.first_rgb_lift_step is None:
+            return True
         return (
             self.first_rgb_lift_step is None
             and self.rejection_streak >= LIFT_RECOVERY_REJECTIONS
@@ -309,8 +312,13 @@ class LiftRecoveryRouting(_TimedRouting):
         self.previous_pinch_height = pinch_height
 
     @staticmethod
-    def can_observe_lift(pinch: np.ndarray, jaw: float) -> bool:
-        return jaw <= 0.25 and pinch[2] >= LIFT_RECOVERY_HEIGHT_M - LIFT_RECOVERY_RADIUS_M
+    def can_observe_lift(
+        pinch: np.ndarray, jaw: float, *, require_raised_pinch: bool = False
+    ) -> bool:
+        min_height = LIFT_RECOVERY_HEIGHT_M
+        if not require_raised_pinch:
+            min_height -= LIFT_RECOVERY_RADIUS_M
+        return jaw <= 0.25 and pinch[2] >= min_height
 
     def observe_lift(self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
         if self.first_rgb_lift_step is None and self.can_observe_lift(pinch, jaw):
