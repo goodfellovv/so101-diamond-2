@@ -1,0 +1,183 @@
+"""Fit a slot feasibility scorer on physically verified held starts."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+from torch.nn import functional as F
+
+from so101_diamond.carried_pose import CarriedPose
+from so101_diamond.held_orientation import CAMERA_KEYS
+from so101_diamond.scene import CUBE_COUNT, JOINTS
+from so101_diamond.sim import IMAGE_SIZE
+from so101_diamond.slot_feasibility import SlotFeasibility, feasibility_features
+
+
+def load_carried(path: Path, device: str) -> CarriedPose:
+    with safe_open(path, framework="pt", device="cpu") as checkpoint:
+        meta = checkpoint.metadata() or {}
+        if (
+            meta.get("input") != "rgb+q"
+            or meta.get("orientation") != "cubic24"
+            or int(meta.get("render_size", IMAGE_SIZE)) != IMAGE_SIZE
+        ):
+            raise ValueError("Expected a native-resolution RGB carried rotation head")
+        model = CarriedPose(
+            rotation_classes=True,
+            geometry_scorer=json.loads(meta.get("geometry_scorer", "false")),
+        )
+        model.load_state_dict({key: checkpoint.get_tensor(key) for key in checkpoint.keys()})
+    return model.to(device).eval()
+
+
+def load_staged(path: Path, device: str):
+    from so101_diamond.staged_slots import StagedSlots
+
+    with safe_open(path, framework="pt", device="cpu") as checkpoint:
+        if (checkpoint.metadata() or {}).get("model") != "staged_slots":
+            raise ValueError("Expected trained staged-slot weights")
+        model = StagedSlots()
+        model.load_state_dict({key: checkpoint.get_tensor(key) for key in checkpoint.keys()})
+    return model.to(device).eval()
+
+
+@torch.inference_mode()
+def load_data(path: Path, split: str, device: str, carried, staged):
+    with np.load(path, allow_pickle=False) as file:
+        if file["split"].item() != split:
+            raise ValueError(f"Unexpected split in {path}")
+        seeds, status, joints = (file[key] for key in ("seed", "slot_status", "q"))
+        if (
+            seeds.ndim != 1
+            or not len(seeds)
+            or seeds.dtype.kind not in "iu"
+            or status.shape != (len(seeds), CUBE_COUNT)
+            or not np.isin(status, (-1, 0, 1)).all()
+            or not np.all((status == 1).any(axis=1))
+            or joints.shape != (len(seeds), len(JOINTS))
+            or joints.dtype != np.float32
+            or not np.isfinite(joints).all()
+        ):
+            raise ValueError(f"Invalid slot supervision in {path}")
+        cameras = file["rgb"] if carried is not None or staged is not None else None
+        if cameras is not None and (
+            cameras.shape != (len(seeds), len(CAMERA_KEYS), IMAGE_SIZE, IMAGE_SIZE, 3)
+            or cameras.dtype != np.uint8
+        ):
+            raise ValueError(f"Unexpected RGB shape or dtype in {path}")
+    features = []
+    for start in range(0, len(seeds), 64):
+        rows = slice(start, start + 64)
+        q = torch.from_numpy(joints[rows]).to(device)
+        rgb = None
+        if cameras is not None:
+            rgb = torch.from_numpy(cameras[rows]).permute(0, 1, 4, 2, 3).to(device)
+        features.append(feasibility_features(q, rgb, carried=carried, staged=staged).cpu())
+    return torch.cat(features), torch.from_numpy(status), seeds
+
+
+def evaluate(scores: torch.Tensor, status: torch.Tensor) -> dict:
+    possible = status == 1
+    chosen = scores.argmax(-1)
+    best = status.gather(1, chosen[:, None]).squeeze(-1)
+    results = {
+        "fixtures": len(scores),
+        "top_slot_verified": int((best == 1).sum()),
+        "top_slot_failed": int((best == 0).sum()),
+        "top_slot_occupied": int((best == -1).sum()),
+        "feasible": int(possible.sum()),
+        "teacher_failed": int((status == 0).sum()),
+        "occupied": int((status == -1).sum()),
+    }
+    results["thresholds"] = {}
+    for cutoff in (0.5, 0.7, 0.85):
+        accept = scores >= cutoff
+        results["thresholds"][str(cutoff)] = {
+            "feasible": int((accept & possible).sum()),
+            "teacher_failed": int((accept & (status == 0)).sum()),
+            "occupied": int((accept & (status == -1)).sum()),
+        }
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("validation", type=Path)
+    parser.add_argument("train", nargs="+", type=Path)
+    parser.add_argument("--carried", type=Path)
+    parser.add_argument("--staged", type=Path)
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--epochs", type=int, default=120)
+    args = parser.parse_args()
+    report = args.output.with_suffix(".json")
+    if args.epochs < 1 or args.output.suffix != ".safetensors" or (
+        args.output.exists() or report.exists()
+    ):
+        parser.error("Choose positive epochs and a new .safetensors output")
+    device = args.device
+    carried = load_carried(args.carried, device) if args.carried else None
+    staged = load_staged(args.staged, device) if args.staged else None
+    validation_x, validation_y, validation_seeds = load_data(
+        args.validation, "validation", device, carried, staged
+    )
+    features, labels, training_seeds = [], [], set()
+    for path in args.train:
+        input_rows, outcomes, ids = load_data(path, "train", device, carried, staged)
+        if overlap := training_seeds.intersection(ids):
+            raise ValueError(f"Training seeds overlap at {path}: {sorted(overlap)[:5]}")
+        training_seeds.update(ids.tolist())
+        features.append(input_rows)
+        labels.append(outcomes)
+    if training_seeds.intersection(validation_seeds):
+        raise ValueError("Train and validation seeds overlap")
+
+    x = torch.cat(features)
+    truth = (torch.cat(labels) == 1).float()
+    torch.manual_seed(2026)
+    model = SlotFeasibility(x.shape[-1]).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+    batches = torch.utils.data.DataLoader(
+        torch.utils.data.TensorDataset(x, truth), batch_size=48, shuffle=True
+    )
+    losses = []
+    for epoch in range(args.epochs):
+        total = 0.0
+        for rows, target in batches:
+            loss = F.binary_cross_entropy_with_logits(model(rows.to(device)), target.to(device))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            total += loss.detach().item() * len(rows)
+        losses.append(total / len(x))
+        if (epoch + 1) % 10 == 0:
+            print(f"epoch {epoch + 1}/{args.epochs}, train loss {losses[-1]:.4f}", flush=True)
+    with torch.no_grad():
+        scores = model(validation_x.to(device)).sigmoid().cpu()
+    result = {
+        "input_features": x.shape[-1],
+        "training_rows": len(x),
+        "train_seeds": sorted(training_seeds),
+        "train_loss": losses,
+        "validation": evaluate(scores, validation_y),
+        "validation_rows": [
+            {"seed": int(seed), "score": row.tolist(), "status": outcome.tolist()}
+            for seed, row, outcome in zip(validation_seeds, scores, validation_y, strict=True)
+        ],
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    save_file(model.cpu().state_dict(), args.output, metadata={
+        "features": str(x.shape[-1]),
+        "carried": json.dumps(carried is not None),
+        "staged": json.dumps(staged is not None),
+    })
+    report.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    print(json.dumps(result["validation"]), flush=True)
+
+
+if __name__ == "__main__":
+    main()
