@@ -33,6 +33,7 @@ from .motion_context import (
 )
 from .placement_routing import (
     MIDPOINT_CONFIRM_MAX_GAP_TICKS,
+    MIDPOINT_RECOVERY_TICK_LIMIT,
     STAGED_YAW_TOLERANCE_DEG,
     STAGING_CENTERS,
     AssemblyRecoveryRouting,
@@ -151,6 +152,7 @@ class _MacroRollout(_Rollout):
     staged_handoff: dict | None = None
     first_physics_lift_step: int | None = None
     midpoint_recovery_routing: MidpointRecoveryRouting | None = None
+    midpoint_staging_scores: dict[int, dict[str, int]] | None = None
 
     def __init__(
         self,
@@ -312,6 +314,47 @@ class _MacroRollout(_Rollout):
         centers = self.sim.cube_positions
         seated = self._physical_staging(centers)
         self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
+        if self.midpoint_staging_scores is not None:
+            self._score_midpoint_staging(seated)
+
+    def _score_midpoint_staging(self, seated: np.ndarray) -> None:
+        """Score a released stage at a motion boundary, independently of RGB routing."""
+        route = self.midpoint_recovery_routing
+        if route is None or route.started_at is None:
+            return
+        assert self.midpoint_staging_scores is not None
+        released = seated.copy()
+        if released.any():
+            from .held_placement_eval import _cube_contacts
+
+            supported, touched = _cube_contacts(self.sim)
+            for cube, (body, joint) in enumerate(
+                zip(self.sim.cubes, self.sim.cube_joints, strict=True)
+            ):
+                dof = int(joint.dofadr[0])
+                velocity = self.sim.data.qvel[dof : dof + 6]
+                if (
+                    body not in supported
+                    or body in touched
+                    or np.linalg.norm(velocity[:3]) > 0.01
+                    or np.linalg.norm(velocity[3:]) > 0.25
+                ):
+                    released[cube] = False
+        count = int(released.any(0).sum())
+        record = self.midpoint_staging_scores.setdefault(
+            route.started_at,
+            {"physics_released_staged_at_start": count, "physics_peak_released_staged": count},
+        )
+        record["physics_peak_released_staged"] = max(record["physics_peak_released_staged"], count)
+
+    def midpoint_recovery_report(self) -> dict:
+        route = self.midpoint_recovery_routing
+        assert route is not None
+        report = route.report(self.steps)
+        if self.midpoint_staging_scores is not None:
+            for interval in report["midpoint_recovery_intervals"]:
+                interval.update(self.midpoint_staging_scores[interval["start_step"]])
+        return report
 
     def _physical_staging(self, centers: np.ndarray) -> np.ndarray:
         distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
@@ -960,6 +1003,10 @@ def _predict_assembly_handoff(
                 if recovery is not None and trigger == "rejections":
                     recovery.rejection_streak = 0
                 midpoint.start(rollout.steps, slots, trigger=midpoint_trigger)
+                if rollout.midpoint_staging_scores is not None:
+                    rollout._score_midpoint_staging(
+                        rollout._physical_staging(rollout.sim.cube_positions)
+                    )
                 return _predict_specialist(
                     rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
                 )
@@ -1014,6 +1061,8 @@ def evaluate_macro(
     midpoint_recovery_motions_per_query: int = 1,
     midpoint_confirm_gap_ticks: int = 0,
     midpoint_intercept_rejections: bool = False,
+    midpoint_recovery_ticks: int = MIDPOINT_RECOVERY_TICK_LIMIT,
+    audit_midpoint_staging: bool = False,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
@@ -1111,6 +1160,12 @@ def evaluate_macro(
         midpoint_recovery_checkpoint is None or assembly_recovery_checkpoint is None
     ):
         raise ValueError("Midpoint rejection interception requires both recovery checkpoints")
+    if midpoint_recovery_ticks < 1:
+        raise ValueError("Midpoint recovery ticks must be positive")
+    if midpoint_recovery_checkpoint is None and (
+        midpoint_recovery_ticks != MIDPOINT_RECOVERY_TICK_LIMIT or audit_midpoint_staging
+    ):
+        raise ValueError("Midpoint duration and staging audit require a midpoint checkpoint")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -1284,9 +1339,12 @@ def evaluate_macro(
             )
         if midpoint_recovery is not None:
             rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+                tick_limit=midpoint_recovery_ticks,
                 confirm_gap_ticks=midpoint_confirm_gap_ticks,
                 intercept_rejections=midpoint_intercept_rejections,
             )
+            if audit_midpoint_staging:
+                rollout.midpoint_staging_scores = {}
         return rollout
 
     active = [start(first, next(pending))]
@@ -1389,7 +1447,7 @@ def evaluate_macro(
                 if rollout.assembly_recovery_routing is not None:
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 if rollout.midpoint_recovery_routing is not None:
-                    result.update(rollout.midpoint_recovery_routing.report(rollout.steps))
+                    result.update(rollout.midpoint_recovery_report())
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -1505,11 +1563,13 @@ def evaluate_macro(
                 "midpoint_recovery_checkpoint": midpoint_recovery_checkpoint,
                 "midpoint_recovery_motions_per_query": midpoint_recovery_motions_per_query,
                 "midpoint_confirm_gap_ticks": midpoint_confirm_gap_ticks,
+                "midpoint_recovery_ticks": midpoint_recovery_ticks,
             }
             if midpoint_recovery_checkpoint is not None
             else {}
         ),
         **({"midpoint_intercept_rejections": True} if midpoint_intercept_rejections else {}),
+        **({"audit_midpoint_staging": True} if audit_midpoint_staging else {}),
         **(
             {"assembly_recovery_before_first_stage": True}
             if assembly_recovery_before_first_stage
@@ -1622,6 +1682,17 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--midpoint-recovery-motions-per-query", type=int, default=1)
     parser.add_argument(
+        "--midpoint-recovery-ticks",
+        type=int,
+        default=MIDPOINT_RECOVERY_TICK_LIMIT,
+        help="maximum servo ticks for one midpoint ACT intervention",
+    )
+    parser.add_argument(
+        "--audit-midpoint-staging",
+        action="store_true",
+        help="score released physical staging during midpoint ACT without changing commands",
+    )
+    parser.add_argument(
         "--midpoint-confirm-gap-ticks",
         type=int,
         default=0,
@@ -1693,6 +1764,8 @@ def run_cli(args: argparse.Namespace) -> None:
         midpoint_recovery_motions_per_query=args.midpoint_recovery_motions_per_query,
         midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,
         midpoint_intercept_rejections=args.midpoint_intercept_rejections,
+        midpoint_recovery_ticks=args.midpoint_recovery_ticks,
+        audit_midpoint_staging=args.audit_midpoint_staging,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,

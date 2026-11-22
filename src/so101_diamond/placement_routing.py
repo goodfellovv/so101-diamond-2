@@ -408,7 +408,7 @@ class AssemblyRecoveryRouting(_TimedRouting):
 @dataclass
 class MidpointRecoveryRouting(_TimedRouting):
     name = "midpoint_recovery"
-    tick_limit = MIDPOINT_RECOVERY_TICK_LIMIT
+    tick_limit: int = MIDPOINT_RECOVERY_TICK_LIMIT
     confirm_gap_ticks: int = 0
     intercept_rejections: bool = False
     previous_slots: frozenset[int] | None = None
@@ -430,6 +430,8 @@ class MidpointRecoveryRouting(_TimedRouting):
     _confirmed_by_gap: bool = False
 
     def __post_init__(self) -> None:
+        if self.tick_limit < 1:
+            raise ValueError("Midpoint recovery ticks must be positive")
         if not 0 <= self.confirm_gap_ticks <= MIDPOINT_CONFIRM_MAX_GAP_TICKS:
             raise ValueError(
                 f"Midpoint confirmation gap must be 0–{MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks"

@@ -536,6 +536,56 @@ class PlacementRoutingTest(TestCase):
             ],
         )
 
+    def test_midpoint_duration_overrides_the_servo_deadline_without_changing_default(self):
+        default = MidpointRecoveryRouting(started_at=5)
+        extended = MidpointRecoveryRouting(started_at=5, tick_limit=800)
+        self.assertTrue(default.timed_out(5 + MIDPOINT_RECOVERY_TICK_LIMIT))
+        self.assertFalse(extended.timed_out(804))
+        self.assertTrue(extended.timed_out(805))
+        with (
+            patch("so101_diamond.macro_rollout._load_act") as load,
+            self.assertRaisesRegex(ValueError, "Midpoint recovery ticks must be positive"),
+        ):
+            evaluate_macro(
+                "primary",
+                "cpu",
+                "mixed",
+                range(1),
+                2400,
+                midpoint_recovery_checkpoint="midpoint",
+                midpoint_recovery_ticks=0,
+            )
+        load.assert_not_called()
+
+    def test_midpoint_staging_audit_scores_supported_released_slots_only(self):
+        rollout = self._rollout()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
+        rollout.midpoint_staging_scores = {}
+        velocity = np.zeros(6 * CUBE_COUNT)
+        velocity[12] = 0.02
+        rollout.sim = SimpleNamespace(
+            cubes=[1, 2, 3, 4],
+            cube_joints=[SimpleNamespace(dofadr=[i * 6]) for i in range(CUBE_COUNT)],
+            data=SimpleNamespace(qvel=velocity),
+        )
+        route.start(50, frozenset({0, 1}))
+        seated = np.eye(CUBE_COUNT, dtype=bool)
+        with patch(
+            "so101_diamond.held_placement_eval._cube_contacts",
+            side_effect=[({1, 2, 3}, {2}), ({1, 2, 3, 4}, {4}), ({1}, set())],
+        ):
+            rollout._score_midpoint_staging(seated)
+            velocity.fill(0)
+            rollout._score_midpoint_staging(seated)
+            rollout._score_midpoint_staging(seated)
+        route.finish(80, "slot_gain")
+        rollout.steps = 80
+        interval = rollout.midpoint_recovery_report()["midpoint_recovery_intervals"][0]
+        self.assertEqual(interval["entry_slots"], [0, 1])
+        self.assertEqual(interval["physics_released_staged_at_start"], 1)
+        self.assertEqual(interval["physics_peak_released_staged"], 3)
+        np.testing.assert_array_equal(seated, np.eye(CUBE_COUNT, dtype=bool))
+
     def test_midpoint_confirm_gap_adds_only_matching_distinct_clear_reads(self):
         poses = _late_poses((0, 90, 90, 90))
         occupied = frozenset({0})
