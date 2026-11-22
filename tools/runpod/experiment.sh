@@ -30,7 +30,8 @@ configuration. Repeat an interrupted evaluation with its original arguments.
 SO101_STEPS=10000, SO101_SAVE_FREQ=2000, SO101_LOG_FREQ=100, SO101_BATCH_SIZE=32,
 SO101_NUM_WORKERS=4, SO101_TEACHER_PROBABILITY=0.5, SO101_LR=0.000012,
 SO101_BACKBONE_LR=0.000003, SO101_SEED=2026, SO101_PRECISION=bf16,
-SO101_EVAL_WORKERS=2 (1 or 2), SO101_CPU_THREADS=1 and SO101_PYTHON=python3.
+SO101_EVAL_WORKERS=2 (concurrent domains, 1 or 2), SO101_CPU_THREADS=1,
+SO101_EVAL_SHARDS_PER_DOMAIN=1 (1 to 3), and SO101_PYTHON=python3.
 Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
 SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
@@ -184,14 +185,14 @@ PY
 }
 
 evaluate_domain() {
-    local domain=$1 offset=$2 role output checkpoint
+    local domain=$1 offset=$2 episodes=$3 prefix=$4 role output checkpoint
     local -a midpoint=(--midpoint-recovery-checkpoint "$candidate"
         --midpoint-recovery-motions-per-query "$cadence" --midpoint-recovery-ticks "$ticks"
         --midpoint-stall-ticks "$stall" --midpoint-recovery-exit-poses "$exit_poses"
         --audit-midpoint-staging)
     for role in baseline candidate; do
-        output="$directory/$domain-$role"
-        [[ -s "$output.json" ]] && continue
+        output="$prefix-$role"
+        [[ -s "$output.json" || -s "$directory/$domain-$role.json" ]] && continue
         local -a extra=()
         checkpoint="$bundle/q"
         if [[ "$role" == candidate ]]; then
@@ -202,7 +203,7 @@ evaluate_domain() {
         fi
         "$python" -c 'from so101_diamond.cli import main; main()' evaluate-motion \
             "$checkpoint" --device cuda --domain "$domain" --split "$split" --seed-offset "$offset" \
-            --episodes "$count" --group mixed --objective assembly --max-steps 3600 \
+            --episodes "$episodes" --group mixed --objective assembly --max-steps 3600 \
             --batch-size 1 --motions-per-query 6 --staged-checkpoint "$bundle/compression" \
             --staged-motions-per-query 3 --staged-yaw-tolerance-deg 30 --staged-release-gate required \
             --recover-gripper --recover-upward-line --assembly-recovery-checkpoint "$bundle/recovery" \
@@ -211,6 +212,32 @@ evaluate_domain() {
             "${extra[@]}" --report "$output.json.partial" > "$output.log" 2>&1 || return
         mv -f -- "$output.json.partial" "$output.json" || return
     done
+}
+
+evaluate_domain_shards() {
+    local domain=$1 offset=$2
+    if (( shards == 1 )); then
+        evaluate_domain "$domain" "$offset" "$count" "$directory/$domain"
+        return
+    fi
+
+    local shard start end length prefix pid status=0
+    local -a pids=() prefixes=()
+    mkdir -p -- "$directory/shards"
+    for (( shard = 0; shard < shards; shard++ )); do
+        # Each new evaluator starts the mixed group cycle at blue_up.
+        start=$(( 3 * ((count / 3) * shard / shards) ))
+        end=$(( 3 * ((count / 3) * (shard + 1) / shards) ))
+        length=$(( end - start ))
+        prefix="$directory/shards/$domain-$(( offset + start ))-$length"
+        prefixes+=("$prefix")
+        evaluate_domain "$domain" "$(( offset + start ))" "$length" "$prefix" &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+    (( status == 0 )) || return "$status"
+    MUJOCO_GL=disable "$python" "$here/merge_eval_reports.py" "$directory" "$domain" "$split" "$offset" "$count" \
+        "$bundle" "$candidate" "$actor" "${prefixes[@]}"
 }
 
 evaluate() {
@@ -225,9 +252,11 @@ evaluate() {
         || die 'Expected nonnegative integer seed offsets.'
     local cadence=${SO101_MIDPOINT_CADENCE:-3} ticks=${SO101_MIDPOINT_TICKS:-800}
     local stall=${SO101_MIDPOINT_STALL_TICKS:-350} exit_poses=${SO101_MIDPOINT_EXIT_POSES:-primary}
-    local workers=${SO101_EVAL_WORKERS:-2} override='' split directory
+    local workers=${SO101_EVAL_WORKERS:-2} shards=${SO101_EVAL_SHARDS_PER_DOMAIN-1}
+    local override='' split directory
     local actor=${SO101_EVAL_ACTOR:-midpoint}
     [[ "$workers" == 1 || "$workers" == 2 ]] || die 'SO101_EVAL_WORKERS must be 1 or 2.'
+    [[ "$shards" =~ ^[1-3]$ ]] || die 'SO101_EVAL_SHARDS_PER_DOMAIN must be 1, 2, or 3.'
     [[ "$actor" == midpoint || "$actor" == primary ]] || die 'Invalid SO101_EVAL_ACTOR mode.'
     local -a settings=("$bundle" "$candidate" "$cadence" "$ticks" "$stall" "$exit_poses" "$actor")
     if [[ "$mode" == pilot ]]; then
@@ -263,12 +292,12 @@ evaluate() {
     fi
 
     if [[ "$workers" == 1 ]]; then
-        evaluate_domain grid "$grid"
-        evaluate_domain continuous "$continuous"
+        evaluate_domain_shards grid "$grid"
+        evaluate_domain_shards continuous "$continuous"
     else
         local a b status=0
-        evaluate_domain grid "$grid" & a=$!
-        evaluate_domain continuous "$continuous" & b=$!
+        evaluate_domain_shards grid "$grid" & a=$!
+        evaluate_domain_shards continuous "$continuous" & b=$!
         wait "$a" || status=$?
         wait "$b" || status=$?
         (( status == 0 )) || return "$status"
