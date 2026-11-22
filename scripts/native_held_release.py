@@ -40,6 +40,7 @@ from so101_diamond.partial_demo import staged_assignments
 from so101_diamond.placement_routing import AssemblyRecoveryRouting, LateAssemblyRouting
 from so101_diamond.recovery import (
     STATE_SPEC,
+    RecoveryPlan,
     RecoveryStart,
     _integration,
     _restore,
@@ -88,15 +89,66 @@ def _held_geometry(sim: DiamondSim, probe: Expert, cube: int) -> dict[int, int] 
     return {slot: other for slot, other in staged_assignments(probe).items() if other != cube}
 
 
-def _vacant_target(probe: Expert, cube: int, occupied: dict[int, int]) -> tuple[int, float]:
+def _vacant_slots(probe: Expert, cube: int, occupied: dict[int, int]) -> list[tuple[float, int]]:
     xy = probe.sim.cube_positions[cube, :2]
-    choices = (
+    return sorted(
         (float(np.linalg.norm(xy - probe._staging_xy(slot))), slot)
         for slot in range(CUBE_COUNT)
         if slot not in occupied
     )
-    distance, slot = min(choices)
+
+
+def _vacant_target(probe: Expert, cube: int, occupied: dict[int, int]) -> tuple[int, float]:
+    distance, slot = _vacant_slots(probe, cube, occupied)[0]
     return slot, distance
+
+
+def _plan_for_slot(
+    sim: DiamondSim, release: Release, strategy: str, rejected: Counter
+) -> tuple[RecoveryPlan, dict] | None:
+    probe = Expert(sim)
+    start, cube, occupied = release.start, release.cube, release.occupied
+    feasible_slot = strategy == "feasible-slot"
+    if feasible_slot:
+        _restore(sim, start)
+    candidates = _vacant_slots(probe, cube, occupied)
+    if not feasible_slot:
+        assert candidates[0][1] == release.slot
+        candidates = candidates[:1]
+    failures = []
+    for rank, (distance, slot) in enumerate(candidates, start=1):
+        if feasible_slot and (
+            not np.array_equal(_integration(sim), start.integration)
+            or not np.array_equal(sim.state, start.joint_history[-1])
+            or _held_geometry(sim, probe, cube) != occupied
+            or np.flatnonzero(_LiftScore(sim).pad_support(sim) == 3).tolist() != [cube]
+        ):
+            raise RuntimeError("Restored state changed the pinned hold or occupied slots")
+        rotation_error = (sim.goal_rotations[slot].inv() * sim.cube_rotations[cube]).magnitude()
+        try:
+            plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
+        except ExpertFailure as error:
+            reason = str(error).split(":", 1)[0]
+        else:
+            if not np.all(plan.labels[:, -2:] == (cube, TaskPhase.PLACE)):
+                raise RuntimeError("Teacher PLACE labels differ from the pinned held cube")
+            if staged_assignments(probe) == occupied | {slot: cube}:
+                return plan, {
+                    "target_slot": slot,
+                    "slot_strategy": strategy,
+                    "slot_rank": rank,
+                    "slot_rejections": failures,
+                    "target_distance_m": distance,
+                    "target_orientation_error_deg": float(np.degrees(rotation_error)),
+                }
+            reason = "staging_assignment_changed"
+        rejected[f"teacher:{reason}"] += 1
+        failures.append({"slot": slot, "reason": reason})
+        if feasible_slot:
+            _restore(sim, start)
+    if feasible_slot:
+        rejected["all_vacant_slots_failed"] += 1
+    return None
 
 
 class _ReleaseRollout(_MacroRollout):
@@ -277,27 +329,13 @@ def collect(args: argparse.Namespace) -> None:
                 release = _capture(sim, seed, group, actors, args, rejected)
                 if release is None:
                     continue
-                start, cube, slot, occupied = (
-                    release.start,
-                    release.cube,
-                    release.slot,
-                    release.occupied,
-                )
-                rotation_error = (
-                    sim.goal_rotations[slot].inv() * sim.cube_rotations[cube]
-                ).magnitude()
-                target_xy = Expert._staging_xy(slot) - sim.cube_positions[cube, :2]
-                try:
-                    plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
-                except ExpertFailure as error:
-                    rejected[f"teacher:{str(error).split(':', 1)[0]}"] += 1
+                placement = _plan_for_slot(sim, release, args.slot_strategy, rejected)
+                if placement is None:
                     continue
-                if not np.all(plan.labels[:, -2:] == (cube, TaskPhase.PLACE)):
-                    raise RuntimeError("Teacher PLACE labels differ from the pinned held cube")
+                plan, slot_report = placement
+                start, cube, occupied = release.start, release.cube, release.occupied
+                slot = slot_report["target_slot"]
                 expected = occupied | {slot: cube}
-                if staged_assignments(Expert(sim)) != expected:
-                    rejected["teacher:staging_assignment_changed"] += 1
-                    continue
                 if args.split == "train":
                     if dataset is None:
                         dataset = _create_dataset(
@@ -331,10 +369,8 @@ def collect(args: argparse.Namespace) -> None:
                         "occupied_slots": start.occupied_slots,
                         "occupied": occupied,
                         "held_cube": cube,
-                        "target_slot": slot,
+                        **slot_report,
                         "capture": args.capture,
-                        "target_distance_m": float(np.linalg.norm(target_xy)),
-                        "target_orientation_error_deg": float(np.degrees(rotation_error)),
                         "predicted_phase": release.phase,
                         "teacher": plan.teacher,
                         "steps": len(plan.actions),
@@ -368,6 +404,7 @@ def collect(args: argparse.Namespace) -> None:
             f"{args.split}_seed_stop": candidates.stop,
             "capture": {
                 "moment": args.capture,
+                "slot_strategy": args.slot_strategy,
                 "staged": list(args.staged),
                 "phase": args.phase,
                 "near_slot_m": args.near_slot_m if args.capture == "pre-open" else None,
@@ -421,6 +458,20 @@ def _read_start(sim: DiamondSim, manifest: Path, row: dict) -> RecoveryStart:
     )
 
 
+def _valid_slot_choice(probe: Expert, cube: int, occupied: dict[int, int], row: dict) -> bool:
+    candidates = [slot for _, slot in _vacant_slots(probe, cube, occupied)]
+    chosen = row["target_slot"]
+    strategy = row.get("slot_strategy", "nearest")
+    if strategy == "nearest":
+        return chosen == candidates[0]
+    if strategy != "feasible-slot" or row.get("capture") != "first-held":
+        return False
+    rank = candidates.index(chosen)
+    return rank + 1 == row.get("slot_rank") and candidates[:rank] == [
+        item["slot"] for item in row.get("slot_rejections", ())
+    ]
+
+
 def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
     start = _read_start(sim, manifest, row)
     sim.layout = SimpleNamespace(**{key: row[key] for key in ("domain", "group", "arm_profile")})
@@ -437,7 +488,7 @@ def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
         or len(occupied) != start.staged_count
         or tuple(sorted(occupied)) != start.occupied_slots
         or _held_geometry(sim, probe, cube) != occupied
-        or _vacant_target(probe, cube, occupied)[0] != slot
+        or not _valid_slot_choice(probe, cube, occupied, row)
     ):
         raise ValueError(f"Staging metadata does not match the exact state in {manifest}")
     if np.flatnonzero(_LiftScore(sim).pad_support(sim) == 3).tolist() != [cube]:
@@ -512,6 +563,14 @@ def evaluate(args: argparse.Namespace) -> None:
         by_capture.setdefault(fixture.get("capture", "pre-open"), []).append(row)
     gains = sum(row["candidate"]["success"] and not row["baseline"]["success"] for row in rows)
     losses = sum(row["baseline"]["success"] and not row["candidate"]["success"] for row in rows)
+    any_slot_gains = sum(
+        row["candidate"]["any_verified_release"] and not row["baseline"]["any_verified_release"]
+        for row in rows
+    )
+    any_slot_losses = sum(
+        row["baseline"]["any_verified_release"] and not row["candidate"]["any_verified_release"]
+        for row in rows
+    )
     write_json(
         args.report,
         {
@@ -525,6 +584,8 @@ def evaluate(args: argparse.Namespace) -> None:
             "by_capture": {moment: score(cases) for moment, cases in by_capture.items()},
             "gains": gains,
             "losses": losses,
+            "any_slot_gains": any_slot_gains,
+            "any_slot_losses": any_slot_losses,
             "episodes": rows,
         },
     )
@@ -558,6 +619,12 @@ def main() -> None:
         default="pre-open",
         help="capture before opening or at the first sustained blue-up hold at a motion boundary",
     )
+    collection.add_argument(
+        "--slot-strategy",
+        choices=("nearest", "feasible-slot"),
+        default="nearest",
+        help="try each vacant slot in distance order for first-held captures",
+    )
     collection.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     collection.add_argument(
         "--staged",
@@ -589,6 +656,8 @@ def main() -> None:
     scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
     args = parser.parse_args()
     if args.command == "collect":
+        if args.slot_strategy == "feasible-slot" and args.capture != "first-held":
+            parser.error("--slot-strategy feasible-slot requires --capture first-held")
         if not 0 < args.episodes <= args.max_attempts or args.max_prefix_steps < 1:
             parser.error("Require positive episodes, attempts and prefix steps")
         if not 0 < args.near_slot_m < float("inf"):
