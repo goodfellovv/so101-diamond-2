@@ -19,7 +19,7 @@ from .dense_pose import DenseCubePoseEncoder
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_TARGET
+from .macro_targets import MACRO_TARGET, MOTION_ROLE_COUNT
 from .motion_anchors import MotionAnchors
 from .motion_context import (
     GRASP_FRAME_INDEX,
@@ -27,6 +27,7 @@ from .motion_context import (
     HISTORY_WIDTH,
     MOTION_HISTORY,
     MOTION_OUTPUT_SIZE,
+    MOTION_ROLE_INDEX,
     QUERY_BOUNDARY_INDEX,
 )
 from .pinch_kinematics import PinchKinematics
@@ -114,6 +115,16 @@ def make_pose_encoder(
     raise ValueError(f"Unknown pose encoder {scheme!r}")
 
 
+def _select_phase_motion(
+    output: Tensor, teacher_roles: Tensor | None = None
+) -> tuple[Tensor, Tensor]:
+    motions = output[..., :-MOTION_ROLE_COUNT].unflatten(-1, (MOTION_ROLE_COUNT, -1))
+    logits = output[..., -MOTION_ROLE_COUNT:]
+    roles = logits.argmax(-1) if teacher_roles is None else teacher_roles
+    indices = roles[..., None, None].expand(*roles.shape, 1, motions.shape[-1])
+    return motions.gather(-2, indices).squeeze(-2), logits
+
+
 class DiamondACTPolicy(ACTPolicy):
     config_class = DiamondACTConfig
     name = "diamond_act"
@@ -154,6 +165,8 @@ class DiamondACTPolicy(ACTPolicy):
             output_size = MOTION_OUTPUT_SIZE
             if config.use_spatial_motions:
                 output_size += MotionAnchors.anchor_count
+            if config.use_phase_motion_heads:
+                output_size = MOTION_ROLE_COUNT * (output_size + 1)
             self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
@@ -243,6 +256,8 @@ class DiamondACTPolicy(ACTPolicy):
                 values = values + 0.035 * torch.randn_like(values) * commands[..., -1:]
                 if self.grasp_frame is not None:
                     values[..., GRASP_FRAME_INDEX - 2] = 0
+                if self.config.use_phase_motion_heads:
+                    values[..., MOTION_ROLE_INDEX - 2] = 0
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
         target_logits = None
@@ -372,6 +387,9 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        if self.config.use_phase_motion_heads:
+            roles = target[..., MOTION_ROLE_INDEX].long()
+            command, role_logits = _select_phase_motion(command, roles)
         anchor_loss = command.new_zeros(())
         if self.motion_anchors is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
@@ -414,6 +432,14 @@ class DiamondACTPolicy(ACTPolicy):
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
             ).item(),
         }
+        if self.config.use_phase_motion_heads:
+            role_errors = F.cross_entropy(role_logits.transpose(1, 2), roles, reduction="none")
+            role_loss = (role_errors * weight).sum() / count
+            loss = loss + 0.25 * role_loss
+            stats["motion_role_loss"] = role_loss.detach().item()
+            stats["motion_role_accuracy"] = (
+                ((role_logits.argmax(-1) == roles) * weight).sum() / count
+            ).item()
         if self.config.use_learned_query_boundaries:
             query_errors = F.binary_cross_entropy_with_logits(
                 command[..., QUERY_BOUNDARY_INDEX],
@@ -453,6 +479,8 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.config.use_phase_motion_heads:
+            output, _ = _select_phase_motion(output)
         if self.motion_anchors is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             output, _, _ = self.motion_anchors(output, poses, pinch)

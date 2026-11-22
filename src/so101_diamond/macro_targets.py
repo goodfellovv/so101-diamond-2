@@ -11,12 +11,22 @@ from .motion_context import (
     HISTORY_COUNT,
     HISTORY_WIDTH,
     MOTION_OUTPUT_SIZE,
+    MOTION_ROLE_INDEX,
     QUERY_BOUNDARY_INDEX,
 )
 from .pinch_kinematics import PinchKinematics
 from .waypoint_labels import TaskPhase
 
 MACRO_TARGET = "diamond.motion_macros"
+_ROLE_FOR_PHASE = {
+    TaskPhase.IDLE: 0,
+    TaskPhase.STAGE: 0,
+    TaskPhase.PICK: 1,
+    TaskPhase.TURN: 2,
+    TaskPhase.PLACE: 3,
+    TaskPhase.COMPRESS: 4,
+}
+MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 
 
 class MacroTargets:
@@ -30,6 +40,7 @@ class MacroTargets:
         active_phases: np.ndarray | None = None,
         query_boundaries: bool = True,
         grasp_frame_anchor: bool = False,
+        phase_motion_heads: bool = False,
         recovery_weight: float = 1.0,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
@@ -94,8 +105,11 @@ class MacroTargets:
         self.targets[cartesian, 19] = np.log(params[cartesian, 12])
         self.learned_query_boundaries = active_phases is not None and query_boundaries
         self.grasp_frame_anchor = grasp_frame_anchor
+        self.phase_motion_heads = phase_motion_heads
         if grasp_frame_anchor and active_phases is None:
             raise ValueError("Grasp frame targets require aligned active phase labels")
+        if phase_motion_heads and active_phases is None:
+            raise ValueError("Phase motion heads require aligned active phase labels")
         if active_phases is not None:
             if not spatial or active_phases.shape != (len(self), 2):
                 raise ValueError(
@@ -110,6 +124,9 @@ class MacroTargets:
             self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
         if grasp_frame_anchor:
             self.targets[:, GRASP_FRAME_INDEX] = roles[:, 1] == TaskPhase.PICK
+        if phase_motion_heads:
+            phase_roles = np.array([_ROLE_FOR_PHASE[phase] for phase in TaskPhase])
+            self.targets[:, MOTION_ROLE_INDEX] = phase_roles[roles[:, 1]]
         self.steps, self.settle = steps, settle
         self.boundary_priority = boundary_priority
         self.offsets = np.arange(chunk_size)
@@ -155,4 +172,6 @@ class MacroTargets:
             records[..., QUERY_BOUNDARY_INDEX] = 0
         if self.grasp_frame_anchor:
             records[..., GRASP_FRAME_INDEX] = 0
+        if self.phase_motion_heads:
+            records[..., MOTION_ROLE_INDEX] = 0
         return torch.from_numpy(records)

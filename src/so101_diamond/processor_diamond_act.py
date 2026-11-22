@@ -118,8 +118,9 @@ def _use_training_labels(preprocessor, config):
     if config.motion_labels_path is not None:
         query_boundaries = getattr(config, "use_learned_query_boundaries", False)
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
+        phase_motion_heads = getattr(config, "use_phase_motion_heads", False)
         motion_phases = None
-        if query_boundaries or grasp_frame_anchor:
+        if query_boundaries or grasp_frame_anchor or phase_motion_heads:
             if active_phases is None:
                 raise ValueError("Spatial motion gates require aligned active phase labels")
             motion_phases = active_phases.numpy()
@@ -131,6 +132,7 @@ def _use_training_labels(preprocessor, config):
             active_phases=motion_phases,
             query_boundaries=query_boundaries,
             grasp_frame_anchor=grasp_frame_anchor,
+            phase_motion_heads=phase_motion_heads,
             recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
         )
         if any(

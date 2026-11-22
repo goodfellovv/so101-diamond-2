@@ -32,6 +32,7 @@ class DiamondACTConfig(ACTConfig):
     use_goal_geometry: bool = False
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
+    use_phase_motion_heads: bool = False
     motion_labels_path: str | None = None
     recovery_macro_weight: float = 1.0
     use_pose_memory: bool = False
@@ -90,6 +91,10 @@ class DiamondACTConfig(ACTConfig):
             not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
         ):
             raise ValueError("Grasp frame anchoring requires an unused spatial output")
+        if self.use_phase_motion_heads and (
+            not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
+        ):
+            raise ValueError("Phase motion heads require spatial motions with an unused role slot")
         if self.use_motion_history and not self.use_motion_macros:
             raise ValueError("Motion history requires a motion chunk policy")
         if self.motion_labels_path and not self.use_motion_macros:
