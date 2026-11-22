@@ -284,6 +284,9 @@ def main() -> None:
     )
     parser.add_argument("--q-only", action="store_true")
     parser.add_argument("--rotation-classes", action="store_true", help="learn 24 signed rotations")
+    parser.add_argument(
+        "--geometry-scorer", action="store_true", help="score signed rotations at projected faces"
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--epochs", type=int, default=16)
@@ -297,12 +300,18 @@ def main() -> None:
         parser.error("Validation fraction must be between zero and one")
     if args.q_only and args.render_size is not None:
         parser.error("--render-size requires RGB inputs")
+    if args.geometry_scorer and (args.q_only or not args.rotation_classes):
+        parser.error("--geometry-scorer requires RGB inputs and --rotation-classes")
     report = args.output.with_suffix(".json")
     if args.output.suffix != ".safetensors" or args.output.exists() or report.exists():
         parser.error("Choose a new .safetensors output path")
 
     torch.manual_seed(args.seed)
-    model = CarriedPose(q_only=args.q_only, rotation_classes=args.rotation_classes).to(args.device)
+    model = CarriedPose(
+        q_only=args.q_only,
+        rotation_classes=args.rotation_classes,
+        geometry_scorer=args.geometry_scorer,
+    ).to(args.device)
     train, validation, split = _load(model, args)
     for data in (train, validation):
         carried = data.tensors[2]
@@ -316,9 +325,7 @@ def main() -> None:
         model.train()
         total = 0.0
         for crops, joints, carried, pose in batches:
-            features = model.heads(
-                crops.to(args.device).float() / 255, joints.to(args.device)
-            )
+            features = model.heads(crops.to(args.device).float() / 255, joints.to(args.device))
             loss = _loss(model, features, carried.to(args.device), pose.to(args.device))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -330,11 +337,12 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model_inputs = "q" if args.q_only else "rgb+q"
     render = {} if args.render_size is None else {"render_size": args.render_size}
+    geometry = {"geometry_scorer": True} if args.geometry_scorer else {}
     orientation = "cubic24" if args.rotation_classes else "continuous"
     metadata = {
         "input": model_inputs,
         "orientation": orientation,
-        **{key: str(value) for key, value in render.items()},
+        **{key: json.dumps(value) for key, value in (render | geometry).items()},
     }
     save_file(model.cpu().state_dict(), args.output, metadata=metadata)
     report.write_text(
@@ -344,6 +352,7 @@ def main() -> None:
                 orientation=orientation,
                 seed=args.seed,
                 **render,
+                **geometry,
                 **split,
                 train_loss=losses,
                 validation=metrics,
