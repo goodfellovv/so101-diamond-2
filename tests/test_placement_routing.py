@@ -674,6 +674,50 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(query(80, 0.055, 0.25), 1)
         self.assertEqual(scores.call_count, 2)
 
+    def test_calibrated_lift_checks_height_and_rejects_empty_or_open_jaw_angles(self):
+        rollout = self._rollout()
+        route = rollout.lift_recovery_routing = LiftRecoveryRouting(calibrated_handoff=True)
+        route.start(0, 0.050)
+        primary = self._primary(_poses(held=False))
+        recovery = self._specialist(2, count=6)
+        classifier = Mock(side_effect=[False, True])
+
+        def query(step, height, jaw):
+            rollout.steps = step
+            rollout._read_pinch.return_value = np.array([0.23, 0.0, height])
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw])}
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                lift_recovery=recovery,
+                lift_hold_classifier=classifier,
+            )[0, 0, 0]
+
+        self.assertEqual(query(20, 0.060, 0.230), 2)
+        self.assertEqual(query(40, 0.079, 0.103), 2)
+        self.assertEqual(query(60, 0.079, 0.421), 2)
+        classifier.assert_not_called()
+        self.assertEqual(query(80, 0.065, 0.14), 2)
+        self.assertEqual(query(100, 0.079, 0.415), 1)
+        self.assertEqual(classifier.call_count, 2)
+        self.assertEqual(route.first_rgb_lift_step, 100)
+        self.assertEqual(route.intervals, [{"start_step": 0, "end_step": 100, "reason": "lifted"}])
+
+    def test_calibrated_lift_refreshes_on_65_mm_ascent_independently_of_jaw(self):
+        route = LiftRecoveryRouting(calibrated_handoff=True)
+        route.start(0, 0.054)
+        self.assertFalse(route.refresh_on_ascent(0.055, 0.20))
+        self.assertFalse(route.refresh_on_ascent(0.064, 0.415))
+        self.assertTrue(route.refresh_on_ascent(0.065, 0.415))
+        self.assertFalse(route.refresh_on_ascent(0.066, 0.415))
+        self.assertFalse(route.refresh_on_ascent(0.064, 0.43))
+        self.assertTrue(route.refresh_on_ascent(0.065, 0.43))
+        self.assertEqual(route.height_refreshes, 2)
+
     def test_first_physics_lift_tick_requires_three_consecutive_supported_frames(self):
         rollout = self._rollout()
         rollout.first_lift_only = False

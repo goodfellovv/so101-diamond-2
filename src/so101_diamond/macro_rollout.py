@@ -785,16 +785,17 @@ def _predict_assembly_handoff(
         if lift.timed_out(rollout.steps):
             lift.finish(rollout.steps, "timeout")
         elif lift.started_at is not None:
-            confirmed = lift.can_observe_lift(
-                pinch, jaw, require_raised_pinch=lift_hold_classifier is not None
-            )
-            if confirmed and lift_hold_classifier is not None:
-                confirmed = lift_hold_classifier(observations[0])
+            if lift_hold_classifier is not None:
+                confirmed = lift.can_observe_classifier(pinch, jaw) and lift_hold_classifier(
+                    observations[0]
+                )
                 if confirmed:
                     lift.first_rgb_lift_step = rollout.steps
-            elif confirmed and lift_observer is not None:
-                estimate = lift_observer(observations)
-                confirmed = lift.observe_lift(rollout.steps, estimate, pinch, jaw)
+            else:
+                confirmed = lift.can_observe_lift(pinch, jaw)
+                if confirmed and lift_observer is not None:
+                    estimate = lift_observer(observations)
+                    confirmed = lift.observe_lift(rollout.steps, estimate, pinch, jaw)
             if not confirmed:
                 return _predict_specialist(
                     rollout, observations, lift_recovery, lift_recovery_motions_per_query
@@ -951,6 +952,7 @@ def evaluate_macro(
     lift_observer_checkpoint: str | None = None,
     lift_hold_classifier: str | None = None,
     lift_start_at_reset: bool = False,
+    lift_calibrated_handoff: bool = False,
     late_assembly_checkpoint: str | None = None,
     late_assembly_motions_per_query: int = 3,
     assembly_recovery_checkpoint: str | None = None,
@@ -1030,6 +1032,8 @@ def evaluate_macro(
         raise ValueError("Lift classifier and reset entry require a lift-recovery checkpoint")
     if lift_hold_classifier is not None and lift_observer_checkpoint is not None:
         raise ValueError("Choose one lift confirmation model")
+    if lift_calibrated_handoff and lift_hold_classifier is None:
+        raise ValueError("Calibrated lift handoff requires a held classifier")
     if assembly_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
     ):
@@ -1186,7 +1190,9 @@ def evaluate_macro(
         if turn is not None:
             rollout.turn_routing = TurnRouting(second_turn_enabled=second_turn is not None)
         if lift_recovery is not None:
-            rollout.lift_recovery_routing = LiftRecoveryRouting(start_at_reset=lift_start_at_reset)
+            rollout.lift_recovery_routing = LiftRecoveryRouting(
+                start_at_reset=lift_start_at_reset, calibrated_handoff=lift_calibrated_handoff
+            )
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
         if assembly_recovery is not None:
@@ -1376,6 +1382,7 @@ def evaluate_macro(
             else {}
         ),
         **({"lift_start_at_reset": True} if lift_start_at_reset else {}),
+        **({"lift_calibrated_handoff": True} if lift_calibrated_handoff else {}),
         **(
             {
                 "late_assembly_checkpoint": late_assembly_checkpoint,
@@ -1481,6 +1488,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--lift-start-at-reset", action="store_true", help="Start with the first-lift ACT actor"
     )
     parser.add_argument(
+        "--lift-calibrated-handoff",
+        action="store_true",
+        help="Confirm held cubes at a 65 mm pinch height and jaw angles of 0.14 to 0.42 rad",
+    )
+    parser.add_argument(
         "--late-assembly-checkpoint", help="ACT checkpoint for correcting the final staged cube"
     )
     parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
@@ -1534,6 +1546,7 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_observer_checkpoint=args.lift_observer_checkpoint,
         lift_hold_classifier=args.lift_hold_classifier,
         lift_start_at_reset=args.lift_start_at_reset,
+        lift_calibrated_handoff=args.lift_calibrated_handoff,
         late_assembly_checkpoint=args.late_assembly_checkpoint,
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,

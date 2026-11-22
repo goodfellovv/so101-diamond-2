@@ -17,6 +17,8 @@ LIFT_RECOVERY_TICK_LIMIT = 600
 LIFT_RECOVERY_REJECTIONS = 4
 LIFT_RECOVERY_HEIGHT_M = 0.055
 LIFT_RECOVERY_RADIUS_M = 0.026
+CALIBRATED_LIFT_HEIGHT_M = 0.065
+CALIBRATED_LIFT_JAW_RANGE_RAD = (0.14, 0.42)
 LATE_ASSEMBLY_TICK_LIMIT = 480
 ASSEMBLY_RECOVERY_TICK_LIMIT = 800
 ASSEMBLY_RECOVERY_STALL_TICKS = 500
@@ -292,6 +294,7 @@ class LiftRecoveryRouting(_TimedRouting):
     previous_pinch_height: float | None = None
     height_refreshes: int = 0
     start_at_reset: bool = False
+    calibrated_handoff: bool = False
 
     def record_motion(self, *, rejected: bool) -> None:
         if self.started_at is None and self.first_rgb_lift_step is None:
@@ -320,6 +323,12 @@ class LiftRecoveryRouting(_TimedRouting):
             min_height -= LIFT_RECOVERY_RADIUS_M
         return jaw <= 0.25 and pinch[2] >= min_height
 
+    def can_observe_classifier(self, pinch: np.ndarray, jaw: float) -> bool:
+        if self.calibrated_handoff:
+            low, high = CALIBRATED_LIFT_JAW_RANGE_RAD
+            return low <= jaw <= high and pinch[2] >= CALIBRATED_LIFT_HEIGHT_M
+        return self.can_observe_lift(pinch, jaw, require_raised_pinch=True)
+
     def observe_lift(self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
         if self.first_rgb_lift_step is None and self.can_observe_lift(pinch, jaw):
             if _near_elevated(
@@ -331,7 +340,12 @@ class LiftRecoveryRouting(_TimedRouting):
     def refresh_on_ascent(self, height: float, jaw: float) -> bool:
         previous = self.previous_pinch_height
         self.previous_pinch_height = height
-        if previous is not None and previous < LIFT_RECOVERY_HEIGHT_M <= height and jaw <= 0.25:
+        threshold = CALIBRATED_LIFT_HEIGHT_M if self.calibrated_handoff else LIFT_RECOVERY_HEIGHT_M
+        if (
+            previous is not None
+            and previous < threshold <= height
+            and (self.calibrated_handoff or jaw <= 0.25)
+        ):
             self.height_refreshes += 1
             return True
         return False
