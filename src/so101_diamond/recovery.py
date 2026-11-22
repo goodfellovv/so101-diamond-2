@@ -235,8 +235,14 @@ def _write_recovery(
     succeeded = sim.succeeded if verify is None else verify(sim)
     if contexts is None or not succeeded or not np.array_equal(_integration(sim), plan.terminal):
         raise RuntimeError("Recovery replay diverged from the accepted simulation")
+    snapshot = _write_snapshot(root, episode, start)
+    dataset.save_episode()
+    return snapshot, contexts
+
+
+def _write_snapshot(root: Path, episode: int, start: RecoveryStart) -> str:
     path = Path("snapshots") / f"episode-{episode:06d}.npz"
-    (root / path.parent).mkdir(exist_ok=True)
+    (root / path.parent).mkdir(parents=True, exist_ok=True)
     snapshot = dict(
         state=start.integration,
         state_spec=int(STATE_SPEC),
@@ -246,8 +252,7 @@ def _write_recovery(
     if start.motion_prehistory is not None:
         snapshot["motion_prehistory"] = start.motion_prehistory
     np.savez_compressed(root / path, **snapshot)
-    dataset.save_episode()
-    return path.as_posix(), contexts
+    return path.as_posix()
 
 
 def _write_recovery_sidecars(

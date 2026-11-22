@@ -5,6 +5,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
+
 from .expert import Expert, ExpertFailure
 from .held_placement_eval import MAX_STEPS, _PlacementPrefix, _PlacementScore
 from .learning import _balanced_requests, _create_dataset, _group_quotas, seeds
@@ -28,9 +30,11 @@ STRATUM_SEED_COUNT = 2_500
 
 
 class _PlacementTeacher(MotionTracing, WaypointTracing, Expert):
-    def __init__(self, prefix: _PlacementPrefix, cube: int, occupied: dict[int, int]) -> None:
-        super().__init__(prefix.sim)
-        self.target = prefix.target.copy()
+    def __init__(
+        self, sim: DiamondSim, target: np.ndarray, cube: int, occupied: dict[int, int]
+    ) -> None:
+        super().__init__(sim)
+        self.target = target.copy()
         self.score = _PlacementScore(self, cube, occupied)
 
     def _step(self, action) -> None:
@@ -74,12 +78,16 @@ def _plan_placement(
     prefix: _PlacementPrefix, cube: int, slot: int, occupied: dict[int, int]
 ) -> tuple[RecoveryStart, RecoveryPlan]:
     start = _held_snapshot(prefix, "held_placement", occupied)
-    teacher = _PlacementTeacher(prefix, cube, occupied)
+    return start, _plan_held_release(prefix.sim, prefix.target, cube, slot, occupied)
+
+
+def _plan_held_release(
+    sim: DiamondSim, target: np.ndarray, cube: int, slot: int, occupied: dict[int, int]
+) -> RecoveryPlan:
+    teacher = _PlacementTeacher(sim, target, cube, occupied)
     teacher._label_phase(TaskPhase.PLACE, cube, teacher.place_and_settle, cube, slot)
     actions, labels = traced_labels(teacher, include_phases=True)
-    return start, RecoveryPlan(
-        actions, labels, _integration(prefix.sim), type(teacher).__name__, teacher.spans
-    )
+    return RecoveryPlan(actions, labels, _integration(sim), type(teacher).__name__, teacher.spans)
 
 
 def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_stratum: int) -> None:

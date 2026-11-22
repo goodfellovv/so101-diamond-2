@@ -1,0 +1,558 @@
+"""Collect and score exact held PLACE states before a native ACT opening motion."""
+
+import argparse
+import json
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
+
+import mujoco
+import numpy as np
+from collect_native_midpoint import CADENCE, NEAR_SLOT_M, PREFIX_STEPS
+
+from so101_diamond.expert import Expert, ExpertFailure
+from so101_diamond.held_placement_demo import _plan_held_release
+from so101_diamond.held_placement_eval import MAX_STEPS, _cube_contacts, _rate, _run_case
+from so101_diamond.joint_history import HISTORY_AGES, JointHistory
+from so101_diamond.learning import (
+    SPLIT_SIZE,
+    _balanced_requests,
+    _create_dataset,
+    _group_quotas,
+    _load_act,
+    seeds,
+)
+from so101_diamond.macro_rollout import (
+    STAGED_RELEASE_MIN_JAW_RAD,
+    _LiftScore,
+    _MacroRollout,
+    _predict_assembly_handoff,
+    _predict_macro_outputs,
+    _validate_staged_policy,
+    decode_motion,
+)
+from so101_diamond.motion import PoseMove
+from so101_diamond.motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_OUTPUT_SIZE
+from so101_diamond.partial_demo import staged_assignments
+from so101_diamond.placement_routing import AssemblyRecoveryRouting, LateAssemblyRouting
+from so101_diamond.recovery import (
+    STATE_SPEC,
+    RecoveryStart,
+    _integration,
+    _restore,
+    _snapshot,
+    _write_recovery,
+    _write_recovery_sidecars,
+    _write_snapshot,
+)
+from so101_diamond.scene import CUBE_COUNT
+from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
+from so101_diamond.waypoint_labels import TaskPhase
+
+EVENT = "native_held_release"
+SEED_OFFSETS = {
+    "train": {"grid": 950_000, "continuous": 955_000},
+    "validation": {"grid": 54_000, "continuous": 56_000},
+}
+
+
+@dataclass(frozen=True)
+class Release:
+    start: RecoveryStart
+    cube: int
+    slot: int
+    occupied: dict[int, int]
+    phase: str | None
+
+
+class _PreRelease(Exception):
+    pass
+
+
+def _held_geometry(sim: DiamondSim, probe: Expert, cube: int) -> dict[int, int] | None:
+    if sim.cube_rotations[cube].as_matrix()[2, 2] < 0.96:
+        return None
+    supported, touched = _cube_contacts(sim)
+    other_bodies = set(sim.cubes) - {sim.cubes[cube]}
+    if not other_bodies <= supported or other_bodies & touched:
+        return None
+    return {slot: other for slot, other in staged_assignments(probe).items() if other != cube}
+
+
+def _vacant_target(probe: Expert, cube: int, occupied: dict[int, int]) -> tuple[int, float]:
+    xy = probe.sim.cube_positions[cube, :2]
+    choices = (
+        (float(np.linalg.norm(xy - probe._staging_xy(slot))), slot)
+        for slot in range(CUBE_COUNT)
+        if slot not in occupied
+    )
+    distance, slot = min(choices)
+    return slot, distance
+
+
+class _ReleaseRollout(_MacroRollout):
+    def __init__(self, sim, seed, group, primary, args, rejected):
+        config = primary[0].config
+        super().__init__(
+            sim,
+            seed,
+            group,
+            args.max_prefix_steps,
+            config.use_joint_history,
+            "assembly",
+            config.use_motion_history,
+            spatial=True,
+            recover_gripper=True,
+            learned_query_boundaries=config.use_learned_query_boundaries,
+            recover_upward_line=True,
+            staged_yaw_tolerance_deg=30,
+            staged_release_gate="required",
+        )
+        self.assembly_recovery_routing = AssemblyRecoveryRouting(stall_before_first_stage=True)
+        self.late_assembly_routing = LateAssemblyRouting()
+        self.primary, self.args, self.rejected = primary, args, rejected
+        self.probe = Expert(sim)
+
+    def release(self, prediction: np.ndarray) -> Release | None:
+        if self.last_command[-1] >= STAGED_RELEASE_MIN_JAW_RAD:
+            return None
+        if prediction[0] < prediction[1] or prediction[2] < STAGED_RELEASE_MIN_JAW_RAD:
+            return None
+        try:
+            motion = decode_motion(
+                prediction[:MOTION_OUTPUT_SIZE],
+                self.sim.limits,
+                self.limit - self.steps,
+                spatial=True,
+            )
+        except ValueError:
+            return None
+        if not isinstance(motion, PoseMove) or motion.gripper < STAGED_RELEASE_MIN_JAW_RAD:
+            return None
+
+        held = np.flatnonzero(self.lift_score.pad_support(self.sim) == 3)
+        if len(held) != 1 or not self.lift_score.lifted[held[0]]:
+            return None
+        cube = int(held[0])
+        occupied = _held_geometry(self.sim, self.probe, cube)
+        if occupied is None or len(occupied) not in self.args.staged:
+            self.rejected["held_geometry_or_staged_count"] += 1
+            return None
+        slot, distance = _vacant_target(self.probe, cube, occupied)
+        if distance > self.args.near_slot_m:
+            self.rejected["opening_outside_staging_area"] += 1
+            return None
+        phase = None
+        if self.primary[0].config.active_target_loss_weight:
+            _, _, logits = _predict_macro_outputs(
+                *self.primary, [self.observe()], 1, with_phase=True
+            )
+            if np.isfinite(logits[0]).all():
+                phase = TaskPhase(int(logits[0].argmax())).name.lower()
+        if self.args.phase and phase not in self.args.phase:
+            self.rejected["phase_filter"] += 1
+            return None
+        assert self.history is not None and self.motion_history is not None
+        start = _snapshot(
+            self.sim,
+            self.history,
+            self.steps,
+            EVENT,
+            len(occupied),
+            occupied_slots=tuple(sorted(occupied)),
+            motion_prehistory=self.motion_history.observe(),
+        )
+        return Release(start, cube, slot, occupied, phase)
+
+    def run_motion(self, prediction: np.ndarray) -> dict | None:
+        if (release := self.release(prediction)) is not None:
+            raise _PreRelease(release)
+        return super().run_motion(prediction)
+
+
+def _load_actors(bundle: Path, primary_checkpoint: str, device: str) -> dict:
+    paths = {
+        "primary": primary_checkpoint,
+        "staged": str(bundle / "compression"),
+        "early": str(bundle / "recovery"),
+        "late": str(bundle / "final-correction"),
+    }
+    actors = {name: _load_act(path, device)[:2] for name, path in paths.items()}
+    primary = actors["primary"][0]
+    for name, (policy, _) in actors.items():
+        _validate_staged_policy(primary, policy, label=name)
+        _check_policy(policy, CADENCE[name])
+    return actors
+
+
+def _check_policy(policy, cadence: int) -> None:
+    config = policy.config
+    if not (
+        config.use_motion_macros
+        and config.use_spatial_motions
+        and config.use_joint_history
+        and config.use_motion_history
+        and not config.use_pose_memory
+    ):
+        raise ValueError("Expected spatial ACT with joint and motion history")
+    if not 0 < cadence <= config.chunk_size:
+        raise ValueError("Motions per query must fit the checkpoint chunk")
+
+
+def _capture(sim, seed, group, actors, args, rejected) -> Release | None:
+    for policy, _ in actors.values():
+        policy.reset()
+    rollout = _ReleaseRollout(sim, seed, group, actors["primary"], args, rejected)
+    while True:
+        commands = _predict_assembly_handoff(
+            rollout,
+            [rollout.observe()],
+            actors["primary"],
+            None,
+            CADENCE["primary"],
+            3,
+            staged=actors["staged"],
+            staged_motions_per_query=CADENCE["staged"],
+            assembly_recovery=actors["early"],
+            assembly_recovery_motions_per_query=CADENCE["early"],
+            late_assembly=actors["late"],
+            late_assembly_motions_per_query=CADENCE["late"],
+        )
+        try:
+            result = rollout.run_predictions(commands[0])
+        except _PreRelease as event:
+            return event.args[0]
+        if result is not None:
+            rejected["no_admitted_opening"] += 1
+            return None
+
+
+def collect(args: argparse.Namespace) -> None:
+    import torch
+
+    if args.root.exists():
+        raise FileExistsError(args.root)
+    checkpoint = args.checkpoint or str(args.bundle / "q")
+    offset = SEED_OFFSETS[args.split][args.domain] if args.seed_offset is None else args.seed_offset
+    candidates = seeds(args.split, offset, args.max_attempts)
+    actors = _load_actors(args.bundle, checkpoint, args.device)
+    if args.phase and not actors["primary"][0].config.active_target_loss_weight:
+        raise ValueError("The phase filter requires a trained primary phase head")
+    if args.split == "validation":
+        args.root.mkdir(parents=True, exist_ok=False)
+    remaining = _group_quotas(args.group, args.episodes)
+    episodes, plans, contexts, histories = [], [], [], []
+    rejected, attempted = Counter(), 0
+    dataset = None
+    with DiamondSim() as sim, torch.inference_mode():
+        try:
+            for seed, group in _balanced_requests(remaining, candidates):
+                attempted += 1
+                try:
+                    sim.reset(seed, group, domain=args.domain)
+                except RuntimeError:
+                    rejected["layout_sampling_failed"] += 1
+                    continue
+                release = _capture(sim, seed, group, actors, args, rejected)
+                if release is None:
+                    continue
+                start, cube, slot, occupied = (
+                    release.start,
+                    release.cube,
+                    release.slot,
+                    release.occupied,
+                )
+                try:
+                    plan = _plan_held_release(sim, sim.data.ctrl[sim.actions], cube, slot, occupied)
+                except ExpertFailure as error:
+                    rejected[f"teacher:{str(error).split(':', 1)[0]}"] += 1
+                    continue
+                if not np.all(plan.labels[:, -2:] == (cube, TaskPhase.PLACE)):
+                    raise RuntimeError("Teacher PLACE labels differ from the pinned held cube")
+                expected = occupied | {slot: cube}
+                if staged_assignments(Expert(sim)) != expected:
+                    rejected["teacher:staging_assignment_changed"] += 1
+                    continue
+                if args.split == "train":
+                    if dataset is None:
+                        dataset = _create_dataset(
+                            args.root, f"local/native-held-release-{args.domain}"
+                        )
+                    snapshot, context = _write_recovery(
+                        sim,
+                        dataset,
+                        args.root,
+                        len(episodes),
+                        start,
+                        plan,
+                        verify=lambda replay, expected=expected: (
+                            staged_assignments(Expert(replay)) == expected
+                        ),
+                    )
+                    plans.append(plan)
+                    contexts.append(context)
+                    histories.append(start.motion_prehistory)
+                else:
+                    snapshot = _write_snapshot(args.root, len(episodes), start)
+                episodes.append(
+                    {
+                        "seed": seed,
+                        "group": group,
+                        "domain": args.domain,
+                        "arm_profile": sim.layout.arm_profile,
+                        "prefix_steps": start.step,
+                        "event": EVENT,
+                        "staged_cubes": start.staged_count,
+                        "occupied_slots": start.occupied_slots,
+                        "occupied": occupied,
+                        "held_cube": cube,
+                        "target_slot": slot,
+                        "predicted_phase": release.phase,
+                        "teacher": plan.teacher,
+                        "steps": len(plan.actions),
+                        "snapshot": snapshot,
+                    }
+                )
+                remaining[group] -= 1
+                print(
+                    f"{args.domain} {seed} held {cube} to slot {slot} in {len(plan.actions)} ticks",
+                    flush=True,
+                )
+        finally:
+            if dataset is not None:
+                dataset.finalize()
+
+    if plans:
+        _write_recovery_sidecars(args.root, episodes, plans, contexts, histories)
+    args.root.mkdir(parents=True, exist_ok=True)
+    complete = len(episodes) == args.episodes
+    write_json(
+        args.root / "generation.json",
+        {
+            "outcome": "spatial_dagger_recovery",
+            "objective": EVENT,
+            "domain": args.domain,
+            "split": args.split,
+            "checkpoint": checkpoint,
+            "requested_episodes": args.episodes,
+            "quota_complete": complete,
+            f"{args.split}_seed_start": candidates.start,
+            f"{args.split}_seed_stop": candidates.stop,
+            "capture": {
+                "staged": list(args.staged),
+                "phase": args.phase,
+                "near_slot_m": args.near_slot_m,
+                "max_prefix_steps": args.max_prefix_steps,
+            },
+            "attempted": attempted,
+            "rejections": dict(rejected),
+            "state_spec": "mjSTATE_INTEGRATION",
+            "episodes": episodes,
+        },
+    )
+    if not complete:
+        raise RuntimeError(
+            f"Recorded {len(episodes)}/{args.episodes} placements from {attempted} starts"
+        )
+
+
+def _read_start(sim: DiamondSim, manifest: Path, row: dict) -> RecoveryStart:
+    path = (manifest.parent / row["snapshot"]).resolve()
+    if not path.is_relative_to(manifest.parent.resolve()):
+        raise ValueError(f"Snapshot escapes fixture root: {path}")
+    with np.load(path, allow_pickle=False) as snapshot:
+        state, joints, motions = (
+            snapshot[key] for key in ("state", "joint_history", "motion_prehistory")
+        )
+        hold, spec = snapshot["goal_hold"].item(), snapshot["state_spec"].item()
+    if (
+        spec != int(STATE_SPEC)
+        or not isinstance(hold, int)
+        or hold < 0
+        or state.shape != (mujoco.mj_stateSize(sim.model, STATE_SPEC),)
+        or state.dtype != np.float64
+        or joints.ndim != 2
+        or not 1 <= len(joints) <= max(HISTORY_AGES) + 1
+        or joints.shape[1] != len(sim.joint_addresses)
+        or joints.dtype != np.float32
+        or motions.shape != (HISTORY_COUNT, HISTORY_WIDTH)
+        or motions.dtype != np.float32
+        or not all(np.isfinite(array).all() for array in (state, joints, motions))
+    ):
+        raise ValueError(f"Invalid held-release snapshot: {path}")
+    return RecoveryStart(
+        state,
+        hold,
+        joints,
+        row["prefix_steps"],
+        EVENT,
+        row["staged_cubes"],
+        tuple(row["occupied_slots"]),
+        motions,
+    )
+
+
+def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
+    start = _read_start(sim, manifest, row)
+    sim.layout = SimpleNamespace(**{key: row[key] for key in ("domain", "group", "arm_profile")})
+    occupied = {int(slot): cube for slot, cube in row["occupied"].items()}
+    cube, slot = row["held_cube"], row["target_slot"]
+    _restore(sim, start)
+    probe = Expert(sim)
+    if (
+        not np.array_equal(_integration(sim), start.integration)
+        or not np.array_equal(sim.state, start.joint_history[-1])
+        or cube not in range(CUBE_COUNT)
+        or slot not in range(CUBE_COUNT)
+        or slot in occupied
+        or len(occupied) != start.staged_count
+        or tuple(sorted(occupied)) != start.occupied_slots
+        or _held_geometry(sim, probe, cube) != occupied
+        or _vacant_target(probe, cube, occupied)[0] != slot
+    ):
+        raise ValueError(f"Staging metadata does not match the exact state in {manifest}")
+    if np.flatnonzero(_LiftScore(sim).pad_support(sim) == 3).tolist() != [cube]:
+        raise ValueError(f"Expected one pinned two-pad hold in {manifest}")
+
+    result = {"fixture": row}
+    for role, (policy, preprocess) in actors.items():
+        _restore(sim, start)
+        history = JointHistory()
+        for state in start.joint_history:
+            history.advance(state)
+        prefix = SimpleNamespace(
+            sim=sim, history=history, motion_prehistory=lambda _: start.motion_prehistory
+        )
+        continuation = _run_case(
+            policy, preprocess, prefix, cube, occupied, row["seed"], row["group"], args
+        )
+        continuation["any_verified_release"] = continuation["success"]
+        continuation["success"] &= continuation["released_slot"] == slot
+        result[role] = continuation
+    return result
+
+
+def evaluate(args: argparse.Namespace) -> None:
+    import torch
+
+    actors = {
+        role: _load_act(getattr(args, role), args.device)[:2] for role in ("baseline", "candidate")
+    }
+    for policy, _ in actors.values():
+        _check_policy(policy, args.motions_per_query)
+    rows, seen = [], set()
+    with DiamondSim() as sim, torch.inference_mode():
+        for source in args.fixtures:
+            manifest = source / "generation.json" if source.is_dir() else source
+            data = json.loads(manifest.read_text())
+            if (
+                data.get("split") != "validation"
+                or data.get("objective") != EVENT
+                or not data.get("quota_complete")
+                or len(data["episodes"]) != data["requested_episodes"]
+            ):
+                raise ValueError(f"Expected held-release validation fixtures in {manifest}")
+            for row in data["episodes"]:
+                key = row["domain"], row["seed"]
+                if row["seed"] not in seeds("validation", 0, SPLIT_SIZE):
+                    raise ValueError(f"Expected a validation seed in {manifest}")
+                if key in seen:
+                    raise ValueError(f"Duplicate held-release fixture {key}")
+                seen.add(key)
+                rows.append(_evaluate_fixture(sim, manifest, row, actors, args))
+    if not rows:
+        raise ValueError("No validation fixtures to score")
+
+    def score(cases: list[dict]) -> dict:
+        return {
+            role: _rate([row[role] for row in cases])
+            | {"any_verified_releases": sum(row[role]["any_verified_release"] for row in cases)}
+            for role in actors
+        }
+
+    overall = score(rows)
+    strata = {}
+    for row in rows:
+        fixture = row["fixture"]
+        key = f"{fixture['domain']}/{fixture['staged_cubes']}"
+        strata.setdefault(key, []).append(row)
+    gains = sum(row["candidate"]["success"] and not row["baseline"]["success"] for row in rows)
+    losses = sum(row["baseline"]["success"] and not row["candidate"]["success"] for row in rows)
+    write_json(
+        args.report,
+        {
+            "objective": EVENT,
+            "split": "validation",
+            "checkpoints": {role: getattr(args, role) for role in actors},
+            "max_steps": args.max_steps,
+            "motions_per_query": args.motions_per_query,
+            "overall": overall,
+            "strata": {key: score(cases) for key, cases in strata.items()},
+            "gains": gains,
+            "losses": losses,
+            "episodes": rows,
+        },
+    )
+    print(json.dumps(overall))
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(json.dumps(data, indent=2) + "\n")
+            stream.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    collection = commands.add_parser("collect")
+    collection.add_argument("bundle", type=Path)
+    collection.add_argument("root", type=Path)
+    collection.add_argument("--checkpoint")
+    collection.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
+    collection.add_argument("--split", choices=SEED_OFFSETS, required=True)
+    collection.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
+    collection.add_argument(
+        "--staged", type=int, choices=range(CUBE_COUNT), nargs="+", default=range(CUBE_COUNT)
+    )
+    collection.add_argument(
+        "--phase", choices=[phase.name.lower() for phase in TaskPhase], nargs="+"
+    )
+    collection.add_argument("--episodes", type=int, default=12)
+    collection.add_argument("--max-attempts", type=int, default=72)
+    collection.add_argument("--max-prefix-steps", type=int, default=PREFIX_STEPS)
+    collection.add_argument("--near-slot-m", type=float, default=NEAR_SLOT_M)
+    collection.add_argument("--seed-offset", type=int)
+    collection.add_argument("--device", default="cuda")
+    scoring = commands.add_parser("evaluate")
+    scoring.add_argument("baseline")
+    scoring.add_argument("candidate")
+    scoring.add_argument("fixtures", type=Path, nargs="+")
+    scoring.add_argument("--max-steps", type=int, default=MAX_STEPS)
+    scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
+    scoring.add_argument("--device", default="cuda")
+    scoring.add_argument("--report", type=Path, required=True)
+    scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
+    args = parser.parse_args()
+    if args.command == "collect":
+        if not 0 < args.episodes <= args.max_attempts or args.max_prefix_steps < 1:
+            parser.error("Require positive episodes, attempts and prefix steps")
+        if not 0 < args.near_slot_m < float("inf"):
+            parser.error("Require a positive finite distance from the target slot")
+        collect(args)
+    else:
+        if not 0 < args.max_steps <= MAX_STEPS or args.motions_per_query < 1:
+            parser.error(f"Require 1–{MAX_STEPS} steps and a positive motion count")
+        evaluate(args)
+
+
+if __name__ == "__main__":
+    main()
