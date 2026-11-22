@@ -22,9 +22,11 @@ from .recovery import (
     _loose_rejection,
     _snapshot,
 )
+from .scene import CUBE_COUNT
 from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
 SEED_OFFSETS = {"grid": 670_000, "continuous": 680_000}
+BELOW_MIN_STAGED = "below_min_staged_cubes"
 EVENT_PRIORITY = {
     "stall": 0,
     "post_displacement": 1,
@@ -75,6 +77,7 @@ def _failed_spatial_prefix(
     *,
     held_recovery: bool = False,
     held_turn_recovery: bool = False,
+    min_staged_cubes: int = 0,
 ) -> tuple[list[RecoveryStart], str]:
     sim = rollout.sim
     history = rollout.history
@@ -86,6 +89,8 @@ def _failed_spatial_prefix(
     starts: dict[tuple[int, ...], RecoveryStart] = {}
     held_start: RecoveryStart | None = None
     prior_faults = (0, 0, 0)
+    if min_staged_cubes:
+        rejected.setdefault(BELOW_MIN_STAGED, 0)
 
     while True:
         if rollout.steps:
@@ -105,7 +110,9 @@ def _failed_spatial_prefix(
                 rejected[reason] += 1
             else:
                 occupied = tuple(sorted(staged_assignments(probe)))
-                if held_cube is not None:
+                if len(occupied) < min_staged_cubes:
+                    rejected[BELOW_MIN_STAGED] += 1
+                elif held_cube is not None:
                     if held_start is None or len(occupied) > held_start.staged_count:
                         held_start = _snapshot(
                             sim,
@@ -178,11 +185,14 @@ def collect_spatial_recovery(
     held_recovery: bool = False,
     held_turn_recovery: bool = False,
     stage_after_held_turn: bool = False,
+    min_staged_cubes: int = 0,
 ) -> None:
     import torch
 
     if motions_per_query < 1:
         raise ValueError("Motions per query must be positive")
+    if not 0 <= min_staged_cubes <= CUBE_COUNT:
+        raise ValueError(f"Minimum staged cubes must be between 0 and {CUBE_COUNT}")
     if stage_after_held_turn and not held_turn_recovery:
         raise ValueError("Staging after a held turn requires held turn recovery")
     if root.exists():
@@ -226,6 +236,7 @@ def collect_spatial_recovery(
             rejected,
             held_recovery=held_recovery,
             held_turn_recovery=held_turn_recovery,
+            min_staged_cubes=min_staged_cubes,
         )
 
     _collect_corrections(
@@ -240,6 +251,7 @@ def collect_spatial_recovery(
         domain=domain,
         motion_options={
             "motions_per_query": motions_per_query,
+            "min_staged_cubes": min_staged_cubes,
             "recover_gripper": recover_gripper,
             **({"recover_upward_line": True} if recover_upward_line else {}),
             "learned_query_boundaries": learned_query_boundaries,
@@ -267,6 +279,12 @@ def main() -> None:
     parser.add_argument("--held-recovery", action="store_true")
     parser.add_argument("--held-turn-recovery", action="store_true")
     parser.add_argument("--stage-after-held-turn", action="store_true")
+    parser.add_argument(
+        "--min-staged-cubes",
+        type=int,
+        default=0,
+        help="require at least this many cubes already seated at the intervention",
+    )
     args = parser.parse_args()
     offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
@@ -284,6 +302,7 @@ def main() -> None:
         held_recovery=args.held_recovery,
         held_turn_recovery=args.held_turn_recovery,
         stage_after_held_turn=args.stage_after_held_turn,
+        min_staged_cubes=args.min_staged_cubes,
     )
 
 
