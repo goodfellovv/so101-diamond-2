@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from .expert import Expert, ExpertFailure
@@ -15,6 +16,7 @@ from .recovery import (
     RecoveryPlan,
     RecoveryStart,
     _integration,
+    _restore,
     _snapshot,
     _write_recovery,
     _write_recovery_sidecars,
@@ -24,7 +26,13 @@ from .sim import FPS, HOLD_STEPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 from .waypoint_labels import TaskPhase, WaypointTracing, traced_labels
 
 TRAIN_OFFSETS = {"grid": 960_000, "continuous": 970_000}
+DAGGER_OFFSETS = {"grid": 980_000, "continuous": 990_000}
 STRATUM_SEED_COUNT = 2_500
+
+type PlacementCandidate = tuple[RecoveryStart, tuple[int, ...]]
+type PlacementSampler = Callable[
+    [_PlacementPrefix, int, dict[int, int], int, str], list[PlacementCandidate]
+]
 
 
 class _PlacementTeacher(MotionTracing, WaypointTracing, Expert):
@@ -71,10 +79,21 @@ def _held_snapshot(prefix: _PlacementPrefix, event: str, occupied: dict[int, int
 
 
 def _plan_placement(
-    prefix: _PlacementPrefix, cube: int, slot: int, occupied: dict[int, int]
+    prefix: _PlacementPrefix,
+    cube: int,
+    slot: int,
+    occupied: dict[int, int],
+    *,
+    start: RecoveryStart | None = None,
 ) -> tuple[RecoveryStart, RecoveryPlan]:
-    start = _held_snapshot(prefix, "held_placement", occupied)
+    recovery = start is not None
+    if start is None:
+        start = _held_snapshot(prefix, "held_placement", occupied)
+    else:
+        _restore(prefix.sim, start)
     teacher = _PlacementTeacher(prefix, cube, occupied)
+    if recovery:
+        teacher.target = prefix.sim.data.ctrl[prefix.sim.actions].copy()
     teacher._label_phase(TaskPhase.PLACE, cube, teacher.place_and_settle, cube, slot)
     actions, labels = traced_labels(teacher, include_phases=True)
     return start, RecoveryPlan(
@@ -82,22 +101,46 @@ def _plan_placement(
     )
 
 
-def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_stratum: int) -> None:
+def _recover_placement(prefix, cube, occupied, candidates):
+    failure = "no_teacher_continuation"
+    for start, slots in candidates:
+        for slot in slots:
+            try:
+                _, plan = _plan_placement(prefix, cube, slot, occupied, start=start)
+                if staged_assignments(prefix) != occupied | {slot: cube}:
+                    raise ExpertFailure("unexpected_terminal_staging")
+                return start, plan, slot
+            except ExpertFailure as error:
+                failure = str(error)
+    raise ExpertFailure(failure)
+
+
+def collect(
+    root: Path,
+    domain: str,
+    episodes_per_stratum: int,
+    attempts_per_stratum: int,
+    *,
+    sample_failed: PlacementSampler | None = None,
+    actor_options: dict | None = None,
+) -> None:
     if root.exists():
         raise ValueError(f"Placement dataset already exists: {root}")
     if not 0 < episodes_per_stratum <= attempts_per_stratum <= STRATUM_SEED_COUNT:
         raise ValueError("Require 1 ≤ episodes per stratum ≤ attempts per stratum ≤ 2500")
 
+    offsets = TRAIN_OFFSETS if sample_failed is None else DAGGER_OFFSETS
+    outcome = "held_placement" if sample_failed is None else "held_placement_dagger"
     episodes, plans, contexts, histories, strata = [], [], [], [], []
     dataset = None
     with DiamondSim() as sim:
         try:
             for staged_count in range(CUBE_COUNT):
-                offset = TRAIN_OFFSETS[domain] + STRATUM_SEED_COUNT * staged_count
+                offset = offsets[domain] + STRATUM_SEED_COUNT * staged_count
                 remaining = _group_quotas("mixed", episodes_per_stratum)
                 candidates = seeds("train", offset, attempts_per_stratum)
                 start_rejections, teacher_rejections = Counter(), Counter()
-                attempted = admitted = recorded = 0
+                attempted = holds = admitted = recorded = 0
                 for seed, group in _balanced_requests(remaining, candidates):
                     attempted += 1
                     try:
@@ -114,15 +157,29 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_str
                             reason if reason.startswith("initial_") else "expert_failed"
                         ] += 1
                         continue
+                    holds += 1
+                    recovery_starts = None
+                    if sample_failed is not None:
+                        try:
+                            recovery_starts = sample_failed(prefix, cube, occupied, seed, group)
+                        except ExpertFailure as error:
+                            start_rejections[str(error)] += 1
+                            continue
                     admitted += 1
                     try:
-                        start, plan = _plan_placement(prefix, cube, slot, occupied)
+                        if recovery_starts is None:
+                            start, plan = _plan_placement(prefix, cube, slot, occupied)
+                        else:
+                            start, plan, slot = _recover_placement(
+                                prefix, cube, occupied, recovery_starts
+                            )
                     except ExpertFailure as error:
                         teacher_rejections[str(error).split(":")[0]] += 1
                         continue
 
                     if dataset is None:
-                        dataset = _create_dataset(root, f"local/diamond-held-placement-{domain}")
+                        name = outcome.replace("_", "-")
+                        dataset = _create_dataset(root, f"local/diamond-{name}-{domain}")
                     expected = occupied | {slot: cube}
                     snapshot, context = _write_recovery(
                         sim,
@@ -152,6 +209,8 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_str
                             "snapshot": snapshot,
                         }
                     )
+                    if recovery_starts is not None:
+                        episodes[-1]["policy_prefix_steps"] = start.step - len(prefix.action_log)
                     plans.append(plan)
                     contexts.append(context)
                     histories.append(start.motion_prehistory)
@@ -173,6 +232,8 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_str
                         "teacher_rejections": dict(teacher_rejections),
                     }
                 )
+                if sample_failed is not None:
+                    strata[-1]["physical_holds"] = holds
         finally:
             if dataset is not None:
                 dataset.finalize()
@@ -180,13 +241,15 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts_per_str
     requested = CUBE_COUNT * episodes_per_stratum
     report = {
         "domain": domain,
-        "outcome": "held_placement",
+        "outcome": outcome,
         "state_spec": "mjSTATE_INTEGRATION",
         "requested_episodes": requested,
         "quota_complete": len(episodes) == requested,
         "strata": strata,
         "episodes": episodes,
     }
+    if actor_options is not None:
+        report["actor"] = actor_options
     root.mkdir(parents=True, exist_ok=True)
     if episodes:
         _write_recovery_sidecars(root, episodes, plans, contexts, histories)

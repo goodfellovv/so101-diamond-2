@@ -101,7 +101,8 @@ _PlacementTimeout = _SpecialistTimeout
 class _LiftScore:
     """Evaluation-only score for one sustained two-pad lift."""
 
-    def __init__(self, sim: DiamondSim) -> None:
+    def __init__(self, sim: DiamondSim, *, min_height: float = LIFT_Z_M) -> None:
+        self.min_height = min_height
         self.pads = {
             sim.model.geom(name).id: bit for name, bit in (("fixed_pad", 1), ("moving_pad", 2))
         }
@@ -121,7 +122,7 @@ class _LiftScore:
                 support[cube] |= self.pads[pad]
         heights = sim.cube_positions[:, 2]
         self.peak_height_mm = max(self.peak_height_mm, 1000 * float(heights.max()))
-        eligible = (support == 3) & (heights >= LIFT_Z_M)
+        eligible = (support == 3) & (heights >= self.min_height)
         self.held = (self.held + 1) * eligible
         self.lifted |= self.held >= LIFT_HOLD_STEPS
         return bool(self.lifted.any())
