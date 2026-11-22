@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import Counter
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -16,12 +17,19 @@ from .learning import _create_dataset, seeds
 from .macro_rollout import LIFT_HOLD_STEPS
 from .motion_trace import MotionTracing
 from .partial_demo import staged_assignments
-from .recovery import RecoveryPlan, _integration, _write_recovery, _write_recovery_sidecars
+from .recovery import (
+    RecoveryPlan,
+    RecoveryStart,
+    _integration,
+    _write_recovery,
+    _write_recovery_sidecars,
+)
 from .scene import CUBE_COUNT, HALF_CUBE, TURN_XY
 from .sim import HEIGHT_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 from .waypoint_labels import TaskPhase, WaypointTracing, traced_labels
 
 TRAIN_OFFSETS = {"grid": 930_000, "continuous": 940_000}
+SECOND_TURN_OFFSETS = {"grid": 950_000, "continuous": 955_000}
 STRATUM_SEED_COUNT = 1_000
 MAX_STEPS = 480
 TURN_GROUPS = ("blue_side", "blue_down")
@@ -41,6 +49,9 @@ class _TurnPrefix(_PlacementPrefix):
         if self.capture_turn:
             raise _TurnReady((radial, upright, intermediate, horizontal))
         super()._turn_held(idx, radial, upright, intermediate, horizontal)
+
+
+type FirstQuarterSampler = Callable[[_TurnPrefix, int, dict[int, int], int], RecoveryStart]
 
 
 def _eligible(sim: DiamondSim, group: str) -> np.ndarray:
@@ -127,6 +138,16 @@ class _TurnTeacher(MotionTracing, WaypointTracing, Expert):
             if not self._released():
                 raise ExpertFailure("first_turn_not_settled")
             self._quarter_turn(self.cube, rotation)
+        self._settle_blue_up()
+
+    def finish_from_side(self) -> None:
+        rotation = self.sim.cube_rotations[self.cube].as_matrix()
+        if abs(rotation[2, 2]) > 0.15 or not self._released():
+            raise ExpertFailure("second_turn_not_released_on_side")
+        self._quarter_turn(self.cube, rotation)
+        self._settle_blue_up()
+
+    def _settle_blue_up(self) -> None:
         if self.hold < HOLD_STEPS:
             self._move(self.target, settle=HOLD_STEPS - self.hold)
         if self.hold < HOLD_STEPS:
@@ -145,24 +166,32 @@ def _verify_end(sim: DiamondSim, *, cube: int, occupied: dict[int, int]) -> bool
 
 
 def collect(
-    root: Path, domain: str, episodes_per_stratum: int, attempts: int, max_staged: int
+    root: Path,
+    domain: str,
+    episodes_per_stratum: int,
+    attempts: int,
+    max_staged: int,
+    *,
+    first_quarter: FirstQuarterSampler | None = None,
+    first_quarter_options: dict | None = None,
 ) -> None:
     if root.exists():
         raise ValueError(f"Turn dataset already exists: {root}")
     if not 0 < episodes_per_stratum <= attempts <= STRATUM_SEED_COUNT or not 0 <= max_staged <= 2:
         raise ValueError("Require valid episode/attempt quotas and 0–2 prior staged cubes")
 
+    groups = TURN_GROUPS if first_quarter is None else ("blue_down",)
+    offsets = TRAIN_OFFSETS if first_quarter is None else SECOND_TURN_OFFSETS
+    outcome = "held_turn" if first_quarter is None else "second_quarter_turn"
     episodes, plans, contexts, histories, strata = [], [], [], [], []
     dataset = None
     with DiamondSim() as sim:
         try:
-            for group_i, group in enumerate(TURN_GROUPS):
+            for group_i, group in enumerate(groups):
                 for staged_count in range(max_staged + 1):
-                    offset = TRAIN_OFFSETS[domain] + STRATUM_SEED_COUNT * (
-                        3 * group_i + staged_count
-                    )
+                    offset = offsets[domain] + STRATUM_SEED_COUNT * (3 * group_i + staged_count)
                     admission, teacher_failures = Counter(), Counter()
-                    attempted = admitted = recorded = 0
+                    attempted = holds = admitted = recorded = 0
                     for seed in seeds("train", offset, attempts):
                         attempted += 1
                         try:
@@ -177,17 +206,30 @@ def collect(
                         except ExpertFailure as error:
                             admission[str(error).partition(" for cube ")[0]] += 1
                             continue
+                        holds += 1
+                        try:
+                            start = (
+                                _held_snapshot(prefix, outcome, occupied)
+                                if first_quarter is None
+                                else first_quarter(prefix, cube, occupied, seed)
+                            )
+                        except ExpertFailure as error:
+                            admission[str(error)] += 1
+                            continue
                         admitted += 1
-                        start = _held_snapshot(prefix, "held_turn", occupied)
                         teacher = _TurnTeacher(prefix, cube, occupied)
                         try:
-                            teacher._label_phase(
-                                TaskPhase.TURN,
-                                cube,
-                                teacher.turn_and_settle,
-                                frames,
-                                group == "blue_down",
-                            )
+                            if first_quarter is None:
+                                teacher._label_phase(
+                                    TaskPhase.TURN,
+                                    cube,
+                                    teacher.turn_and_settle,
+                                    frames,
+                                    group == "blue_down",
+                                )
+                            else:
+                                teacher.target = sim.data.ctrl[sim.actions].copy()
+                                teacher._label_phase(TaskPhase.TURN, cube, teacher.finish_from_side)
                         except ExpertFailure as error:
                             teacher_failures[str(error).partition(" for cube ")[0]] += 1
                             continue
@@ -200,7 +242,8 @@ def collect(
                             teacher.spans,
                         )
                         if dataset is None:
-                            dataset = _create_dataset(root, f"local/diamond-held-turn-{domain}")
+                            name = outcome.replace("_", "-")
+                            dataset = _create_dataset(root, f"local/diamond-{name}-{domain}")
                         snapshot, context = _write_recovery(
                             sim,
                             dataset,
@@ -220,12 +263,18 @@ def collect(
                                 event=start.event,
                                 staged_cubes=staged_count,
                                 occupied_slots=start.occupied_slots,
-                                held_cube=cube,
                                 teacher=plan.teacher,
                                 steps=len(actions),
                                 snapshot=snapshot,
                             )
                         )
+                        if first_quarter is None:
+                            episodes[-1]["held_cube"] = cube
+                        else:
+                            episodes[-1].update(
+                                turn_cube=cube,
+                                first_quarter_steps=start.step - len(prefix.action_log),
+                            )
                         plans.append(plan)
                         contexts.append(context)
                         histories.append(start.motion_prehistory)
@@ -246,20 +295,24 @@ def collect(
                             teacher_rejections=teacher_failures,
                         )
                     )
+                    if first_quarter is not None:
+                        strata[-1]["physical_holds"] = holds
         finally:
             if dataset is not None:
                 dataset.finalize()
 
-    requested = len(TURN_GROUPS) * (max_staged + 1) * episodes_per_stratum
+    requested = len(groups) * (max_staged + 1) * episodes_per_stratum
     report = dict(
         domain=domain,
-        outcome="held_turn",
+        outcome=outcome,
         state_spec="mjSTATE_INTEGRATION",
         requested_episodes=requested,
         quota_complete=len(episodes) == requested,
         strata=strata,
         episodes=episodes,
     )
+    if first_quarter_options is not None:
+        report["first_quarter"] = first_quarter_options
     root.mkdir(parents=True, exist_ok=True)
     if episodes:
         _write_recovery_sidecars(root, episodes, plans, contexts, histories)
