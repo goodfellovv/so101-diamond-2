@@ -5,6 +5,7 @@ import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from itertools import cycle
 from pathlib import Path
 
@@ -154,6 +155,8 @@ class _MacroRollout(_Rollout):
     first_physics_lift_step: int | None = None
     midpoint_recovery_routing: MidpointRecoveryRouting | None = None
     midpoint_staging_scores: dict[int, dict[str, int]] | None = None
+    primary_adjustment = None
+    adjust_primary = False
 
     def __init__(
         self,
@@ -280,6 +283,8 @@ class _MacroRollout(_Rollout):
         self.last_command = np.clip(command, self.sim.limits[:, 0], self.sim.limits[:, 1])
         success = self.sim.step(self.last_command)
         self.steps += 1
+        if self.primary_adjustment is not None:
+            self.primary_adjustment.observe_jaw(float(self.sim.state[-1]))
         if self.history is not None:
             self.history.advance(self.sim.state)
         success = self._step_success(success)
@@ -478,6 +483,15 @@ class _MacroRollout(_Rollout):
 
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
+        if self.adjust_primary:
+            prediction = self.primary_adjustment.apply(
+                prediction,
+                self.sim.state,
+                self.primary_observe,
+                self.sim.limits,
+                remaining,
+                self.steps,
+            )
         prediction = np.asarray(prediction)
         joint_target = None
         if prediction.shape == (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE,):
@@ -787,6 +801,8 @@ def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=F
         primary[0].config, "use_learned_query_boundaries", False
     )
     rollout.staged_grasp_poses = None if compressing else estimate
+    if getattr(rollout, "primary_adjustment", None) is not None:
+        rollout.adjust_primary = not compressing
     return commands[:, :count]
 
 
@@ -1087,6 +1103,7 @@ def evaluate_macro(
     protect_staged_grasps: bool = False,
     audit_staged_grasps: bool = False,
     staged_release_gate: str = "off",
+    primary_adjustment_factory: Callable | None = None,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -1097,6 +1114,10 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    if primary_adjustment_factory is not None and (
+        objective != "assembly" or batch_size != 1 or assembly_recovery_checkpoint is None
+    ):
+        raise ValueError("Primary adjustment requires batch-one assembly with recovery routing")
     staged_grasp_diagnostics = protect_staged_grasps or audit_staged_grasps
     if staged_grasp_diagnostics and objective != "assembly":
         raise ValueError("Staged grasp protection and audit require assembly")
@@ -1381,6 +1402,8 @@ def evaluate_macro(
             )
             if audit_midpoint_staging:
                 rollout.midpoint_staging_scores = {}
+        if primary_adjustment_factory is not None:
+            rollout.primary_adjustment = primary_adjustment_factory()
         return rollout
 
     active = [start(first, next(pending))]
@@ -1404,6 +1427,10 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
+            if primary_adjustment_factory is not None:
+                rollout = active[0]
+                rollout.adjust_primary = False
+                rollout.primary_observe = partial(rollout.sim.observe, renderer=renderer)
             if routed:
                 chunks = _predict_assembly_handoff(
                     active[0],
@@ -1462,7 +1489,8 @@ def evaluate_macro(
                         rollout.staged_grasp_poses = None if compressing else estimate
                         chunks.append(chunk[:count])
             updated = []
-            completed = pool.map(_MacroRollout.run_predictions, active, chunks)
+            advance = map if primary_adjustment_factory is not None else pool.map
+            completed = advance(_MacroRollout.run_predictions, active, chunks)
             for rollout, result in zip(active, completed, strict=True):
                 if result is None:
                     updated.append(rollout)
@@ -1484,6 +1512,8 @@ def evaluate_macro(
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 if rollout.midpoint_recovery_routing is not None:
                     result.update(rollout.midpoint_recovery_report())
+                if rollout.primary_adjustment is not None:
+                    result["slot_reroute"] = rollout.primary_adjustment.report()
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(

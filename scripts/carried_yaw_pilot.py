@@ -96,11 +96,15 @@ def _load_feasibility(path, staged_path, device):
     return scorer.to(device).eval(), staged
 
 
-def load_adjustment(path, device, *, compensate=False, feasibility_path=None, staged_path=None):
+def load_adjustment(
+    path, device, *, compensate=False, feasibility_path=None, staged_path=None, reroute_only=False
+):
     from safetensors import safe_open
 
     from so101_diamond import carried_pose
 
+    if reroute_only and feasibility_path is None:
+        raise ValueError("Reroute-only evaluation requires a slot feasibility checkpoint")
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
         meta = checkpoint.metadata() or {}
         if meta.get("input") != "rgb+q" or meta.get("orientation") != "cubic24":
@@ -127,10 +131,12 @@ def load_adjustment(path, device, *, compensate=False, feasibility_path=None, st
             "minimum_carry_height_m": _MIN_CARRY_HEIGHT_M,
             "minimum_transfer_height_m": _MIN_TRANSFER_HEIGHT_M,
         }
-    return partial(_new_adjustment, model, device, compensate, scorer, staged), metadata
+    return partial(
+        _new_adjustment, model, device, compensate, scorer, staged, reroute_only=reroute_only
+    ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged):
+def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -139,10 +145,19 @@ def _new_adjustment(model, device, compensate, scorer, staged):
     scored = False
     locked_slot = None
 
+    def observe_jaw(jaw):
+        nonlocal scored, locked_slot
+        if not reroute_only or jaw < STAGED_RELEASE_MIN_JAW_RAD or not scored:
+            return False
+        scored = False
+        locked_slot = None
+        return True
+
     @torch.inference_mode()
     def adjust(prediction, state, observe, limits, remaining):
         nonlocal scored, locked_slot
         if state[-1] > 0.25:
+            observe_jaw(state[-1])
             return prediction, "jaw_open", None
         try:
             motion = decode_motion(prediction[:MOTION_OUTPUT_SIZE], limits, remaining, spatial=True)
@@ -205,6 +220,8 @@ def _new_adjustment(model, device, compensate, scorer, staged):
                 "locked_slot": locked_slot,
                 "probabilities": probabilities.tolist(),
             }
+        if reroute_only and locked_slot is None:
+            return prediction, "no_alternate_locked", trace
         corrected, reason = corrected_pose(
             motion.position,
             motion.frame,
@@ -234,4 +251,5 @@ def _new_adjustment(model, device, compensate, scorer, staged):
             },
         )
 
+    adjust.observe_jaw = observe_jaw
     return adjust
