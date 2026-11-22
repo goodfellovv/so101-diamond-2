@@ -11,19 +11,26 @@ from safetensors.torch import save_file
 
 from so101_diamond.macro_targets import MOTION_ROLE_COUNT
 from so101_diamond.motion_anchors import MotionAnchors
-from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.motion_context import (
+    MOTION_OUTPUT_SIZE,
+    PLACEMENT_YAW_GATE_INDEX,
+    PLACEMENT_YAW_RESIDUAL_INDEX,
+)
 
 
-def extend_head(source: Path, target: Path) -> None:
+def extend_head(source: Path, target: Path, *, yaw: bool) -> None:
     config = json.loads((source / "config.json").read_text())
-    if not config.get("use_spatial_motions") or config.get("use_held_placement_anchors"):
-        raise ValueError("Expected a spatial checkpoint without held-placement anchors")
+    if not config.get("use_spatial_motions") or config.get("use_held_placement_yaw_anchor"):
+        raise ValueError("Expected a spatial checkpoint without a trained placement yaw anchor")
     roles = MOTION_ROLE_COUNT if config.get("use_phase_motion_heads") else 1
     role_logits = roles if roles > 1 else 0
     width = MOTION_OUTPUT_SIZE + MotionAnchors.anchor_count
     if config.get("use_compression_anchors"):
         width += MotionAnchors.compression_anchor_count
-    added = MotionAnchors.held_placement_anchor_count
+    already_extended = config.get("use_held_placement_anchors", False)
+    added = 0 if already_extended else MotionAnchors.held_placement_anchor_count
+    if already_extended:
+        width += MotionAnchors.held_placement_anchor_count
 
     weights = source / "model.safetensors"
     with safe_open(weights, framework="pt", device="cpu") as model:
@@ -36,6 +43,13 @@ def extend_head(source: Path, target: Path) -> None:
 
     body_weight = weight[: roles * width].reshape(roles, width, weight.shape[1])
     body_bias = bias[: roles * width].reshape(roles, width)
+    if yaw:
+        body_weight = body_weight.clone()
+        body_bias = body_bias.clone()
+        body_weight[:, [PLACEMENT_YAW_GATE_INDEX, PLACEMENT_YAW_RESIDUAL_INDEX]] = 0
+        body_bias[:, PLACEMENT_YAW_GATE_INDEX] = -4
+        body_bias[:, PLACEMENT_YAW_RESIDUAL_INDEX] = 0
+        config["use_held_placement_yaw_anchor"] = True
     extra_bias = body_bias[:, MOTION_OUTPUT_SIZE:].amin(dim=1, keepdim=True) - 12
     rows = weight.new_zeros((roles, added, weight.shape[1]))
     head_weight = torch.cat((body_weight, rows), dim=1)
@@ -53,5 +67,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
+    parser.add_argument("--yaw", action="store_true", help="Initialize placement yaw outputs")
     args = parser.parse_args()
-    extend_head(args.source, args.target)
+    extend_head(args.source, args.target, yaw=args.yaw)
