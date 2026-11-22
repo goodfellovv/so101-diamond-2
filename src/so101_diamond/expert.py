@@ -5,7 +5,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from .scene import GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
+from .scene import CUBE_COUNT, GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
 from .sim import ANGLE_TOLERANCE, FPS, HOLD_STEPS, HOME, DiamondSim
 
 OPEN = 0.43
@@ -29,6 +29,14 @@ SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
 class ExpertFailure(RuntimeError):
     """The expert could not complete a physical demonstration."""
+
+
+def valid_slot_order(order: object) -> bool:
+    return (
+        isinstance(order, (list, tuple))
+        and all(type(slot) is int for slot in order)
+        and sorted(order) == list(range(CUBE_COUNT))
+    )
 
 
 def gripper_frame(axis: np.ndarray, up: np.ndarray = UP) -> Rotation:
@@ -259,13 +267,20 @@ class Expert:
                 return
         raise ExpertFailure(f"Cube {idx} did not settle correctly in slot {slot}")
 
-    def run(self) -> bool:
+    def run(self, *, slot_order: tuple[int, ...] | None = None) -> bool:
         # The projection separates grid cells even when their x or y values overlap.
         order = np.argsort(self.sim.cube_positions[:, :2] @ PICK_ORDER_DIRECTION)
-        for slot, idx in enumerate(order):
+        if slot_order is not None and not valid_slot_order(slot_order):
+            raise ValueError(f"Expected a permutation of slots 0 to {CUBE_COUNT - 1}")
+        slots = range(CUBE_COUNT) if slot_order is None else slot_order
+        for slot, idx in zip(slots, order, strict=True):
             self._stage(idx, slot)
             self.placed.append(idx)
-        for slot, idx in enumerate(self.placed):
+        if slot_order is not None:
+            by_slot = dict(zip(slots, self.placed, strict=True))
+            self.placed = [by_slot[slot] for slot in range(CUBE_COUNT)]
+        for slot in slots:
+            idx = self.placed[slot]
             if not self._staged(idx, slot):
                 self._stage(idx, slot)
         if any(not self._staged(idx, slot) for slot, idx in enumerate(self.placed)):
