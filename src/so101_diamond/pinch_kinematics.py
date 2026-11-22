@@ -53,13 +53,25 @@ class PinchKinematics(nn.Module):
                 frame = frame @ self.frames[i] @ hinge
             return position + frame @ self.site, frame
 
-    def loss(self, predicted: Tensor, target: Tensor, valid: Tensor) -> Tensor:
+    def loss(
+        self,
+        predicted: Tensor,
+        target: Tensor,
+        valid: Tensor,
+        *,
+        sample_weight: Tensor | None = None,
+    ) -> Tensor:
         position, frame = self(predicted)
         with torch.no_grad():
             expected, axes = self(target)
             # The grip and table contacts demand higher precision below 45 mm.
-            weight = 1 + 2 * torch.sigmoid((0.045 - expected[..., 2]) / 0.010)
+            contact_weight = 1 + 2 * torch.sigmoid((0.045 - expected[..., 2]) / 0.010)
         center = F.smooth_l1_loss(position, expected, beta=0.004, reduction="none") / 0.030
         orientation = F.smooth_l1_loss(frame, axes, beta=0.08, reduction="none")
         per_step = center.mean(-1) + 0.5 * orientation.mean((-1, -2))
-        return (per_step * weight).masked_fill(~valid, 0).sum() / valid.sum().clamp_min(1)
+        errors = (per_step * contact_weight).masked_fill(~valid, 0)
+        if sample_weight is None:
+            return errors.sum() / valid.sum().clamp_min(1)
+        weights = sample_weight.masked_fill(~valid, 0)
+        count = weights.sum()
+        return (errors * weights).sum() / torch.where(count > 0, count, 1.0)

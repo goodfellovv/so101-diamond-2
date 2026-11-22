@@ -35,6 +35,7 @@ class DiamondACTConfig(ACTConfig):
     use_spatial_motions: bool = False
     use_gripper_only_gate: bool = False
     use_joint_target_head: bool = False
+    joint_target_fk_loss_weight: float = 0.0
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
     use_held_placement_anchors: bool = False
@@ -104,6 +105,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("The gripper-only gate requires spatial motions")
         if self.use_joint_target_head and not self.use_spatial_motions:
             raise ValueError("Joint target fallback requires spatial motions")
+        if not 0 <= self.joint_target_fk_loss_weight < math.inf:
+            raise ValueError("joint_target_fk_loss_weight must be nonnegative and finite")
+        if self.joint_target_fk_loss_weight and not self.use_joint_target_head:
+            raise ValueError("Joint endpoint kinematics loss requires a joint target head")
         if self.use_goal_geometry and not self.use_spatial_motions:
             raise ValueError("Goal geometry requires spatial motions")
         if self.use_compression_anchors and not self.use_spatial_motions:

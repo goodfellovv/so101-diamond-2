@@ -542,6 +542,12 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_joint_target_mae_rad"] = (
                 (errors_rad.abs().mean(-1) * joint_weight).sum() / joint_count
             ).detach().item()
+            if self.config.joint_target_fk_loss_weight:
+                joint_fk_loss = self.pinch_kinematics.loss(
+                    joint_targets, expected_joints, joint_weight > 0, sample_weight=joint_weight
+                )
+                loss = loss + self.config.joint_target_fk_loss_weight * joint_fk_loss
+                stats["motion_joint_target_fk_loss"] = joint_fk_loss.detach().item()
         if self.config.use_gripper_only_gate:
             gripper_target = batch.get(MACRO_GRIPPER_ONLY)
             if gripper_target is None or gripper_target.shape != gripper_logits.shape:

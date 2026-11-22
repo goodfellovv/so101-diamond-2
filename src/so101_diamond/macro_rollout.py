@@ -73,6 +73,14 @@ def _estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | Non
     return bool(np.all(np.abs(error) <= np.deg2rad(yaw_tolerance_deg)))
 
 
+def _motion_ticks(values: np.ndarray, remaining: int) -> tuple[int, int]:
+    if remaining < 1:
+        raise ValueError("A motion requires at least one control tick")
+    durations = np.asarray(values[17:19], dtype=np.float64)
+    steps, settle = np.rint(np.expm1(np.clip(durations, 0, np.log1p(remaining)))).astype(int)
+    return int(steps), int(settle)
+
+
 def decode_motion(
     values: np.ndarray,
     limits: np.ndarray,
@@ -85,14 +93,12 @@ def decode_motion(
     values = np.asarray(values, dtype=np.float64)
     if values.shape != (MOTION_OUTPUT_SIZE,) or not np.isfinite(values).all():
         raise ValueError("Expected 20 finite motion predictions")
-    if remaining < 1:
-        raise ValueError("A motion requires at least one control tick")
-    steps, settle = np.rint(np.expm1(np.clip(values[17:19], 0, np.log1p(remaining)))).astype(int)
+    steps, settle = _motion_ticks(values, remaining)
     smooth = values[:2].argmax() == 0
     if smooth and (not spatial or stationary_arm is not None):
         target = values[2:8] if stationary_arm is None else np.r_[stationary_arm, values[2]]
         joints = np.clip(target, limits[:, 0], limits[:, 1])
-        return JointMove(joints, int(steps), max(int(settle), int(steps == 0)))
+        return JointMove(joints, steps, max(settle, int(steps == 0)))
 
     position = POSITION_ORIGIN_M + POSITION_SCALE_M * values[8:11]
     x = values[11:14]
@@ -108,9 +114,9 @@ def decode_motion(
     frame = np.column_stack((x, y, np.cross(x, y)))
     if smooth:
         gripper = float(np.clip(values[2], *limits[-1]))
-        return PoseMove(position, frame, gripper, int(steps), max(int(settle), int(steps == 0)))
+        return PoseMove(position, frame, gripper, steps, max(settle, int(steps == 0)))
     speed = float(np.exp(np.clip(values[19], np.log(0.01), np.log(0.20))))
-    return CartesianLine(position, frame, speed, int(settle))
+    return CartesianLine(position, frame, speed, settle)
 
 
 class _EpisodeDone(Exception):
@@ -175,6 +181,7 @@ class _MacroRollout(_Rollout):
         recover_upward_line: bool = False,
         recover_joint_target: bool = False,
         use_gripper_only_gate: bool = False,
+        use_joint_endpoints: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
     ) -> None:
         history = JointHistory() if use_history else None
@@ -188,6 +195,7 @@ class _MacroRollout(_Rollout):
         self.recover_upward_line = recover_upward_line
         self.recover_joint_target = recover_joint_target
         self.use_gripper_only_gate = use_gripper_only_gate
+        self.use_joint_endpoints = use_joint_endpoints
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
@@ -206,6 +214,8 @@ class _MacroRollout(_Rollout):
         self.joint_target_candidates = 0
         self.joint_target_recoveries = 0
         self.gripper_only_motions = 0
+        self.joint_endpoint_candidates = 0
+        self.joint_endpoint_motions = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -293,9 +303,10 @@ class _MacroRollout(_Rollout):
         self.controller.execute(recovery)
         return PoseMove(position, frame, motion.gripper, recovery.steps, recovery.settle)
 
-    def _recover_joint_target(self, motion: PoseMove, arm: np.ndarray) -> PoseMove | None:
-        self.joint_target_candidates += 1
-        target = np.r_[arm, motion.gripper]
+    def _checked_joint_target(
+        self, motion: JointMove, *, matching_position: np.ndarray | None = None
+    ) -> JointMove | None:
+        target = motion.target
         limits = self.sim.limits
         if (
             not np.isfinite(target).all()
@@ -303,30 +314,32 @@ class _MacroRollout(_Rollout):
             or np.any(target > limits[:, 1])
         ):
             return None
-        position, frame, gripper = self.controller.forward_pose(target)
-        delta = position - motion.position
-        if (
-            np.linalg.norm(delta) > JOINT_TARGET_MAX_POSITION_ERROR_M
-            or abs(delta[2]) > JOINT_TARGET_MAX_HEIGHT_ERROR_M
-            or not self.controller.joint_path_above_table(target, self.sim.state)
-        ):
+        if matching_position is not None:
+            position, _, _ = self.controller.forward_pose(target)
+            delta = position - matching_position
+            if (
+                np.linalg.norm(delta) > JOINT_TARGET_MAX_POSITION_ERROR_M
+                or abs(delta[2]) > JOINT_TARGET_MAX_HEIGHT_ERROR_M
+            ):
+                return None
+        if not self.controller.joint_path_above_table(target, self.sim.state):
             return None
-        recovery = self._bounded_joint_move(JointMove(target, motion.steps, motion.settle))
-        self.joint_target_recoveries += 1
+        return self._bounded_joint_move(motion)
+
+    def _execute_joint_endpoint(self, move: JointMove) -> PoseMove:
         before = self.steps
         try:
-            self.controller.execute(recovery)
+            self.controller.execute(move)
         except _SpecialistRefresh:
             if self.motion_history is not None:
                 elapsed = self.steps - before
                 actual = self.controller.forward_pose(self.last_command)
                 self.motion_history.append(
-                    PoseMove(
-                        *actual, min(elapsed, recovery.steps), max(0, elapsed - recovery.steps)
-                    )
+                    PoseMove(*actual, min(elapsed, move.steps), max(0, elapsed - move.steps))
                 )
             raise
-        return PoseMove(position, frame, gripper, recovery.steps, recovery.settle)
+        pose = self.controller.forward_pose(move.target)
+        return PoseMove(*pose, move.steps, move.settle)
 
     def joint_target_report(self) -> dict[str, int]:
         if not self.recover_joint_target:
@@ -340,6 +353,14 @@ class _MacroRollout(_Rollout):
         if not self.use_gripper_only_gate:
             return {}
         return {"gripper_only_motions": self.gripper_only_motions}
+
+    def joint_endpoint_report(self) -> dict[str, int]:
+        if not self.use_joint_endpoints:
+            return {}
+        return {
+            "joint_endpoint_candidates": self.joint_endpoint_candidates,
+            "joint_endpoint_motions": self.joint_endpoint_motions,
+        }
 
     def _retry_upward_line(self, motion: CartesianLine) -> CartesianLine:
         delta = motion.position - self._read_pinch()
@@ -376,15 +397,37 @@ class _MacroRollout(_Rollout):
             ):
                 stationary_arm = self.last_command[:5]
             prediction = prediction[:MOTION_OUTPUT_SIZE]
-        motion = decode_motion(
-            prediction,
-            self.sim.limits,
-            remaining,
-            spatial=self.spatial,
-            stationary_arm=stationary_arm,
+        try_joint_endpoint = (
+            self.use_joint_endpoints
+            and self.spatial
+            and joint_target is not None
+            and stationary_arm is None
+            and np.isfinite(prediction[[0, 1, 2, 17, 18]]).all()
+            and prediction[:2].argmax() == 0
+        )
+        direct = None
+        if try_joint_endpoint:
+            # The joint endpoint supplies the entire arm pose. Only the kind, jaw
+            # and duration are taken from the ordinary spatial prediction.
+            self.controller.target = self.last_command.astype(float)
+            self.joint_endpoint_candidates += 1
+            steps, settle = _motion_ticks(prediction, remaining)
+            grip = np.clip(prediction[2], *self.sim.limits[-1])
+            proposed = JointMove(np.r_[joint_target, grip], steps, max(settle, int(steps == 0)))
+            direct = self._checked_joint_target(proposed)
+        motion = (
+            direct
+            if direct is not None
+            else decode_motion(
+                prediction,
+                self.sim.limits,
+                remaining,
+                spatial=self.spatial,
+                stationary_arm=stationary_arm,
+            )
         )
         gripper_only = stationary_arm is not None and isinstance(motion, JointMove)
-        if isinstance(motion, JointMove):
+        if isinstance(motion, JointMove) and direct is None:
             # Preserve the arm's nominal velocity for uncertain duration predictions.
             motion = self._bounded_joint_move(motion)
         elif isinstance(motion, CartesianLine):
@@ -397,16 +440,28 @@ class _MacroRollout(_Rollout):
         if gripper_only:
             self.gripper_only_motions += 1
         try:
-            self.controller.execute(motion)
+            if direct is None:
+                self.controller.execute(motion)
+            else:
+                self.joint_endpoint_motions += 1
+                motion = self._execute_joint_endpoint(direct)
         except MotionFailure:
             if isinstance(motion, PoseMove) and self.steps == before:
-                recovered = (
-                    self._recover_joint_target(motion, joint_target)
-                    if self.recover_joint_target and joint_target is not None
-                    else None
-                )
+                recovered = None
+                if (
+                    self.recover_joint_target
+                    and joint_target is not None
+                    and not try_joint_endpoint
+                ):
+                    self.joint_target_candidates += 1
+                    target = np.r_[joint_target, motion.gripper]
+                    proposed = JointMove(target, motion.steps, motion.settle)
+                    recovered = self._checked_joint_target(
+                        proposed, matching_position=motion.position
+                    )
                 if recovered is not None:
-                    motion = recovered
+                    self.joint_target_recoveries += 1
+                    motion = self._execute_joint_endpoint(recovered)
                 elif self.recover_gripper:
                     motion = self._gripper_only(motion)
                 else:
@@ -445,6 +500,7 @@ class _MacroRollout(_Rollout):
                 result["line_recovery_attempts"] = self.line_recovery_attempts
             result.update(self.joint_target_report())
             result.update(self.gripper_only_report())
+            result.update(self.joint_endpoint_report())
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -772,6 +828,7 @@ def evaluate_macro(
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
     use_gripper_only_gate: bool = False,
+    use_joint_endpoints: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -873,10 +930,10 @@ def evaluate_macro(
         for actor in ((policy, preprocess), specialist, placement, turn, lift_recovery)
         if actor is not None
     ]
-    if recover_joint_target and not any(
+    if (recover_joint_target or use_joint_endpoints) and not any(
         getattr(config, "use_joint_target_head", False) for config in actor_configs
     ):
-        raise ValueError("Joint target recovery requires a checkpoint with learned joint targets")
+        raise ValueError("Joint endpoint execution needs a checkpoint with learned targets")
     if use_gripper_only_gate and not any(
         getattr(config, "use_gripper_only_gate", False) for config in actor_configs
     ):
@@ -905,6 +962,7 @@ def evaluate_macro(
             recover_upward_line=recover_upward_line,
             recover_joint_target=recover_joint_target,
             use_gripper_only_gate=use_gripper_only_gate,
+            use_joint_endpoints=use_joint_endpoints,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
         if placement is not None:
@@ -1054,6 +1112,17 @@ def evaluate_macro(
             if use_gripper_only_gate
             else {}
         ),
+        **(
+            {
+                "use_joint_endpoints": True,
+                "joint_endpoint_candidates": sum(
+                    ep["joint_endpoint_candidates"] for ep in episodes
+                ),
+                "joint_endpoint_motions": sum(ep["joint_endpoint_motions"] for ep in episodes),
+            }
+            if use_joint_endpoints
+            else {}
+        ),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -1110,6 +1179,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
     parser.add_argument("--use-gripper-only-gate", action="store_true")
+    parser.add_argument(
+        "--use-joint-endpoints",
+        action="store_true",
+        help="prefer predicted joint endpoints for smooth spatial motions",
+    )
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -1144,6 +1218,7 @@ def run_cli(args: argparse.Namespace) -> None:
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
         use_gripper_only_gate=args.use_gripper_only_gate,
+        use_joint_endpoints=args.use_joint_endpoints,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")

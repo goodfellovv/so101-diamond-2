@@ -9,10 +9,62 @@ from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from so101_diamond.macro_rollout import _MacroRollout, _predict_macros
 from so101_diamond.motion import SPEED, JointMove, MotionFailure, PoseMove
 from so101_diamond.motion_context import JOINT_TARGET_SIZE, MOTION_OUTPUT_SIZE
+from so101_diamond.pinch_kinematics import PinchKinematics
 from so101_diamond.sim import FPS, DiamondSim
 
 
 class JointTargetRecoveryTest(TestCase):
+    def test_native_joint_endpoint_uses_only_learned_kind_jaw_and_timing(self):
+        with DiamondSim() as sim:
+            sim.reset(0, "blue_up")
+            rollout, target, prediction = self._prediction(sim, enabled=False)
+            rollout.use_joint_endpoints = True
+            prediction[8:17] = np.nan
+            prediction[17:19] = np.log1p([2, 3])
+            with patch.object(rollout.controller, "execute") as execute:
+                self.assertIsNone(rollout.run_motion(prediction))
+
+            execute.assert_called_once()
+            executed = execute.call_args.args[0]
+            self.assertIsInstance(executed, JointMove)
+            np.testing.assert_array_equal(executed.target, target)
+            self.assertGreater(executed.steps, 2)
+            self.assertEqual(executed.settle, 3)
+            self.assertEqual(
+                rollout.joint_endpoint_report(),
+                {"joint_endpoint_candidates": 1, "joint_endpoint_motions": 1},
+            )
+            record = rollout.motion_history.observe()[-1]
+            position, frame, _ = rollout.controller.forward_pose(target)
+            expected = (position - POSITION_ORIGIN_M) / POSITION_SCALE_M
+            np.testing.assert_allclose(record[8:11], expected)
+            np.testing.assert_allclose(record[11:17], frame[:, :2].T.flatten(), atol=1e-7)
+
+    def test_rejected_native_candidate_falls_back_to_spatial_pose(self):
+        with DiamondSim() as sim:
+            sim.reset(0, "blue_up")
+            for reject in ("limits", "clearance", "nonfinite"):
+                with self.subTest(reject=reject):
+                    rollout, _, prediction = self._prediction(sim)
+                    rollout.use_joint_endpoints = True
+                    if reject == "limits":
+                        prediction[-1] = 99.0
+                    elif reject == "nonfinite":
+                        prediction[-1] = np.nan
+                    controller = rollout.controller
+                    with (
+                        patch.object(controller, "execute") as execute,
+                        patch.object(
+                            controller, "joint_path_above_table", return_value=False
+                        ) as clearance,
+                    ):
+                        rollout.run_motion(prediction)
+                    execute.assert_called_once()
+                    self.assertIsInstance(execute.call_args.args[0], PoseMove)
+                    self.assertEqual(clearance.call_count, int(reject == "clearance"))
+                    self.assertEqual(rollout.joint_endpoint_candidates, 1)
+                    self.assertEqual(rollout.joint_endpoint_motions, 0)
+
     def test_rejected_pose_uses_safe_joint_target_and_reobserves_with_effective_history(self):
         with DiamondSim() as sim:
             sim.reset(0, "blue_up")
@@ -107,3 +159,28 @@ class JointTargetRecoveryTest(TestCase):
         prediction[11:17] = (frame @ np.diag([-1, -1, 1]))[:, :2].T.reshape(-1)
         prediction[MOTION_OUTPUT_SIZE:] = target[:JOINT_TARGET_SIZE]
         return rollout, target, prediction
+
+
+class JointTargetFKLossTest(TestCase):
+    def test_weighted_loss_uses_only_valid_joint_targets_and_preserves_gradients(self):
+        kinematics = PinchKinematics()
+        expected = torch.zeros(1, 3, JOINT_TARGET_SIZE)
+        estimated = expected.clone()
+        estimated[..., 0] = torch.tensor([0.15, 0.8, -0.2])
+        estimated.requires_grad_()
+        valid = torch.tensor([[True, False, True]])
+        weights = torch.tensor([[0.1, 3.0, 0.4]])
+        loss = kinematics.loss(estimated, expected, valid, sample_weight=weights)
+        first = kinematics.loss(estimated[..., :1, :], expected[..., :1, :], valid[..., :1])
+        third = kinematics.loss(estimated[..., 2:, :], expected[..., 2:, :], valid[..., 2:])
+        torch.testing.assert_close(loss, (first * 0.1 + third * 0.4) / 0.5)
+        loss.backward()
+        self.assertGreater(estimated.grad[0, 0].abs().max().item(), 0)
+        self.assertGreater(estimated.grad[0, 2].abs().max().item(), 0)
+        self.assertEqual(estimated.grad[0, 1].abs().max().item(), 0.0)
+        self.assertEqual(
+            kinematics.loss(estimated, expected, ~torch.ones_like(valid), sample_weight=weights)
+            .detach()
+            .item(),
+            0.0,
+        )

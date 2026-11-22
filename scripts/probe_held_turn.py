@@ -84,6 +84,7 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
         use_gripper_only_gate=args.use_gripper_only_gate,
+        use_joint_endpoints=args.use_joint_endpoints,
     )
     rollout.cube, rollout.hold, rollout.peak_hold = cube, 0, 0
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
@@ -101,6 +102,7 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
                 "peak_hold": rollout.peak_hold,
                 **rollout.joint_target_report(),
                 **rollout.gripper_only_report(),
+                **rollout.joint_endpoint_report(),
             }
 
 
@@ -116,6 +118,7 @@ def main():
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
     parser.add_argument("--use-gripper-only-gate", action="store_true")
+    parser.add_argument("--use-joint-endpoints", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -131,8 +134,10 @@ def main():
     configs = [policy.config for policy, _ in policies.values()]
     if not all(getattr(config, "use_spatial_motions", False) for config in configs):
         parser.error("The probe requires spatial motion checkpoints")
-    if args.recover_joint_target and not any(config.use_joint_target_head for config in configs):
-        parser.error("Joint target recovery requires at least one checkpoint with learned targets")
+    if (args.recover_joint_target or args.use_joint_endpoints) and not any(
+        config.use_joint_target_head for config in configs
+    ):
+        parser.error("Joint endpoint execution needs at least one checkpoint with learned targets")
     if args.use_gripper_only_gate and not any(config.use_gripper_only_gate for config in configs):
         parser.error("Gripper-only execution needs at least one checkpoint with the trained gate")
     if not 0 < args.motions_per_query <= min(config.chunk_size for config in configs):
@@ -175,6 +180,8 @@ def main():
         report["recover_joint_target"] = True
     if args.use_gripper_only_gate:
         report["use_gripper_only_gate"] = True
+    if args.use_joint_endpoints:
+        report["use_joint_endpoints"] = True
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 

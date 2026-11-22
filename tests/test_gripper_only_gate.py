@@ -87,6 +87,7 @@ class GripperOnlyGateTest(TestCase):
                         True,
                         spatial=True,
                         use_gripper_only_gate=enabled,
+                        use_joint_endpoints=expected is JointMove,
                     )
                     arm_target = rollout.last_command.copy()
                     position, rotation, _ = rollout.controller.forward_pose(arm_target)
@@ -110,6 +111,7 @@ class GripperOnlyGateTest(TestCase):
                         history = rollout.motion_history.observe()[-1]
                         actual = (position - POSITION_ORIGIN_M) / POSITION_SCALE_M
                         np.testing.assert_allclose(history[8:11], actual)
+                        self.assertEqual(rollout.joint_endpoint_candidates, 0)
 
     def test_runtime_requests_both_optional_tails_in_the_same_forward(self):
         motion = torch.zeros(1, 1, MOTION_OUTPUT_SIZE + 1 + JOINT_TARGET_SIZE)

@@ -169,6 +169,7 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
         use_gripper_only_gate=args.use_gripper_only_gate,
+        use_joint_endpoints=args.use_joint_endpoints,
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
@@ -192,6 +193,7 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
                 "controller_failures": result["controller_failures"],
                 **rollout.joint_target_report(),
                 **rollout.gripper_only_report(),
+                **rollout.joint_endpoint_report(),
                 "released_slot": score.slot,
                 "hold_steps": score.hold,
                 "disturbed_staged_cube": score.disturbed,
@@ -213,8 +215,8 @@ def evaluate_held_placement(args: argparse.Namespace) -> dict:
         raise ValueError("Expected an ACT checkpoint with spatial motion macros")
     if config.use_pose_memory:
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
-    if args.recover_joint_target and not config.use_joint_target_head:
-        raise ValueError("Joint target recovery requires a checkpoint with learned joint targets")
+    if (args.recover_joint_target or args.use_joint_endpoints) and not config.use_joint_target_head:
+        raise ValueError("Joint endpoint execution needs a checkpoint with learned targets")
     if args.use_gripper_only_gate and not config.use_gripper_only_gate:
         raise ValueError("Gripper-only execution requires a checkpoint with the trained gate")
     if args.motions_per_query > config.chunk_size:
@@ -273,6 +275,7 @@ def evaluate_held_placement(args: argparse.Namespace) -> dict:
         "recover_upward_line": args.recover_upward_line,
         **({"recover_joint_target": True} if args.recover_joint_target else {}),
         **({"use_gripper_only_gate": True} if args.use_gripper_only_gate else {}),
+        **({"use_joint_endpoints": True} if args.use_joint_endpoints else {}),
         "overall": _rate([episode for stratum in strata for episode in stratum["episodes"]]),
         "strata": strata,
     }
@@ -290,6 +293,7 @@ def main() -> None:
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
     parser.add_argument("--use-gripper-only-gate", action="store_true")
+    parser.add_argument("--use-joint-endpoints", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
