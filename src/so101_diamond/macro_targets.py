@@ -33,6 +33,7 @@ _ROLE_FOR_PHASE = {
 }
 MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
+PLACE_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.PLACE]
 
 
 class MacroTargets:

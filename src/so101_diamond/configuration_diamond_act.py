@@ -39,6 +39,7 @@ class DiamondACTConfig(ACTConfig):
     use_compression_anchors: bool = False
     use_held_placement_anchors: bool = False
     use_held_placement_yaw_anchor: bool = False
+    train_held_placement_head_only: bool = False
     held_placement_yaw_from_endpoint: bool = False
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
@@ -117,6 +118,8 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Held placement anchors require spatial motions")
         if self.use_held_placement_yaw_anchor and not self.use_held_placement_anchors:
             raise ValueError("Placement yaw requires held placement anchors")
+        if self.train_held_placement_head_only and not self.use_held_placement_anchors:
+            raise ValueError("Held-head-only training requires held placement anchors")
         if self.held_placement_yaw_from_endpoint and not self.use_held_placement_yaw_anchor:
             raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
         if self.use_learned_query_boundaries and not self.use_spatial_motions:

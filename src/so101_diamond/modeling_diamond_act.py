@@ -24,6 +24,7 @@ from .macro_targets import (
     MACRO_JOINT_TARGET,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
+    PLACE_MOTION_ROLE,
     TURN_MOTION_ROLE,
 )
 from .motion_anchors import MotionAnchors
@@ -194,6 +195,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += MotionAnchors.compression_anchor_count
             if config.use_held_placement_anchors:
                 output_size += MotionAnchors.held_placement_anchor_count
+            if config.train_held_placement_head_only:
+                self._held_head_motion_width = output_size
             if config.use_phase_motion_heads:
                 output_size = MOTION_ROLE_COUNT * (output_size + 1)
             if config.use_turn_frame_anchor:
@@ -261,9 +264,37 @@ class DiamondACTPolicy(ACTPolicy):
             period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
             self._pose_memory = PoseMemory(period)
 
+    def get_optim_params(self):
+        if not self.config.train_held_placement_head_only:
+            return super().get_optim_params()
+
+        head = self.model.action_head
+        if not hasattr(self, "_held_head_mask"):
+            width = self._held_head_motion_width
+            offset = PLACE_MOTION_ROLE * width if self.config.use_phase_motion_heads else 0
+            row_mask = torch.zeros(head.out_features, dtype=torch.bool, device=head.weight.device)
+            end = offset + width
+            row_mask[end - MotionAnchors.held_placement_anchor_count : end] = True
+            if self.config.use_held_placement_yaw_anchor:
+                row_mask[offset + PLACEMENT_YAW_GATE_INDEX] = True
+                row_mask[offset + PLACEMENT_YAW_RESIDUAL_INDEX] = True
+            self.register_buffer("_held_head_mask", row_mask, persistent=False)
+            self.requires_grad_(False)
+            head.requires_grad_(True)
+            head.weight.register_hook(
+                lambda gradient: gradient.masked_fill(~self._held_head_mask[:, None], 0)
+            )
+            head.bias.register_hook(lambda gradient: gradient.masked_fill(~self._held_head_mask, 0))
+            self.train(self.training)
+        # Zero gradients alone would still allow AdamW to decay frozen rows.
+        return [{"params": [head.weight, head.bias], "weight_decay": 0.0}]
+
     def train(self, mode: bool = True):
         super().train(mode)
-        if self.config.use_pose_memory:
+        if hasattr(self, "_held_head_mask"):
+            for module in self.children():
+                module.eval()
+        elif self.config.use_pose_memory:
             self.pose_encoder.eval()
         return self
 
@@ -662,6 +693,12 @@ class DiamondACTPolicy(ACTPolicy):
         return output, poses, None if target_logits is None else target_logits[1]
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+        if (
+            self.training
+            and self.config.train_held_placement_head_only
+            and not hasattr(self, "_held_head_mask")
+        ):
+            raise ValueError("Held-head-only training requires LeRobot's policy optimizer preset")
         if CUBE_POSE not in batch:
             raise ValueError(
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
