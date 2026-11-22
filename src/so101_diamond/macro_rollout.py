@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 
 from .compression_demo import StagedSim
-from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
+from .cube_labels import POSE_SIZE, POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
 from .motion import (
@@ -24,7 +24,7 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
-from .scene import GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
+from .scene import CUBE_COUNT, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
@@ -34,6 +34,25 @@ NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
+
+
+def _estimated_cubes_staged(poses: np.ndarray) -> bool:
+    if not np.isfinite(poses).all():
+        return False
+    centers = POSITION_ORIGIN_M + POSITION_SCALE_M * poses[:, :3]
+    if np.any(np.abs(centers[:, 2] - HALF_CUBE) > 0.007):
+        return False
+    normals = np.cross(poses[:, 3:6], poses[:, 6:9])
+    magnitude = np.linalg.norm(normals, axis=-1)
+    if np.any((magnitude < 1e-6) | (normals[:, 2] < 0.90 * magnitude)):
+        return False
+    distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
+    slots = distances.argmin(axis=-1)
+    # The staging tolerance circles are disjoint, so each close cube has one slot.
+    return bool(
+        len(np.unique(slots)) == CUBE_COUNT
+        and np.all(distances[np.arange(CUBE_COUNT), slots] <= 0.011)
+    )
 
 
 def decode_motion(
@@ -132,6 +151,7 @@ class _MacroRollout(_Rollout):
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
+        self.staged_cadence_step: int | None = None
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -156,6 +176,11 @@ class _MacroRollout(_Rollout):
         if self.motion_history is not None:
             observation[MOTION_HISTORY] = self.motion_history.observe()
         return observation
+
+    def use_staged_cadence(self, poses: np.ndarray) -> bool:
+        if self.staged_cadence_step is None and _estimated_cubes_staged(poses):
+            self.staged_cadence_step = self.steps
+        return self.staged_cadence_step is not None
 
     def _read_pinch(self) -> np.ndarray:
         data = self.controller.kinematics
@@ -303,6 +328,13 @@ class _MacroRollout(_Rollout):
 
 
 def _predict_macros(policy, preprocess, observations: list[dict], count: int) -> np.ndarray:
+    commands, _ = _predict_macro_batch(policy, preprocess, observations, count)
+    return commands
+
+
+def _predict_macro_batch(
+    policy, preprocess, observations: list[dict], count: int, *, with_poses: bool = False
+) -> tuple[np.ndarray, np.ndarray | None]:
     import torch
 
     batch = {}
@@ -311,14 +343,22 @@ def _predict_macros(policy, preprocess, observations: list[dict], count: int) ->
         if key.startswith("observation.images."):
             tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
         batch[key] = tensor
-    output = policy.predict_motion_chunk(preprocess(batch))
+    inputs = preprocess(batch)
+    poses = None
+    if with_poses:
+        output, estimated = policy.predict_motion_chunk_with_poses(inputs)
+        if estimated.shape != (len(observations), CUBE_COUNT, POSE_SIZE):
+            raise ValueError("Expected a batch of estimated cube poses")
+        poses = estimated.float().cpu().numpy()
+    else:
+        output = policy.predict_motion_chunk(inputs)
     if output.ndim != 3 or output.shape[0] != len(observations):
         raise ValueError("Expected motion predictions for the active rollouts")
     if output.shape[1] < count:
         raise ValueError("Motions per query exceeds the predicted chunk length")
     if output.shape[2] != MOTION_OUTPUT_SIZE:
         raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
-    return output[:, :count].float().cpu().numpy()
+    return output[:, :count].float().cpu().numpy(), poses
 
 
 def evaluate_macro(
@@ -332,6 +372,7 @@ def evaluate_macro(
     domain: str = "grid",
     objective: str = "assembly",
     motions_per_query: int = 1,
+    staged_motions_per_query: int | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -344,6 +385,10 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    if staged_motions_per_query is not None and (
+        objective != "assembly" or staged_motions_per_query < 1
+    ):
+        raise ValueError("Staged motions per query must be positive and require assembly")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -353,6 +398,10 @@ def evaluate_macro(
     policy, preprocess, _ = _load_act(checkpoint, device)
     if not callable(getattr(policy, "predict_motion_chunk", None)):
         raise ValueError("Expected an ACT checkpoint with a motion head")
+    if staged_motions_per_query is not None and not callable(
+        getattr(policy, "predict_motion_chunk_with_poses", None)
+    ):
+        raise ValueError("Staged cadence requires RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
     use_history = getattr(policy.config, "use_joint_history", False)
@@ -387,6 +436,7 @@ def evaluate_macro(
 
     active = [start(first, next(pending))]
     active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
+    max_motions = max(motions_per_query, staged_motions_per_query or motions_per_query)
     with (
         mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
         ThreadPoolExecutor(max_workers=size) as pool,
@@ -394,13 +444,30 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            commands = _predict_macros(policy, preprocess, observations, motions_per_query)
+            commands, poses = _predict_macro_batch(
+                policy,
+                preprocess,
+                observations,
+                max_motions,
+                with_poses=staged_motions_per_query is not None,
+            )
+            if poses is None:
+                chunks = commands
+            else:
+                chunks = []
+                for rollout, chunk, estimate in zip(active, commands, poses, strict=True):
+                    count = motions_per_query
+                    if rollout.use_staged_cadence(estimate):
+                        count = staged_motions_per_query
+                    chunks.append(chunk[:count])
             updated = []
-            completed = pool.map(_MacroRollout.run_predictions, active, commands)
+            completed = pool.map(_MacroRollout.run_predictions, active, chunks)
             for rollout, result in zip(active, completed, strict=True):
                 if result is None:
                     updated.append(rollout)
                     continue
+                if staged_motions_per_query is not None:
+                    result["staged_cadence_step"] = rollout.staged_cadence_step
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -418,6 +485,11 @@ def evaluate_macro(
         "objective": objective,
         "max_steps": limit,
         "motions_per_query": motions_per_query,
+        **(
+            {"staged_motions_per_query": staged_motions_per_query}
+            if staged_motions_per_query is not None
+            else {}
+        ),
         "recover_gripper": recover_gripper,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
@@ -452,6 +524,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--motions-per-query", type=int, default=1)
+    parser.add_argument(
+        "--staged-motions-per-query",
+        type=int,
+        help="change assembly cadence once RGB estimates show four staged cubes",
+    )
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
@@ -474,6 +551,7 @@ def run_cli(args: argparse.Namespace) -> None:
         domain=args.domain,
         objective=args.objective,
         motions_per_query=args.motions_per_query,
+        staged_motions_per_query=args.staged_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )

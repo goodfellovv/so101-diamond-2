@@ -434,8 +434,13 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_grasp_frame_loss"] = grasp_loss.detach().item()
         return loss, stats
 
-    @torch.no_grad()
     def predict_motion_chunk(self, batch: dict[str, Tensor]) -> Tensor:
+        output, _ = self.predict_motion_chunk_with_poses(batch)
+        return output
+
+    @torch.no_grad()
+    def predict_motion_chunk_with_poses(self, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+        """Return motion predictions with the RGB pose estimates used to make them."""
         if not self.config.use_motion_macros:
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
@@ -453,7 +458,7 @@ class DiamondACTPolicy(ACTPolicy):
             output, _, _ = self.motion_anchors(output, poses, pinch)
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses)
-        return output
+        return output, poses
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
