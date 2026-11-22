@@ -11,6 +11,8 @@ from scipy.spatial.transform import Rotation
 from .scene import JOINTS
 
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
+IK_ROTATION_RESIDUAL = 0.26
+RECOVERY_ROTATION_RESIDUAL = 0.335
 
 
 class MotionFailure(RuntimeError):
@@ -97,7 +99,12 @@ class MotionController:
         return self._solve_frame(position, rotation.as_matrix(), initial)
 
     def _solve_frame(
-        self, position: np.ndarray, frame: np.ndarray, initial: np.ndarray
+        self,
+        position: np.ndarray,
+        frame: np.ndarray,
+        initial: np.ndarray,
+        *,
+        rotation_residual: float = IK_ROTATION_RESIDUAL,
     ) -> np.ndarray:
         def residual(joints: np.ndarray) -> np.ndarray:
             self.kinematics.qpos[self.arm_addresses] = joints
@@ -121,7 +128,7 @@ class MotionController:
                 gtol=1e-5,
             )
             error = residual(result.x)
-            if np.linalg.norm(error[:3]) <= 0.28 and np.linalg.norm(error[3:]) <= 0.26:
+            if np.linalg.norm(error[:3]) <= 0.28 and np.linalg.norm(error[3:]) <= rotation_residual:
                 return result.x
         raise MotionFailure(f"Unreachable pinch pose {position.round(3)}")
 
@@ -152,6 +159,7 @@ class MotionController:
         speed: float,
         *,
         limit: int | None = None,
+        rotation_residual: float = IK_ROTATION_RESIDUAL,
     ) -> None:
         start = self.read_pinch().copy()
         steps = line_steps(start, position, self.frequency, speed)
@@ -160,14 +168,19 @@ class MotionController:
         fractions = np.linspace(0, 1, steps + 1)[1:]
         for fraction in fractions[:limit]:
             joints = self._solve_frame(
-                start + fraction * (position - start), frame, self.target[:5]
+                start + fraction * (position - start),
+                frame,
+                self.target[:5],
+                rotation_residual=rotation_residual,
             )
             self.target = np.r_[joints, self.target[-1]]
             self._step(self.target)
         for _ in range(settle):
             self._step(self.target)
 
-    def execute(self, motion: Motion, *, limit: int | None = None) -> None:
+    def execute(
+        self, motion: Motion, *, limit: int | None = None, relax_line_rotation: bool = False
+    ) -> None:
         """Execute one motion. A limit can replay the prefix of an interrupted line."""
         if isinstance(motion, JointMove):
             self._move(motion.target, motion.settle, steps=motion.steps)
@@ -180,5 +193,12 @@ class MotionController:
             self._move(target, motion.settle, steps=max(motion.steps, minimum_steps))
         else:
             self._line_frame(
-                motion.position, motion.frame, motion.settle, motion.speed, limit=limit
+                motion.position,
+                motion.frame,
+                motion.settle,
+                motion.speed,
+                limit=limit,
+                rotation_residual=(
+                    RECOVERY_ROTATION_RESIDUAL if relax_line_rotation else IK_ROTATION_RESIDUAL
+                ),
             )

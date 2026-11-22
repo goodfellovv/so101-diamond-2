@@ -29,8 +29,9 @@ EVENT_PRIORITY = {
     "post_displacement": 1,
     "post_staging": 2,
     "gripper_recovery": 3,
-    "post_miss": 4,
-    "motion_rejected": 5,
+    "upward_line_recovery": 4,
+    "post_miss": 5,
+    "motion_rejected": 6,
 }
 
 
@@ -39,13 +40,15 @@ def _intervention_event(
     occupied: tuple[int, ...],
     initial_xy: np.ndarray,
     initial_arm: np.ndarray,
-    prior_faults: tuple[int, int],
+    prior_faults: tuple[int, int, int],
 ) -> str | None:
     # Scene coordinates select training snapshots only. They are never policy features.
     if rollout.controller_failures > prior_faults[0]:
         return "motion_rejected"
     if rollout.gripper_recoveries > prior_faults[1]:
         return "gripper_recovery"
+    if rollout.line_recovery_attempts > prior_faults[2]:
+        return "upward_line_recovery"
     sim = rollout.sim
     pinch = sim.data.site("pinch").xpos
     cube_xy = sim.cube_positions[:, :2]
@@ -77,7 +80,7 @@ def _failed_spatial_prefix(
     initial_arm = sim.state
     probe = Expert(sim)
     starts: dict[tuple[int, ...], RecoveryStart] = {}
-    prior_faults = (0, 0)
+    prior_faults = (0, 0, 0)
 
     while True:
         if rollout.steps:
@@ -102,7 +105,11 @@ def _failed_spatial_prefix(
                         motion_prehistory=motion_history.observe(),
                     )
 
-        prior_faults = rollout.controller_failures, rollout.gripper_recoveries
+        prior_faults = (
+            rollout.controller_failures,
+            rollout.gripper_recoveries,
+            rollout.line_recovery_attempts,
+        )
         result = rollout.run_predictions(predict(rollout.observe()))
         if result is not None:
             if result["success"]:
@@ -135,6 +142,7 @@ def collect_spatial_recovery(
     domain: str = "grid",
     motions_per_query: int = 1,
     recover_gripper: bool = False,
+    recover_upward_line: bool = False,
 ) -> None:
     import torch
 
@@ -173,6 +181,7 @@ def collect_spatial_recovery(
             spatial=True,
             recover_gripper=recover_gripper,
             learned_query_boundaries=learned_query_boundaries,
+            recover_upward_line=recover_upward_line,
         )
         return _failed_spatial_prefix(rollout, predict, rejected)
 
@@ -189,6 +198,7 @@ def collect_spatial_recovery(
         motion_options={
             "motions_per_query": motions_per_query,
             "recover_gripper": recover_gripper,
+            **({"recover_upward_line": True} if recover_upward_line else {}),
             "learned_query_boundaries": learned_query_boundaries,
         },
     )
@@ -207,6 +217,7 @@ def main() -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
+    parser.add_argument("--recover-upward-line", action="store_true")
     args = parser.parse_args()
     offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
@@ -220,6 +231,7 @@ def main() -> None:
         domain=args.domain,
         motions_per_query=args.motions_per_query,
         recover_gripper=args.recover_gripper,
+        recover_upward_line=args.recover_upward_line,
     )
 
 

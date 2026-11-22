@@ -3,6 +3,7 @@
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from itertools import cycle
 from pathlib import Path
 
@@ -29,6 +30,8 @@ OBJECTIVES = ("assembly", "first-lift")
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
+UPWARD_LINE_MAX_DISTANCE_M = 0.035
+UPWARD_LINE_MIN_HEIGHT_M = 0.050
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
@@ -114,6 +117,7 @@ class _MacroRollout(_Rollout):
         recover_gripper: bool = False,
         *,
         learned_query_boundaries: bool = False,
+        recover_upward_line: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -123,6 +127,7 @@ class _MacroRollout(_Rollout):
         self.limit = limit
         self.spatial = spatial
         self.recover_gripper = recover_gripper
+        self.recover_upward_line = recover_upward_line
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
@@ -132,6 +137,7 @@ class _MacroRollout(_Rollout):
         self.macros = 0
         self.controller_failures = 0
         self.gripper_recoveries = 0
+        self.line_recovery_attempts = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -200,6 +206,20 @@ class _MacroRollout(_Rollout):
         self.controller.execute(recovery)
         return PoseMove(position, frame, motion.gripper, recovery.steps, recovery.settle)
 
+    def _retry_upward_line(self, motion: CartesianLine) -> CartesianLine:
+        delta = motion.position - self._read_pinch()
+        if (
+            motion.position[2] < UPWARD_LINE_MIN_HEIGHT_M
+            or delta[2] <= 0
+            or np.linalg.norm(delta) > UPWARD_LINE_MAX_DISTANCE_M
+        ):
+            raise MotionFailure("Rejected line is outside the upward recovery range")
+        self.controller.target = self.last_command.astype(float)
+        self.line_recovery_attempts += 1
+        self.controller.execute(motion, relax_line_rotation=True)
+        _, effective_frame, _ = self.controller.forward_pose(self.last_command)
+        return replace(motion, frame=effective_frame)
+
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
@@ -216,9 +236,12 @@ class _MacroRollout(_Rollout):
         try:
             self.controller.execute(motion)
         except MotionFailure:
-            if not self.recover_gripper or not isinstance(motion, PoseMove) or self.steps != before:
+            if self.recover_gripper and isinstance(motion, PoseMove) and self.steps == before:
+                motion = self._gripper_only(motion)
+            elif self.recover_upward_line and isinstance(motion, CartesianLine):
+                motion = self._retry_upward_line(motion)
+            else:
                 raise
-            motion = self._gripper_only(motion)
         self._sample_progress()
         if self.motion_history is not None:
             self.motion_history.append(motion)
@@ -237,6 +260,8 @@ class _MacroRollout(_Rollout):
             result.update(macros=self.macros, controller_failures=self.controller_failures)
             if self.recover_gripper:
                 result["gripper_recoveries"] = self.gripper_recoveries
+            if self.recover_upward_line:
+                result["line_recovery_attempts"] = self.line_recovery_attempts
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -257,12 +282,12 @@ class _MacroRollout(_Rollout):
         self.queries += 1
         for index, prediction in enumerate(predictions):
             failures = self.controller_failures
-            recoveries = self.gripper_recoveries
+            recoveries = self.gripper_recoveries, self.line_recovery_attempts
             result = self.run_motion(prediction)
             if (
                 result is not None
                 or self.controller_failures != failures
-                or self.gripper_recoveries != recoveries
+                or (self.gripper_recoveries, self.line_recovery_attempts) != recoveries
             ):
                 # Reobserve whenever the commanded motion could not be executed as predicted.
                 return result
@@ -307,6 +332,7 @@ def evaluate_macro(
     objective: str = "assembly",
     motions_per_query: int = 1,
     recover_gripper: bool = False,
+    recover_upward_line: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -349,6 +375,7 @@ def evaluate_macro(
             spatial,
             recover_gripper,
             learned_query_boundaries=learned_query_boundaries,
+            recover_upward_line=recover_upward_line,
         )
 
     active = [start(first, next(pending))]
@@ -385,6 +412,7 @@ def evaluate_macro(
         "max_steps": limit,
         "motions_per_query": motions_per_query,
         "recover_gripper": recover_gripper,
+        **({"recover_upward_line": True} if recover_upward_line else {}),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -413,6 +441,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
+    parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -432,6 +461,7 @@ def run_cli(args: argparse.Namespace) -> None:
         objective=args.objective,
         motions_per_query=args.motions_per_query,
         recover_gripper=args.recover_gripper,
+        recover_upward_line=args.recover_upward_line,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
