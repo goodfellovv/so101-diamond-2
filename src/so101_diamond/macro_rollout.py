@@ -338,11 +338,14 @@ def _predict_macro_batch(
     import torch
 
     batch = {}
-    for key in observations[0]:
-        tensor = torch.from_numpy(np.stack([example[key] for example in observations]))
+    single = len(observations) == 1
+    for key, value in observations[0].items():
+        frames = value if single else np.stack([example[key] for example in observations])
+        tensor = torch.from_numpy(frames)
         if key.startswith("observation.images."):
-            tensor = tensor.permute(0, 3, 1, 2).float().div_(255)
-        batch[key] = tensor
+            channels_first = (2, 0, 1) if single else (0, 3, 1, 2)
+            tensor = tensor.permute(channels_first).float().div_(255)
+        batch[key] = tensor.unsqueeze(0) if single else tensor
     inputs = preprocess(batch)
     poses = None
     if with_poses:

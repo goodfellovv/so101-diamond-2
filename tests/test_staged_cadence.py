@@ -1,17 +1,33 @@
+from types import SimpleNamespace
 from unittest import TestCase
 
 import numpy as np
+import torch
 
 from so101_diamond.cube_labels import POSITION_SCALE_M, encode_cube_poses
 from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
     _estimated_cubes_staged,
     _MacroRollout,
+    _predict_macro_batch,
 )
+from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.scene import CUBE_COUNT, HALF_CUBE
 
 
 class StagedCadenceTest(TestCase):
+    def test_single_rgb_frame_preserves_the_deployment_tensor_layout(self):
+        camera = "observation.images.overhead"
+        frame = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+        expected = torch.from_numpy(frame).permute(2, 0, 1).float().div(255).unsqueeze(0)
+
+        def predict(batch):
+            torch.testing.assert_close(batch[camera], expected, check_stride=True)
+            return torch.zeros(1, 1, MOTION_OUTPUT_SIZE)
+
+        policy = SimpleNamespace(predict_motion_chunk=predict)
+        _predict_macro_batch(policy, lambda batch: batch, [{camera: frame}], 1)
+
     def test_estimates_require_unique_staging_slots_and_resting_blue_up_faces(self):
         staged = self._staged()
         self.assertTrue(_estimated_cubes_staged(staged))
