@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,7 @@ def load_data(path: Path, split: str, device: str, carried, staged):
     with np.load(path, allow_pickle=False) as file:
         if file["split"].item() != split:
             raise ValueError(f"Unexpected split in {path}")
+        native = "source_root" not in file
         seeds, status, joints = (file[key] for key in ("seed", "slot_status", "q"))
         if (
             seeds.ndim != 1
@@ -77,7 +79,7 @@ def load_data(path: Path, split: str, device: str, carried, staged):
         if cameras is not None:
             rgb = torch.from_numpy(cameras[rows]).permute(0, 1, 4, 2, 3).to(device)
         features.append(feasibility_features(q, rgb, carried=carried, staged=staged).cpu())
-    return torch.cat(features), torch.from_numpy(status), seeds
+    return torch.cat(features), torch.from_numpy(status), seeds, native
 
 
 def evaluate(scores: torch.Tensor, status: torch.Tensor) -> dict:
@@ -113,53 +115,63 @@ def main():
     parser.add_argument("--staged", type=Path)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--native-weight", type=float, default=1.0)
     args = parser.parse_args()
     report = args.output.with_suffix(".json")
     if args.epochs < 1 or args.output.suffix != ".safetensors" or (
         args.output.exists() or report.exists()
     ):
         parser.error("Choose positive epochs and a new .safetensors output")
+    if not 1.0 <= args.native_weight < math.inf:
+        parser.error("--native-weight must be finite and at least one")
     device = args.device
     carried = load_carried(args.carried, device) if args.carried else None
     staged = load_staged(args.staged, device) if args.staged else None
-    validation_x, validation_y, validation_seeds = load_data(
+    validation_x, validation_y, validation_seeds, _ = load_data(
         args.validation, "validation", device, carried, staged
     )
-    features, labels, training_seeds = [], [], set()
+    features, labels, weights, training_seeds = [], [], [], set()
     for path in args.train:
-        input_rows, outcomes, ids = load_data(path, "train", device, carried, staged)
+        input_rows, outcomes, ids, native = load_data(path, "train", device, carried, staged)
         if overlap := training_seeds.intersection(ids):
             raise ValueError(f"Training seeds overlap at {path}: {sorted(overlap)[:5]}")
         training_seeds.update(ids.tolist())
         features.append(input_rows)
         labels.append(outcomes)
+        weights.append(torch.full((len(ids),), args.native_weight if native else 1.0))
     if training_seeds.intersection(validation_seeds):
         raise ValueError("Train and validation seeds overlap")
 
     x = torch.cat(features)
     truth = (torch.cat(labels) == 1).float()
+    row_weights = torch.cat(weights)
     torch.manual_seed(2026)
     model = SlotFeasibility(x.shape[-1]).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
     batches = torch.utils.data.DataLoader(
-        torch.utils.data.TensorDataset(x, truth), batch_size=48, shuffle=True
+        torch.utils.data.TensorDataset(x, truth, row_weights), batch_size=48, shuffle=True
     )
     losses = []
     for epoch in range(args.epochs):
         total = 0.0
-        for rows, target in batches:
-            loss = F.binary_cross_entropy_with_logits(model(rows.to(device)), target.to(device))
+        for rows, target, weight in batches:
+            errors = F.binary_cross_entropy_with_logits(
+                model(rows.to(device)), target.to(device), reduction="none"
+            ).mean(dim=-1)
+            denominator = weight.sum().item()
+            loss = (errors * weight.to(device)).sum() / denominator
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
-            total += loss.detach().item() * len(rows)
-        losses.append(total / len(x))
+            total += loss.detach().item() * denominator
+        losses.append(total / row_weights.sum().item())
         if (epoch + 1) % 10 == 0:
             print(f"epoch {epoch + 1}/{args.epochs}, train loss {losses[-1]:.4f}", flush=True)
     with torch.no_grad():
         scores = model(validation_x.to(device)).sigmoid().cpu()
     result = {
         "input_features": x.shape[-1],
+        "native_weight": args.native_weight,
         "training_rows": len(x),
         "train_seeds": sorted(training_seeds),
         "train_loss": losses,
