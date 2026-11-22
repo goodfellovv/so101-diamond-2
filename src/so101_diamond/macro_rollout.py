@@ -939,11 +939,26 @@ def _predict_assembly_handoff(
             midpoint.finish(rollout.steps, "staged")
         else:
             slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
+            midpoint_commands = None
+            if midpoint.exit_observer is not None:
+                midpoint_commands, midpoint_estimates = _predict_macro_batch(
+                    *midpoint_recovery,
+                    observations,
+                    midpoint_recovery_motions_per_query,
+                    with_poses=True,
+                )
+                slots = midpoint.exit_observer.observe(
+                    rollout.steps, midpoint_estimates[0], pinch, jaw
+                )
             if slots is not None and midpoint.entry_slots < slots:
                 midpoint.finish(rollout.steps, "slot_gain")
                 return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
             return _predict_specialist(
-                rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
+                rollout,
+                observations,
+                midpoint_recovery,
+                midpoint_recovery_motions_per_query,
+                commands=midpoint_commands,
             )
     if recovery is not None and recovery.started_at is not None:
         if compression_ready or all_staged:
@@ -1062,6 +1077,7 @@ def evaluate_macro(
     midpoint_confirm_gap_ticks: int = 0,
     midpoint_intercept_rejections: bool = False,
     midpoint_recovery_ticks: int = MIDPOINT_RECOVERY_TICK_LIMIT,
+    midpoint_recovery_exit_poses: str = "primary",
     audit_midpoint_staging: bool = False,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
@@ -1162,6 +1178,11 @@ def evaluate_macro(
         raise ValueError("Midpoint rejection interception requires both recovery checkpoints")
     if midpoint_recovery_ticks < 1:
         raise ValueError("Midpoint recovery ticks must be positive")
+    if midpoint_recovery_exit_poses not in ("primary", "midpoint"):
+        raise ValueError("Midpoint recovery exit poses must be primary or midpoint")
+    use_midpoint_exit_poses = midpoint_recovery_exit_poses == "midpoint"
+    if use_midpoint_exit_poses and midpoint_recovery_checkpoint is None:
+        raise ValueError("Midpoint exit poses require a midpoint recovery checkpoint")
     if midpoint_recovery_checkpoint is None and (
         midpoint_recovery_ticks != MIDPOINT_RECOVERY_TICK_LIMIT or audit_midpoint_staging
     ):
@@ -1269,6 +1290,10 @@ def evaluate_macro(
             raise ValueError("Midpoint recovery requires RGB pose estimates from the primary ACT")
         midpoint_policy, midpoint_preprocess, _ = _load_act(midpoint_recovery_checkpoint, device)
         _validate_staged_policy(policy, midpoint_policy, label="midpoint recovery")
+        if use_midpoint_exit_poses and not callable(
+            getattr(midpoint_policy, "predict_motion_chunk_with_poses", None)
+        ):
+            raise ValueError("The midpoint recovery checkpoint must provide RGB poses for its exit")
         if midpoint_recovery_motions_per_query > midpoint_policy.config.chunk_size:
             raise ValueError("Midpoint recovery cadence exceeds the checkpoint's chunk length")
         midpoint_recovery = midpoint_policy, midpoint_preprocess
@@ -1342,6 +1367,7 @@ def evaluate_macro(
                 tick_limit=midpoint_recovery_ticks,
                 confirm_gap_ticks=midpoint_confirm_gap_ticks,
                 intercept_rejections=midpoint_intercept_rejections,
+                use_midpoint_exit_poses=use_midpoint_exit_poses,
             )
             if audit_midpoint_staging:
                 rollout.midpoint_staging_scores = {}
@@ -1571,6 +1597,11 @@ def evaluate_macro(
         **({"midpoint_intercept_rejections": True} if midpoint_intercept_rejections else {}),
         **({"audit_midpoint_staging": True} if audit_midpoint_staging else {}),
         **(
+            {"midpoint_recovery_exit_poses": midpoint_recovery_exit_poses}
+            if use_midpoint_exit_poses
+            else {}
+        ),
+        **(
             {"assembly_recovery_before_first_stage": True}
             if assembly_recovery_before_first_stage
             else {}
@@ -1688,6 +1719,12 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help="maximum servo ticks for one midpoint ACT intervention",
     )
     parser.add_argument(
+        "--midpoint-recovery-exit-poses",
+        choices=("primary", "midpoint"),
+        default="primary",
+        help="RGB pose head used to confirm a released slot gain during midpoint recovery",
+    )
+    parser.add_argument(
         "--audit-midpoint-staging",
         action="store_true",
         help="score released physical staging during midpoint ACT without changing commands",
@@ -1765,6 +1802,7 @@ def run_cli(args: argparse.Namespace) -> None:
         midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,
         midpoint_intercept_rejections=args.midpoint_intercept_rejections,
         midpoint_recovery_ticks=args.midpoint_recovery_ticks,
+        midpoint_recovery_exit_poses=args.midpoint_recovery_exit_poses,
         audit_midpoint_staging=args.audit_midpoint_staging,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,

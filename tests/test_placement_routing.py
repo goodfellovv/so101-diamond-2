@@ -751,15 +751,59 @@ class PlacementRoutingTest(TestCase):
                 self.assertEqual(route.rejection_entries, 0)
                 midpoint[0].predict_motion_chunk.assert_not_called()
 
+    def test_midpoint_exit_pose_head_reuses_commands_and_does_not_choose_the_entry(self):
+        rollout = self._rollout()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+            use_midpoint_exit_poses=True
+        )
+        primary = self._primary(_late_poses((0, 90, 90, 90)))
+        midpoint = self._specialist(2, count=1)
+        specialist_poses = torch.from_numpy(_late_poses((0, 0, 90, 90))[None])
+        midpoint[0].predict_motion_chunk_with_poses = Mock(
+            return_value=(torch.full((1, 1, MOTION_OUTPUT_SIZE), 2), specialist_poses)
+        )
+
+        def predict(step, jaw=0.33):
+            rollout.steps = step
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout, [observation], primary, None, 1, 3, midpoint_recovery=midpoint
+            )[0, 0, 0]
+
+        self.assertEqual(predict(10), 1)
+        self.assertEqual(predict(11), 1)
+        self.assertEqual(predict(11 + ASSEMBLY_RECOVERY_STALL_TICKS), 2)
+        self.assertEqual(route.entry_slots, frozenset({0}))
+        midpoint[0].predict_motion_chunk_with_poses.assert_not_called()
+
+        self.assertEqual(predict(512, jaw=0.20), 2)
+        self.assertEqual(predict(513), 2)
+        self.assertEqual(predict(514), 1)
+        midpoint[0].predict_motion_chunk.assert_called_once()
+        self.assertEqual(midpoint[0].predict_motion_chunk_with_poses.call_count, 3)
+        interval = route.intervals[-1]
+        self.assertEqual(interval["reason"], "slot_gain")
+        self.assertEqual(interval["last_confirmed_slots"], [0])
+        self.assertEqual(interval["exit_pose_head"], "midpoint")
+        self.assertEqual(interval["last_exit_confirmed_slots"], [0, 1])
+
     def test_midpoint_yields_to_compression_on_first_clear_staged_query(self):
         rollout = self._rollout()
-        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+            use_midpoint_exit_poses=True
+        )
         route.start(500, frozenset({0, 1}))
         rollout.staged_handoff = {}
         rollout._check_staged_release = Mock(side_effect=[False, True])
         rollout.use_staged_cadence = Mock(wraps=rollout.use_staged_cadence)
         primary = self._primary(_late_poses((0, 0, 0, 0)))
         midpoint, compression = self._specialist(2, count=1), self._specialist(3)
+        midpoint[0].predict_motion_chunk_with_poses = Mock(
+            return_value=(
+                torch.full((1, 1, MOTION_OUTPUT_SIZE), 2),
+                torch.from_numpy(_late_poses((0, 0, 90, 90))[None]),
+            )
+        )
 
         def predict(step, jaw):
             rollout.steps = step
@@ -784,7 +828,8 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(rollout.use_staged_cadence.call_count, 2)
         self.assertIsNone(route.started_at)
         self.assertEqual(route.intervals[-1]["reason"], "staged")
-        midpoint[0].predict_motion_chunk.assert_called_once()
+        midpoint[0].predict_motion_chunk.assert_not_called()
+        midpoint[0].predict_motion_chunk_with_poses.assert_called_once()
         compression[0].predict_motion_chunk.assert_called_once()
 
     def test_midpoint_recovery_is_lower_priority_and_times_out_at_a_servo_tick(self):

@@ -411,6 +411,8 @@ class MidpointRecoveryRouting(_TimedRouting):
     tick_limit: int = MIDPOINT_RECOVERY_TICK_LIMIT
     confirm_gap_ticks: int = 0
     intercept_rejections: bool = False
+    use_midpoint_exit_poses: bool = False
+    exit_observer: "MidpointRecoveryRouting | None" = field(init=False, default=None, repr=False)
     previous_slots: frozenset[int] | None = None
     previous_step: int = -1
     confirmed_slots: frozenset[int] = frozenset()
@@ -443,6 +445,8 @@ class MidpointRecoveryRouting(_TimedRouting):
         self._previous_unique = False
         self._confirmed_unique = False
         self.specialist_vetoes += 1
+        if self.exit_observer is not None:
+            self.exit_observer.veto_specialist()
 
     def _matches_recent_clear(
         self, step: int, slots: frozenset[int] | None, released: bool
@@ -517,6 +521,8 @@ class MidpointRecoveryRouting(_TimedRouting):
         self._entry_trigger = trigger
         self.gap_handoffs += int(self._confirmed_by_gap)
         self.rejection_entries += int(trigger == "rejections")
+        if self.use_midpoint_exit_poses:
+            self.exit_observer = MidpointRecoveryRouting(confirm_gap_ticks=self.confirm_gap_ticks)
 
     def finish(self, step: int, reason: str) -> None:
         super().finish(step, reason)
@@ -526,6 +532,12 @@ class MidpointRecoveryRouting(_TimedRouting):
         )
         if self.intercept_rejections:
             self.intervals[-1]["trigger"] = self._entry_trigger
+        if self.exit_observer is not None:
+            self.intervals[-1].update(
+                exit_pose_head="midpoint",
+                last_exit_confirmed_slots=sorted(self.exit_observer.confirmed_slots),
+            )
+            self.exit_observer = None
         self.last_progress_at = step
 
     def report(self, step: int) -> dict:
