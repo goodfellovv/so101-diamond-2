@@ -47,24 +47,47 @@ def _held_start(sim, seed, group):
 
 
 class _TurnRollout(_MacroRollout):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.side_hold = 0
+        self.side_release_step = None
+        self.second_lift_step = None
+        self.transition_faults = None
+
     def _step_success(self, _assembly_succeeded):
         sim, cube = self.sim, self.cube
         position = sim.cube_positions[cube]
         dof = int(sim.cube_joints[cube].dofadr[0])
         velocity = sim.data.qvel[dof : dof + 6]
         supported, touched = placement._cube_contacts(sim)
-        settled = (
+        resting_at_station = (
             np.linalg.norm(position[:2] - TURN_XY) <= 0.018
             and abs(position[2] - HALF_CUBE) <= HEIGHT_TOLERANCE
-            and sim.cube_rotations.as_matrix()[cube, 2, 2] >= 0.96
             and sim.cubes[cube] in supported
             and sim.cubes[cube] not in touched
             and np.linalg.norm(velocity[:3]) <= 0.01
             and np.linalg.norm(velocity[3:]) <= 0.25
         )
+        blue_normal = sim.cube_rotations.as_matrix()[cube, 2, 2]
+        if self.group == "blue_down":
+            self._observe_second_quarter(resting_at_station, blue_normal)
+        settled = resting_at_station and blue_normal >= 0.96
         self.hold = self.hold + 1 if settled else 0
         self.peak_hold = max(self.peak_hold, self.hold)
         return self.hold >= HOLD_STEPS
+
+    def _observe_second_quarter(self, resting_at_station, blue_normal):
+        if self.side_release_step is None:
+            self.side_hold = (
+                self.side_hold + 1 if resting_at_station and abs(blue_normal) < 0.15 else 0
+            )
+            if self.side_hold == LIFT_HOLD_STEPS:
+                self.side_release_step = self.steps
+                self.transition_faults = self.controller_failures
+        if self.side_release_step is not None and self.second_lift_step is None:
+            self.lift_score.observe(self.sim)
+            if self.lift_score.held[self.cube] >= LIFT_HOLD_STEPS:
+                self.second_lift_step = self.steps
 
 
 def _run(policy, preprocess, prefix, start, cube, seed, group, args):
@@ -95,7 +118,14 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
         commands = _predict_macros(policy, preprocess, [rollout.observe()], args.motions_per_query)
         if (result := rollout.run_predictions(commands[0])) is not None:
             keys = ("success", "steps", "controller_failures")
-            return {key: result[key] for key in keys} | {"peak_hold": rollout.peak_hold}
+            summary = {key: result[key] for key in keys} | {"peak_hold": rollout.peak_hold}
+            if group == "blue_down":
+                summary.update(
+                    side_release_step=rollout.side_release_step,
+                    second_lift_step=rollout.second_lift_step,
+                    faults_at_side_release=rollout.transition_faults,
+                )
+            return summary
 
 
 def main():
@@ -109,6 +139,9 @@ def main():
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument(
+        "--group", choices=("blue_side", "blue_down"), help="Run one blue orientation"
+    )
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     if not 0 < args.episodes <= args.attempts <= 500:
@@ -129,6 +162,8 @@ def main():
     strata = {}
     with DiamondSim() as sim, torch.inference_mode():
         for i, (domain, group) in enumerate(product(PLACEMENT_DOMAINS, ("blue_side", "blue_down"))):
+            if args.group is not None and group != args.group:
+                continue
             rejected, episodes = Counter(), []
             for seed in seeds("validation", 98_000 + 500 * i, args.attempts):
                 try:
