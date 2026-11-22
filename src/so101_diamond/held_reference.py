@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -23,10 +24,35 @@ from .recovery import (
     _loose_rejection,
     _snapshot,
 )
-from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+from .sim import FACE_NAMES, FACE_ROTATIONS, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim, Layout
 
 SEED_OFFSETS = {"grid": 700_000, "continuous": 710_000}
 RESET_SEED_OFFSETS = {"grid": 720_000, "continuous": 730_000}
+EXACT_DOWN_OFFSETS = {"grid": 740_000, "continuous": 750_000}
+EXACT_DOWN_COUNTS = (2, 3, 4)
+EXACT_DOWN_SEED_STRIDE = 3_000
+
+
+def _layout_with_down_count(layout: Layout, seed: int, count: int) -> Layout:
+    faces = layout.faces.copy()
+    down = np.flatnonzero(faces == 1)
+    missing = count - len(down)
+    if missing == 0:
+        return layout
+
+    rng = np.random.default_rng([seed, count])
+    if missing > 0:
+        changed = rng.choice(np.flatnonzero(faces != 1), missing, replace=False)
+        faces[changed] = 1
+    else:
+        changed = rng.choice(down, -missing, replace=False)
+        faces[changed] = rng.choice((0, 2, 3, 4, 5), size=-missing)
+
+    # Remove the original face rotation before applying the new face, keeping each sampled yaw.
+    yaw = layout.rotations[changed] * FACE_ROTATIONS[layout.faces[changed]].inv()
+    quaternions = layout.rotations.as_quat()
+    quaternions[changed] = (yaw * FACE_ROTATIONS[faces[changed]]).as_quat()
+    return replace(layout, faces=faces, rotations=Rotation.from_quat(quaternions))
 
 
 class _PrefixFinished(Exception):
@@ -117,9 +143,25 @@ def collect_held_reference(
     *,
     domain: str = "grid",
     from_reset: bool = False,
+    blue_down_count: int | None = None,
 ) -> None:
-    def sample(sim: DiamondSim, _seed: int, _group: str, rejected: Counter[str]):
+    if blue_down_count is not None and (
+        blue_down_count not in EXACT_DOWN_COUNTS or not from_reset or group != "blue_down"
+    ):
+        raise ValueError(
+            "An exact down count requires two to four cubes and --from-reset --group blue_down"
+        )
+
+    def sample(sim: DiamondSim, seed: int, _group: str, rejected: Counter[str]):
         if from_reset:
+            if blue_down_count is not None:
+                layout = _layout_with_down_count(sim.layout, seed, blue_down_count)
+                if layout is not sim.layout:
+                    sim.set_layout(layout)
+                down = np.count_nonzero(sim.cube_rotations.as_matrix()[:, 2, 2] <= -0.96)
+                if down != blue_down_count:
+                    rejected["initial_blue_down_count_unstable"] += 1
+                    return [], "initial_blue_down_count_unstable"
             history = JointHistory()
             history.reset(sim.state)
             start = _snapshot(
@@ -151,9 +193,13 @@ def collect_held_reference(
             "stage_after_held_turn": True,
         }
     )
+    name = f"{reference}-reference-{domain}"
+    if blue_down_count is not None:
+        motion_options["initial_blue_down_count"] = blue_down_count
+        name += f"-down{blue_down_count}"
     _collect_corrections(
         root,
-        f"local/diamond-{reference}-reference-{domain}",
+        f"local/diamond-{name}",
         None,
         group,
         episodes,
@@ -176,9 +222,21 @@ def main() -> None:
     parser.add_argument("--prefix-steps", type=int, default=600, help="limit for held prefixes")
     parser.add_argument("--seed-offset", type=int)
     parser.add_argument("--from-reset", action="store_true", help="record complete expert runs")
+    parser.add_argument(
+        "--blue-down-count",
+        type=int,
+        choices=EXACT_DOWN_COUNTS,
+        help="exact count for --from-reset --group blue_down",
+    )
     args = parser.parse_args()
     offsets = RESET_SEED_OFFSETS if args.from_reset else SEED_OFFSETS
     offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
+    if args.blue_down_count is not None and args.seed_offset is None:
+        offset = EXACT_DOWN_OFFSETS[args.domain] + EXACT_DOWN_SEED_STRIDE * (
+            args.blue_down_count - EXACT_DOWN_COUNTS[0]
+        )
+        if args.max_attempts > EXACT_DOWN_SEED_STRIDE:
+            parser.error("Use --seed-offset for more than 3000 attempts per exact-count seed block")
     collect_held_reference(
         args.root,
         args.group,
@@ -187,6 +245,7 @@ def main() -> None:
         args.prefix_steps,
         domain=args.domain,
         from_reset=args.from_reset,
+        blue_down_count=args.blue_down_count,
     )
 
 
