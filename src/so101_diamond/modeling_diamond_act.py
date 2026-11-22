@@ -50,6 +50,12 @@ from .turn_frame import (
     split_turn_outputs,
 )
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
+from .world_cardinal_yaw import (
+    WORLD_YAW_OUTPUTS,
+    WorldCardinalYawHead,
+    apply_world_cardinal_yaw,
+    world_cardinal_yaw_loss,
+)
 
 
 class CubePoseEncoder(nn.Module):
@@ -202,7 +208,12 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += TURN_FRAME_RESIDUAL_SIZE
             if config.use_joint_target_head:
                 output_size += JOINT_TARGET_SIZE
-            self.model.action_head = nn.Linear(head.in_features, output_size)
+            if config.use_world_cardinal_placement_yaw:
+                self.model.action_head = WorldCardinalYawHead(
+                    head.in_features, output_size + WORLD_YAW_OUTPUTS
+                )
+            else:
+                self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -460,6 +471,9 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        if self.config.use_world_cardinal_placement_yaw:
+            world_yaw = command[..., -WORLD_YAW_OUTPUTS:]
+            command = command[..., :-WORLD_YAW_OUTPUTS]
         if self.config.use_joint_target_head:
             joint_targets = command[..., -JOINT_TARGET_SIZE:]
             command = command[..., :-JOINT_TARGET_SIZE]
@@ -583,6 +597,12 @@ class DiamondACTPolicy(ACTPolicy):
             loss = loss + 0.25 * (gate_loss + residual_loss)
             stats["motion_placement_yaw_gate_loss"] = gate_loss.detach().item()
             stats["motion_placement_yaw_residual_loss"] = residual_loss.detach().item()
+        if self.config.use_world_cardinal_placement_yaw:
+            gate, yaw, accuracy = world_cardinal_yaw_loss(world_yaw, target, command_weight)
+            loss = loss + 0.25 * (gate + yaw)
+            stats["motion_world_yaw_gate_loss"] = gate.detach().item()
+            stats["motion_world_yaw_class_loss"] = yaw.detach().item()
+            stats["motion_world_yaw_class_accuracy"] = accuracy.detach().item()
         if self.config.use_learned_query_boundaries:
             query_errors = F.binary_cross_entropy_with_logits(
                 command[..., QUERY_BOUNDARY_INDEX],
@@ -629,6 +649,9 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.config.use_world_cardinal_placement_yaw:
+            world_yaw = output[..., -WORLD_YAW_OUTPUTS:]
+            output = output[..., :-WORLD_YAW_OUTPUTS]
         if self.config.use_joint_target_head:
             joint_targets = output[..., -JOINT_TARGET_SIZE:]
             output = output[..., :-JOINT_TARGET_SIZE]
@@ -653,6 +676,8 @@ class DiamondACTPolicy(ACTPolicy):
                     if self.config.held_placement_yaw_from_endpoint
                     else None,
                 )
+        if self.config.use_world_cardinal_placement_yaw:
+            output, placement_active = apply_world_cardinal_yaw(output, world_yaw)
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses, suppress=placement_active)
         if self.turn_frame is not None:
