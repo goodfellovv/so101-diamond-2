@@ -146,6 +146,7 @@ class _PlacementScore:
 
 class _PlacementRollout(_MacroRollout):
     command_adjustment = None
+    command_audit = None
 
     def _execute(self, prediction: np.ndarray) -> None:
         if self.command_adjustment is not None:
@@ -158,7 +159,11 @@ class _PlacementRollout(_MacroRollout):
                 self.adjustment_observations.append({
                     "step": self.steps, "decision": reason, **observation,
                 })
-        super()._execute(prediction)
+        if self.command_audit is None:
+            super()._execute(prediction)
+        else:
+            with self.command_audit.capture(self, prediction):
+                super()._execute(prediction)
 
     def _step_success(self, _assembly_succeeded: bool) -> bool:
         success = self.placement_score.observe()
@@ -168,7 +173,17 @@ class _PlacementRollout(_MacroRollout):
 
 
 def _run_case(
-    policy, preprocess, prefix, cube, occupied, seed, group, args, *, command_adjustment=None
+    policy,
+    preprocess,
+    prefix,
+    cube,
+    occupied,
+    seed,
+    group,
+    args,
+    *,
+    command_adjustment=None,
+    command_audit=None,
 ) -> dict:
     config = policy.config
     sim = prefix.sim
@@ -187,6 +202,7 @@ def _run_case(
         recover_joint_target=args.recover_joint_target,
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
+    rollout.command_audit = command_audit
     if command_adjustment is not None:
         rollout.command_adjustment = command_adjustment
         rollout.adjustment_counts = Counter()
@@ -220,6 +236,8 @@ def _run_case(
                     "decisions": dict(rollout.adjustment_counts),
                     "scored_observations": rollout.adjustment_observations,
                 }
+            if command_audit is not None:
+                summary["release_tracking"] = command_audit.events
             return summary
 
 

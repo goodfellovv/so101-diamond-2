@@ -527,6 +527,11 @@ def _evaluate_fixture(
             if role == "candidate" and candidate_adjustment_factory is not None
             else None
         )
+        audit = None
+        if getattr(args, "audit_release_tracking", False):
+            from release_tracking import ReleaseTracking
+
+            audit = ReleaseTracking(sim, cube)
         continuation = _run_case(
             policy,
             preprocess,
@@ -537,6 +542,7 @@ def _evaluate_fixture(
             row["group"],
             args,
             command_adjustment=adjustment,
+            command_audit=audit,
         )
         continuation["any_verified_release"] = continuation["success"]
         continuation["success"] &= continuation["released_slot"] == slot
@@ -687,6 +693,13 @@ def evaluate(args: argparse.Namespace) -> None:
                 **slot_settings,
                 **_slot_reroute_report(rows),
             }
+    tracking_report = {}
+    if getattr(args, "audit_release_tracking", False):
+        from release_tracking import summarize_release_tracking
+
+        tracking_report["release_tracking"] = {
+            role: summarize_release_tracking([row[role] for row in rows]) for role in actors
+        }
     write_json(
         args.report,
         {
@@ -704,6 +717,7 @@ def evaluate(args: argparse.Namespace) -> None:
             "any_slot_gains": any_slot_gains,
             "any_slot_losses": any_slot_losses,
             **yaw_report,
+            **tracking_report,
             "episodes": rows,
         },
     )
@@ -771,6 +785,11 @@ def main() -> None:
     scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
+    scoring.add_argument(
+        "--audit-release-tracking",
+        action="store_true",
+        help="record measured, issued and ACT-requested poses at both policies' open commands",
+    )
     scoring.add_argument("--carried-yaw-checkpoint", type=Path, help="apply yaw to candidate only")
     scoring.add_argument("--compensate-carried-center", action="store_true")
     scoring.add_argument(
