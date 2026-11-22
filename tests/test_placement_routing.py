@@ -52,7 +52,8 @@ def _poses(*, held: bool, blue_up: bool = True, at_turn: bool = False) -> np.nda
 def _late_poses(errors: tuple, *, displacement: float = 0.0) -> np.ndarray:
     positions = np.column_stack((STAGING_CENTERS, np.full(CUBE_COUNT, HALF_CUBE)))
     positions[-1, 1] += displacement
-    frames = Rotation.from_euler("z", GOAL_YAW + np.deg2rad(errors)).as_matrix()
+    yaw = GOAL_YAW + np.deg2rad(errors)
+    frames = Rotation.from_rotvec(yaw[:, None] * [0, 0, 1]).as_matrix()
     return encode_cube_poses(positions, frames).reshape(CUBE_COUNT, -1)
 
 
