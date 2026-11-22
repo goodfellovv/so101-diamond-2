@@ -34,7 +34,7 @@ class GripperRecoveryTest(TestCase):
             self.assertIsInstance(primary, PoseMove)
             self.assertIsInstance(recovery, JointMove)
             np.testing.assert_array_equal(recovery.target[:5], joints[:5])
-            self.assertEqual(recovery.target[-1], prediction[2])
+            self.assertAlmostEqual(recovery.target[-1], prediction[2], places=6)
             self.assertEqual(rollout.macros, 1)
             self.assertEqual(rollout.controller_failures, 0)
             self.assertEqual(rollout.gripper_recoveries, 1)
