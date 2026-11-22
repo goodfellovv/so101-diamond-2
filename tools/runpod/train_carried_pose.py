@@ -207,13 +207,23 @@ def _load(model, args):
     return *datasets, split
 
 
-def _loss(logits, estimated, carried, expected):
-    pose = torch.cat(
-        ((estimated[:, :3] - expected[:, :3]) / OFFSET_SCALE_M, estimated[:, 3:] - expected[:, 3:]),
-        dim=1,
-    )
-    pose_loss = F.smooth_l1_loss(pose, torch.zeros_like(pose), reduction="none").mean(-1)
-    return F.binary_cross_entropy_with_logits(logits, carried.float()) + (
+def _loss(model, features, carried, expected):
+    held, center, orientation = features
+    center_error = (center - expected[:, :3]) / OFFSET_SCALE_M
+    if model.orientations is None:
+        pose_error = torch.cat((center_error, orientation - expected[:, 3:]), dim=1)
+        pose_loss = F.smooth_l1_loss(
+            pose_error, torch.zeros_like(pose_error), reduction="none"
+        ).mean(-1)
+    else:
+        frames = orthonormal_axes(expected[:, 3:]).transpose(-1, -2)
+        closest = torch.einsum("bij,kij->bk", frames, model.orientations).argmax(dim=-1)
+        orientation_loss = F.cross_entropy(orientation, closest, reduction="none")
+        center_loss = F.smooth_l1_loss(
+            center_error, torch.zeros_like(center_error), reduction="none"
+        ).mean(-1)
+        pose_loss = center_loss + 0.5 * orientation_loss
+    return F.binary_cross_entropy_with_logits(held, carried.float()) + (
         pose_loss * carried
     ).sum() / carried.sum().clamp_min(1)
 
@@ -245,6 +255,8 @@ def _evaluate(model, loader, device):
         "frames": len(positive),
         "carried": int(positive.sum()),
         "thresholds": thresholds,
+        "center_within_2p5_mm": int((torch.cat(centers) <= 2.5).sum()),
+        "orientation_within_8_deg": int((torch.cat(angles) <= 8).sum()),
         **{
             key: dict(
                 zip(
@@ -271,6 +283,7 @@ def main() -> None:
         help="replay and render sampled RGB observations at this size instead of decoding video",
     )
     parser.add_argument("--q-only", action="store_true")
+    parser.add_argument("--rotation-classes", action="store_true", help="learn 24 signed rotations")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--epochs", type=int, default=16)
@@ -289,7 +302,7 @@ def main() -> None:
         parser.error("Choose a new .safetensors output path")
 
     torch.manual_seed(args.seed)
-    model = CarriedPose(q_only=args.q_only).to(args.device)
+    model = CarriedPose(q_only=args.q_only, rotation_classes=args.rotation_classes).to(args.device)
     train, validation, split = _load(model, args)
     for data in (train, validation):
         carried = data.tensors[2]
@@ -303,10 +316,10 @@ def main() -> None:
         model.train()
         total = 0.0
         for crops, joints, carried, pose in batches:
-            logits, predicted = model.classify(
+            features = model.heads(
                 crops.to(args.device).float() / 255, joints.to(args.device)
             )
-            loss = _loss(logits, predicted, carried.to(args.device), pose.to(args.device))
+            loss = _loss(model, features, carried.to(args.device), pose.to(args.device))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
@@ -317,12 +330,18 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model_inputs = "q" if args.q_only else "rgb+q"
     render = {} if args.render_size is None else {"render_size": args.render_size}
-    metadata = {"input": model_inputs, **{key: str(value) for key, value in render.items()}}
+    orientation = "cubic24" if args.rotation_classes else "continuous"
+    metadata = {
+        "input": model_inputs,
+        "orientation": orientation,
+        **{key: str(value) for key, value in render.items()},
+    }
     save_file(model.cpu().state_dict(), args.output, metadata=metadata)
     report.write_text(
         json.dumps(
             dict(
                 input=model_inputs,
+                orientation=orientation,
                 seed=args.seed,
                 **render,
                 **split,
