@@ -208,6 +208,66 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(turn_route.report(rollout.steps)["turn_timeouts"], 1)
         turn[0].predict_motion_chunk.assert_not_called()
 
+    def test_two_turn_actors_use_first_actor_rgb_and_stay_latched_until_blue_up(self):
+        rollout = self._rollout()
+        route = rollout.turn_routing = TurnRouting(second_turn_enabled=True)
+        held_side = _poses(held=True, at_turn=True, blue_up=False)
+        primary = self._primary(held_side)
+        primary[0].phase = TaskPhase.TURN
+        first, second = (self._specialist(value) for value in (2, 3))
+        first[0].predict_motion_chunk_with_poses = Mock(
+            return_value=(
+                torch.full((1, 3, MOTION_OUTPUT_SIZE), 2),
+                torch.from_numpy(_poses(held=False, at_turn=True, blue_up=False)[None]),
+            )
+        )
+
+        def query(jaw):
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout, [observation], primary, None, 1, 3, turn=first, second_turn=second
+            )[0, 0, 0]
+
+        self.assertEqual(query(0.20), 1)
+        primary[0].poses = _poses(held=True, blue_up=False)
+        self.assertEqual(query(0.20), 2)
+        self.assertEqual(route.started_at, 0)
+
+        primary[0].phase = TaskPhase.PICK
+        primary[0].poses = _poses(held=False)
+        rollout._read_pinch.return_value = np.array([0.23, 0, 0.039])
+        rollout.steps = 50
+        self.assertEqual(query(0.33), 2)
+        first[0].predict_motion_chunk_with_poses.assert_not_called()
+
+        rollout._read_pinch.return_value = np.array([0.23, 0, 0.041])
+        rollout.steps = 60
+        self.assertEqual(query(0.33), 3)
+        self.assertEqual(route.second_turn_step, 60)
+        first[0].predict_motion_chunk_with_poses.assert_called_once()
+        self.assertEqual(query(0.20), 3)
+
+        rollout._read_pinch.return_value = PINCH
+        primary[0].poses = _poses(held=False, at_turn=True)
+        rollout.steps = 140
+        self.assertEqual(query(0.33), 1)
+        self.assertIsNone(route.second_turn_step)
+        self.assertEqual(
+            route.report(rollout.steps)["turn_intervals"],
+            [{"start_step": 0, "end_step": 140, "reason": "released", "second_turn_step": 60}],
+        )
+
+    def test_two_turn_handoff_gate_rejects_side_cubes_away_from_station_or_rest(self):
+        route = TurnRouting(second_turn_enabled=True)
+        stationary_side = _poses(held=False, at_turn=True, blue_up=False)
+        self.assertTrue(route.side_released(stationary_side, PINCH, 0.28))
+        self.assertFalse(route.side_released(stationary_side, PINCH, 0.27))
+        self.assertFalse(route.side_released(_poses(held=False, at_turn=True), PINCH, 0.28))
+        for coordinate, offset in ((0, 0.19), (2, 0.09)):
+            poses = stationary_side.copy()
+            poses[0, coordinate] += offset
+            self.assertFalse(route.side_released(poses, PINCH, 0.28))
+
     def test_late_assembly_requires_three_staged_cubes_and_clearance(self):
         route = LateAssemblyRouting()
         poses = _late_poses((0, -6, 10, -90), displacement=0.019)[[2, 0, 3, 1]]

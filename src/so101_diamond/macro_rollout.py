@@ -475,11 +475,18 @@ def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> No
 
 
 def _predict_specialist(
-    rollout: _MacroRollout, observations: list[dict], specialist: tuple, count: int
+    rollout: _MacroRollout,
+    observations: list[dict],
+    specialist: tuple,
+    count: int,
+    *,
+    commands: np.ndarray | None = None,
 ) -> np.ndarray:
     policy, preprocess = specialist
     rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
-    return _predict_macros(policy, preprocess, observations, count)
+    if commands is None:
+        return _predict_macros(policy, preprocess, observations, count)
+    return commands
 
 
 def _predict_handoff(
@@ -509,6 +516,7 @@ def _predict_assembly_handoff(
     placement_motions_per_query: int,
     *,
     turn: tuple | None = None,
+    second_turn: tuple | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -558,13 +566,28 @@ def _predict_assembly_handoff(
         assert rollout.turn_routing is not None
         routes.append((rollout.turn_routing, turn, turn_motions_per_query))
     active = next((item for item in routes if item[0].started_at is not None), None)
+    first_turn_commands = None
     if active is not None:
         route, actor, cadence = active
         if route.timed_out(rollout.steps):
             route.finish(rollout.steps, "timeout")
             active = None
-        elif not route.release_clearance(pinch, jaw):
-            return _predict_specialist(rollout, observations, actor, cadence)
+        else:
+            if second_turn is not None and isinstance(route, TurnRouting):
+                if route.second_turn_step is not None:
+                    actor = second_turn
+                elif route.side_release_clearance(pinch, jaw):
+                    first_turn_commands, turn_poses = _predict_macro_batch(
+                        *actor, observations, cadence, with_poses=True
+                    )
+                    if route.side_released(turn_poses[0], pinch, jaw):
+                        route.second_turn_step = rollout.steps
+                        return _predict_specialist(rollout, observations, second_turn, cadence)
+                active = route, actor, cadence
+            if not route.release_clearance(pinch, jaw):
+                return _predict_specialist(
+                    rollout, observations, actor, cadence, commands=first_turn_commands
+                )
 
     count = motions_per_query
     if staged is None and staged_motions_per_query is not None:
@@ -584,7 +607,9 @@ def _predict_assembly_handoff(
     if active is not None:
         route, actor, cadence = active
         if not route.released(estimate, pinch, jaw):
-            return _predict_specialist(rollout, observations, actor, cadence)
+            return _predict_specialist(
+                rollout, observations, actor, cadence, commands=first_turn_commands
+            )
         route.finish(rollout.steps, "released")
 
     if staged_motions_per_query is not None and rollout.use_staged_cadence(estimate):
@@ -639,6 +664,7 @@ def evaluate_macro(
     placement_checkpoint: str | None = None,
     placement_motions_per_query: int = 3,
     turn_checkpoint: str | None = None,
+    second_turn_checkpoint: str | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -684,6 +710,8 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or turn_motions_per_query < 1
     ):
         raise ValueError("Turn routing requires assembly, batch size 1 and positive cadence")
+    if second_turn_checkpoint is not None and turn_checkpoint is None:
+        raise ValueError("Second-turn routing requires a first turn checkpoint")
     if lift_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or lift_recovery_motions_per_query < 1
     ):
@@ -727,13 +755,23 @@ def evaluate_macro(
         if placement_motions_per_query > placement_policy.config.chunk_size:
             raise ValueError("Placement cadence exceeds the placement checkpoint's chunk length")
         placement = placement_policy, placement_preprocess
-    turn = None
+    turn = second_turn = None
     if turn_checkpoint is not None:
         turn_policy, turn_preprocess, _ = _load_act(turn_checkpoint, device)
         _validate_staged_policy(policy, turn_policy, label="turn")
         if turn_motions_per_query > turn_policy.config.chunk_size:
             raise ValueError("Turn cadence exceeds the turn checkpoint's chunk length")
         turn = turn_policy, turn_preprocess
+        if second_turn_checkpoint is not None:
+            if not callable(getattr(turn_policy, "predict_motion_chunk_with_poses", None)):
+                raise ValueError(
+                    "The first turn ACT must provide RGB poses for second-turn routing"
+                )
+            second_policy, second_preprocess, _ = _load_act(second_turn_checkpoint, device)
+            _validate_staged_policy(policy, second_policy, label="second turn")
+            if turn_motions_per_query > second_policy.config.chunk_size:
+                raise ValueError("Turn cadence exceeds the second turn checkpoint's chunk length")
+            second_turn = second_policy, second_preprocess
     lift_recovery = None
     if lift_recovery_checkpoint is not None:
         if not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
@@ -784,7 +822,7 @@ def evaluate_macro(
         if placement is not None:
             rollout.placement_routing = PlacementRouting()
         if turn is not None:
-            rollout.turn_routing = TurnRouting()
+            rollout.turn_routing = TurnRouting(second_turn_enabled=second_turn is not None)
         if lift_recovery is not None:
             rollout.lift_recovery_routing = LiftRecoveryRouting()
         if late_assembly is not None:
@@ -810,6 +848,7 @@ def evaluate_macro(
                     motions_per_query,
                     placement_motions_per_query,
                     turn=turn,
+                    second_turn=second_turn,
                     turn_motions_per_query=turn_motions_per_query,
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
@@ -898,6 +937,11 @@ def evaluate_macro(
             else {}
         ),
         **(
+            {"second_turn_checkpoint": second_turn_checkpoint}
+            if second_turn_checkpoint is not None
+            else {}
+        ),
+        **(
             {
                 "lift_recovery_checkpoint": lift_recovery_checkpoint,
                 "lift_recovery_motions_per_query": lift_recovery_motions_per_query,
@@ -968,6 +1012,9 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--placement-motions-per-query", type=int, default=3)
     parser.add_argument("--turn-checkpoint", help="ACT checkpoint for held-cube reorientation")
+    parser.add_argument(
+        "--second-turn-checkpoint", help="ACT checkpoint after RGB observes a side release"
+    )
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
     parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
@@ -1009,6 +1056,7 @@ def run_cli(args: argparse.Namespace) -> None:
         placement_checkpoint=args.placement_checkpoint,
         placement_motions_per_query=args.placement_motions_per_query,
         turn_checkpoint=args.turn_checkpoint,
+        second_turn_checkpoint=args.second_turn_checkpoint,
         turn_motions_per_query=args.turn_motions_per_query,
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,

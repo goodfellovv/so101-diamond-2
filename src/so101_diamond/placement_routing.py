@@ -34,11 +34,16 @@ def _near_elevated(
     return (centers[:, 2] >= height) & (np.linalg.norm(centers - pinch, axis=-1) <= radius)
 
 
-def _blue_status(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _blue_normal(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     blue = np.cross(poses[:, 3:6], poses[:, 6:9])
     norm = np.linalg.norm(blue, axis=-1)
     valid = np.isfinite(poses).all(-1) & (norm > 1e-6)
-    return valid, blue[:, 2] >= 0.90 * norm
+    return valid, blue[:, 2], norm
+
+
+def _blue_status(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    valid, z, norm = _blue_normal(poses)
+    return valid, z >= 0.90 * norm
 
 
 def _staging_alignment(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -122,8 +127,11 @@ class _SpecialistRouting(_TimedRouting):
         if steps < self.retry_at or phase != self.task_phase or not jaw <= 0.25:
             return False
         near = _near_elevated(poses, pinch, height=0.055, radius=0.020)
+        return bool(np.any(near & self._matches_orientation(poses)))
+
+    def _matches_orientation(self, poses: np.ndarray) -> np.ndarray:
         valid, blue_up = _blue_status(poses)
-        return bool(np.any(near & valid & (blue_up == self.blue_up)))
+        return valid & (blue_up == self.blue_up)
 
 
 class PlacementRouting(_SpecialistRouting):
@@ -133,11 +141,34 @@ class PlacementRouting(_SpecialistRouting):
     tick_limit = PLACEMENT_TICK_LIMIT
 
 
+@dataclass
 class TurnRouting(_SpecialistRouting):
     name = "turn"
     task_phase = TaskPhase.TURN
     blue_up = False
     tick_limit = TURN_TICK_LIMIT
+    second_turn_enabled: bool = False
+    second_turn_step: int | None = None
+
+    def _matches_orientation(self, poses: np.ndarray) -> np.ndarray:
+        if not self.second_turn_enabled:
+            return super()._matches_orientation(poses)
+        valid, z, norm = _blue_normal(poses)
+        return valid & (z <= -0.90 * norm)
+
+    @staticmethod
+    def side_release_clearance(pinch: np.ndarray, jaw: float) -> bool:
+        return jaw >= 0.28 and pinch[2] >= 0.040
+
+    def side_released(self, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
+        if not self.side_release_clearance(pinch, jaw):
+            return False
+        centers = _centers(poses)
+        station = np.linalg.norm(centers[:, :2] - TURN_XY, axis=-1) <= 0.018
+        resting = np.abs(centers[:, 2] - HALF_CUBE) <= 0.008
+        valid, z, norm = _blue_normal(poses)
+        side = np.abs(z) <= 0.22 * norm
+        return bool(np.any(valid & station & resting & side))
 
     def released(self, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
         if not super().released(poses, pinch, jaw):
@@ -148,6 +179,12 @@ class TurnRouting(_SpecialistRouting):
         )
         valid, blue_up = _blue_status(poses)
         return bool(np.any(station & valid & blue_up))
+
+    def finish(self, step: int, reason: str) -> None:
+        super().finish(step, reason)
+        if self.second_turn_enabled:
+            self.intervals[-1]["second_turn_step"] = self.second_turn_step
+        self.second_turn_step = None
 
 
 class LateAssemblyRouting(_TimedRouting):
