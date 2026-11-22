@@ -6,7 +6,8 @@ import json
 import os
 import shutil
 import tarfile
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -172,34 +173,34 @@ def copy_fixtures(source: Path, dest: Path, groups: tuple[str, ...], episodes: i
             shutil.copyfile(fixture / snapshot, target / snapshot)
 
 
-def merge(source_roots: tuple[Path, ...], output: Path, cache: Path) -> None:
+def merge(sources: tuple[Source, ...], output: Path, cache: Path) -> None:
     os.environ.setdefault("HF_DATASETS_CACHE", str(cache))
     from lerobot.datasets.aggregate import aggregate_datasets
 
-    dataset_roots, all_stops, actions, phases, histories, macros = [], [], [], [], [], []
+    all_stops, actions, phases, histories, macros = [], [], [], [], []
     frame_offset = episode_offset = 0
-    for source, root in zip(SOURCES, source_roots, strict=True):
-        dataset, labels = root / source.dataset, root / source.labels
+    for source in sources:
+        dataset, labels = source.dataset, source.labels
         stops = episode_stops(dataset, source.episodes, source.frames)
         actions.append(_recorded_actions(dataset, stops))
         phase, history = load_frame_labels(labels, dataset, stops)
         phases.append(phase)
         histories.append(history)
         motion = load_macro_labels(labels / source.macro_file, stops)
-        motion["start"] += frame_offset
-        motion["stop"] += frame_offset
-        motion["episode_index"] += episode_offset
+        for field, offset in zip(
+            MACRO_INDEX, (frame_offset, frame_offset, episode_offset), strict=True
+        ):
+            motion[field] = motion[field].astype(np.int64, copy=False) + offset
         macros.append(motion)
         all_stops.append(stops + frame_offset)
-        dataset_roots.append(dataset)
         frame_offset += source.frames
         episode_offset += source.episodes
 
     dataset_out = output / "dataset"
     aggregate_datasets(
-        [f"local/{source.dataset.name}" for source in SOURCES],
+        [f"local/source-{index}" for index in range(len(sources))],
         "local/so101-midpoint-training",
-        roots=dataset_roots,
+        roots=[source.dataset for source in sources],
         aggr_root=dataset_out,
         concatenate_data=False,
         concatenate_videos=False,
@@ -223,15 +224,23 @@ def merge(source_roots: tuple[Path, ...], output: Path, cache: Path) -> None:
     print(f"Verified {episode_offset} episodes and {frame_offset} action frames", flush=True)
 
 
-def prepare(mid_archive: Path, native_archive: Path, output: Path) -> None:
+@contextmanager
+def staged_output(output: Path):
     output = output.absolute()
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+    if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise FileExistsError(f"Output must be an empty directory: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".prepare-data-", dir=output.parent) as temporary:
         scratch = Path(temporary)
-        mid_root, native_root, result = (scratch / name for name in ("mid", "native", "result"))
+        result = scratch / "result"
         result.mkdir()
+        yield scratch, result
+        result.replace(output)
+
+
+def prepare(mid_archive: Path, native_archive: Path, output: Path) -> None:
+    with staged_output(output) as (scratch, result):
+        mid_root, native_root = scratch / "mid", scratch / "native"
         historical = tuple(HISTORICAL / f"holdout-{group}" for group in HISTORICAL_GROUPS)
         extract(mid_archive, mid_root, SOURCES[:1], historical)
         extract(native_archive, native_root, SOURCES[1:])
@@ -239,8 +248,12 @@ def prepare(mid_archive: Path, native_archive: Path, output: Path) -> None:
         optional_holdout = native_archive.parent / "native-midpoint-holdout/data"
         if optional_holdout.is_dir():
             copy_fixtures(optional_holdout, result / "fixtures/native", NATIVE_GROUPS, 2)
-        merge((mid_root, *(native_root for _ in SOURCES[1:])), result, scratch / "hf-datasets")
-        result.replace(output)
+        roots = (mid_root, *(native_root for _ in SOURCES[1:]))
+        sources = tuple(
+            replace(source, dataset=root / source.dataset, labels=root / source.labels)
+            for source, root in zip(SOURCES, roots, strict=True)
+        )
+        merge(sources, result, scratch / "hf-datasets")
 
 
 def main() -> None:
