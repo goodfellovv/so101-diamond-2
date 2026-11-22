@@ -145,6 +145,21 @@ class _PlacementScore:
 
 
 class _PlacementRollout(_MacroRollout):
+    command_adjustment = None
+
+    def _execute(self, prediction: np.ndarray) -> None:
+        if self.command_adjustment is not None:
+            prediction, reason, observation = self.command_adjustment(
+                prediction, self.sim.state, self.sim.observe, self.sim.limits,
+                self.limit - self.steps,
+            )
+            self.adjustment_counts[reason] += 1
+            if observation is not None:
+                self.adjustment_observations.append({
+                    "step": self.steps, "decision": reason, **observation,
+                })
+        super()._execute(prediction)
+
     def _step_success(self, _assembly_succeeded: bool) -> bool:
         success = self.placement_score.observe()
         if self.placement_score.disturbed:
@@ -152,7 +167,9 @@ class _PlacementRollout(_MacroRollout):
         return success
 
 
-def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> dict:
+def _run_case(
+    policy, preprocess, prefix, cube, occupied, seed, group, args, *, command_adjustment=None
+) -> dict:
     config = policy.config
     sim = prefix.sim
     rollout = _PlacementRollout(
@@ -170,6 +187,10 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
         recover_joint_target=args.recover_joint_target,
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
+    if command_adjustment is not None:
+        rollout.command_adjustment = command_adjustment
+        rollout.adjustment_counts = Counter()
+        rollout.adjustment_observations = []
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
     rollout.controller.target = rollout.last_command.copy()
     if rollout.history is not None:
@@ -182,7 +203,7 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
         observations = [rollout.observe()]
         commands = _predict_macros(policy, preprocess, observations, args.motions_per_query)[0]
         if (result := rollout.run_predictions(commands)) is not None:
-            return {
+            summary = {
                 "seed": seed,
                 "group": group,
                 "arm_profile": sim.layout.arm_profile,
@@ -194,6 +215,12 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
                 "hold_steps": score.hold,
                 "disturbed_staged_cube": score.disturbed,
             }
+            if command_adjustment is not None:
+                summary["carried_yaw"] = {
+                    "decisions": dict(rollout.adjustment_counts),
+                    "scored_observations": rollout.adjustment_observations,
+                }
+            return summary
 
 
 def _rate(episodes: list[dict]) -> dict:

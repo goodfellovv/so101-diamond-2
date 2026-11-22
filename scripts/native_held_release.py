@@ -505,7 +505,7 @@ def _restore_fixture(sim: DiamondSim, manifest: Path, row: dict) -> tuple[Releas
     return Release(start, cube, slot, occupied, row.get("predicted_phase")), probe
 
 
-def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
+def _evaluate_fixture(sim, manifest, row, actors, args, *, candidate_adjustment=None) -> dict:
     fixture, probe = _restore_fixture(sim, manifest, row)
     start, cube, slot, occupied = fixture.start, fixture.cube, fixture.slot, fixture.occupied
     result = {"fixture": row}
@@ -521,7 +521,8 @@ def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
             _staged=probe._staged,
         )
         continuation = _run_case(
-            policy, preprocess, prefix, cube, occupied, row["seed"], row["group"], args
+            policy, preprocess, prefix, cube, occupied, row["seed"], row["group"], args,
+            command_adjustment=candidate_adjustment if role == "candidate" else None,
         )
         continuation["any_verified_release"] = continuation["success"]
         continuation["success"] &= continuation["released_slot"] == slot
@@ -532,6 +533,13 @@ def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
 def evaluate(args: argparse.Namespace) -> None:
     import torch
 
+    adjustment = None
+    if args.carried_yaw_checkpoint is not None:
+        from carried_yaw_pilot import load_adjustment
+
+        adjustment, carried_metadata = load_adjustment(
+            args.carried_yaw_checkpoint, args.device, compensate=args.compensate_carried_center
+        )
     actors = {
         role: _load_act(getattr(args, role), args.device)[:2] for role in ("baseline", "candidate")
     }
@@ -563,7 +571,9 @@ def evaluate(args: argparse.Namespace) -> None:
                 if key in seen:
                     raise ValueError(f"Duplicate held-release fixture {key}")
                 seen.add(key)
-                rows.append(_evaluate_fixture(sim, manifest, row, actors, args))
+                rows.append(_evaluate_fixture(
+                    sim, manifest, row, actors, args, candidate_adjustment=adjustment
+                ))
     if not rows:
         raise ValueError("No validation fixtures to score")
 
@@ -592,6 +602,21 @@ def evaluate(args: argparse.Namespace) -> None:
         row["baseline"]["any_verified_release"] and not row["candidate"]["any_verified_release"]
         for row in rows
     )
+    yaw_report = {}
+    if adjustment is not None:
+        cases = [row["candidate"]["carried_yaw"] for row in rows]
+        decisions = sum((Counter(case["decisions"]) for case in cases), Counter())
+        yaw_report["official_score_eligible"] = False
+        yaw_report["carried_yaw"] = {
+            **carried_metadata,
+            "checkpoint": str(args.carried_yaw_checkpoint),
+            "compensate_carried_center": args.compensate_carried_center,
+            "decisions": dict(decisions),
+            "scored_observations": sum(len(case["scored_observations"]) for case in cases),
+            "episodes_with_activation": sum(
+                case["decisions"].get("applied", 0) > 0 for case in cases
+            ),
+        }
     write_json(
         args.report,
         {
@@ -608,6 +633,7 @@ def evaluate(args: argparse.Namespace) -> None:
             "losses": losses,
             "any_slot_gains": any_slot_gains,
             "any_slot_losses": any_slot_losses,
+            **yaw_report,
             "episodes": rows,
         },
     )
@@ -675,6 +701,8 @@ def main() -> None:
     scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
+    scoring.add_argument("--carried-yaw-checkpoint", type=Path, help="apply yaw to candidate only")
+    scoring.add_argument("--compensate-carried-center", action="store_true")
     scoring.add_argument(
         "--allow-incomplete-fixtures",
         action="store_true",
@@ -693,6 +721,8 @@ def main() -> None:
     else:
         if not 0 < args.max_steps <= MAX_STEPS or args.motions_per_query < 1:
             parser.error(f"Require 1–{MAX_STEPS} steps and a positive motion count")
+        if args.compensate_carried_center and args.carried_yaw_checkpoint is None:
+            parser.error("--compensate-carried-center requires --carried-yaw-checkpoint")
         evaluate(args)
 
 
