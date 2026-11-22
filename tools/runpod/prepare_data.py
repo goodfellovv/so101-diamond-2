@@ -134,7 +134,7 @@ def load_macro_labels(path: Path, stops: np.ndarray) -> dict[str, np.ndarray]:
 
 def load_frame_labels(
     directory: Path, dataset: Path, stops: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     phase, history = (np.load(directory / label, allow_pickle=False) for label in FRAME_LABELS)
     frames = stops[-1]
     if (
@@ -152,7 +152,7 @@ def load_frame_labels(
     measured = offsets[:, None] >= HISTORY_AGES
     if not np.array_equal(history[measured], _past_states(states, episode)[measured]):
         raise ValueError(f"Joint histories are misaligned with measured frames in {directory}")
-    return phase, history
+    return phase, history, states
 
 
 def copy_fixtures(source: Path, dest: Path, groups: tuple[str, ...], episodes: int) -> None:
@@ -183,13 +183,14 @@ def merge(
     os.environ.setdefault("HF_DATASETS_CACHE", str(cache))
     from lerobot.datasets.aggregate import aggregate_datasets
 
-    all_stops, actions, phases, histories, macros = [], [], [], [], []
+    all_stops, actions, states, phases, histories, macros = [], [], [], [], [], []
     frame_offset = episode_offset = 0
     for source in sources:
         dataset, labels = source.dataset, source.labels
         stops = episode_stops(dataset, source.episodes, source.frames)
         actions.append(_recorded_actions(dataset, stops))
-        phase, history = load_frame_labels(labels, dataset, stops)
+        phase, history, joints = load_frame_labels(labels, dataset, stops)
+        states.append(joints)
         phases.append(phase)
         histories.append(history)
         motion = load_macro_labels(labels / source.macro_file, stops)
@@ -216,6 +217,9 @@ def merge(
         raise ValueError("Merged episode boundaries disagree with source order")
     if not np.array_equal(_recorded_actions(dataset_out, merged_stops), np.concatenate(actions)):
         raise ValueError("Merged actuator commands disagree with source order")
+    merged_states, _ = _read_dataset(dataset_out)
+    if not np.array_equal(merged_states, np.concatenate(states)):
+        raise ValueError("Merged joint observations disagree with source order")
 
     labels_out = output / "labels"
     labels_out.mkdir()

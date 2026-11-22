@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=30)
     parser.add_argument("--max-attempts", type=int, default=90)
     parser.add_argument("--seed-offset", type=int)
+    parser.add_argument("--video", action="store_true", help="store all camera frames in H.264 MP4")
     args = parser.parse_args()
     if not 0 < args.episodes <= args.max_attempts:
         parser.error("Require 1 to --max-attempts episodes")
@@ -54,6 +55,7 @@ def main() -> None:
         domain=args.domain,
         motion_options={"prefix_source": "reset", "prefix_steps": 0},
         collection_outcome=FULL_REFERENCE_OUTCOME,
+        use_videos=args.video,
     )
 
 
