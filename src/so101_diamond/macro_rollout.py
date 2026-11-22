@@ -24,7 +24,7 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
-from .scene import CUBE_COUNT, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
+from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
@@ -36,7 +36,7 @@ UPWARD_LINE_MIN_HEIGHT_M = 0.050
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
-def _estimated_cubes_staged(poses: np.ndarray) -> bool:
+def _estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None = None) -> bool:
     if not np.isfinite(poses).all():
         return False
     centers = POSITION_ORIGIN_M + POSITION_SCALE_M * poses[:, :3]
@@ -49,10 +49,16 @@ def _estimated_cubes_staged(poses: np.ndarray) -> bool:
     distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
     slots = distances.argmin(axis=-1)
     # The staging tolerance circles are disjoint, so each close cube has one slot.
-    return bool(
-        len(np.unique(slots)) == CUBE_COUNT
-        and np.all(distances[np.arange(CUBE_COUNT), slots] <= 0.011)
-    )
+    if len(np.unique(slots)) != CUBE_COUNT or np.any(
+        distances[np.arange(CUBE_COUNT), slots] > 0.011
+    ):
+        return False
+    if yaw_tolerance_deg is None:
+        return True
+    x_axes = poses[:, 3:5].astype(np.float64)
+    yaw = np.arctan2(x_axes[:, 1], x_axes[:, 0])
+    error = (yaw - GOAL_YAW[slots] + np.pi) % (2 * np.pi) - np.pi
+    return bool(np.all(np.abs(error) <= np.deg2rad(yaw_tolerance_deg)))
 
 
 def decode_motion(
@@ -138,6 +144,7 @@ class _MacroRollout(_Rollout):
         *,
         learned_query_boundaries: bool = False,
         recover_upward_line: bool = False,
+        staged_yaw_tolerance_deg: float | None = None,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -152,6 +159,7 @@ class _MacroRollout(_Rollout):
         self.queries = 0
         self.boundary_refreshes = 0
         self.staged_cadence_step: int | None = None
+        self.staged_yaw_tolerance_deg = staged_yaw_tolerance_deg
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -178,7 +186,9 @@ class _MacroRollout(_Rollout):
         return observation
 
     def use_staged_cadence(self, poses: np.ndarray) -> bool:
-        if self.staged_cadence_step is None and _estimated_cubes_staged(poses):
+        if self.staged_cadence_step is None and _estimated_cubes_staged(
+            poses, yaw_tolerance_deg=self.staged_yaw_tolerance_deg
+        ):
             self.staged_cadence_step = self.steps
         return self.staged_cadence_step is not None
 
@@ -416,6 +426,7 @@ def evaluate_macro(
     motions_per_query: int = 1,
     staged_motions_per_query: int | None = None,
     staged_checkpoint: str | None = None,
+    staged_yaw_tolerance_deg: float | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -436,6 +447,10 @@ def evaluate_macro(
         objective != "assembly" or staged_motions_per_query is None or batch_size != 1
     ):
         raise ValueError("A staged checkpoint requires assembly, staged cadence and batch size 1")
+    if staged_yaw_tolerance_deg is not None and (
+        staged_motions_per_query is None or not 0 <= staged_yaw_tolerance_deg <= 180
+    ):
+        raise ValueError("Staged yaw tolerance must be between 0 and 180 degrees and needs cadence")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -486,6 +501,7 @@ def evaluate_macro(
             recover_gripper,
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
+            staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
 
     active = [start(first, next(pending))]
@@ -555,6 +571,11 @@ def evaluate_macro(
             else {}
         ),
         **({"staged_checkpoint": staged_checkpoint} if staged_checkpoint is not None else {}),
+        **(
+            {"staged_yaw_tolerance_deg": staged_yaw_tolerance_deg}
+            if staged_yaw_tolerance_deg is not None
+            else {}
+        ),
         "recover_gripper": recover_gripper,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
@@ -595,6 +616,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help="change assembly cadence once RGB estimates show four staged cubes",
     )
     parser.add_argument("--staged-checkpoint", help="ACT checkpoint to use after RGB staging")
+    parser.add_argument(
+        "--staged-yaw-tolerance-deg",
+        type=float,
+        help="allowed RGB heading error before switching staged cadence",
+    )
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
@@ -619,6 +645,7 @@ def run_cli(args: argparse.Namespace) -> None:
         motions_per_query=args.motions_per_query,
         staged_motions_per_query=args.staged_motions_per_query,
         staged_checkpoint=args.staged_checkpoint,
+        staged_yaw_tolerance_deg=args.staged_yaw_tolerance_deg,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )

@@ -3,6 +3,7 @@ from unittest import TestCase
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from so101_diamond.cube_labels import POSITION_SCALE_M, encode_cube_poses
 from so101_diamond.macro_rollout import (
@@ -12,7 +13,7 @@ from so101_diamond.macro_rollout import (
     _predict_macro_batch,
 )
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
-from so101_diamond.scene import CUBE_COUNT, HALF_CUBE
+from so101_diamond.scene import CUBE_COUNT, GOAL_YAW, HALF_CUBE
 
 
 class StagedCadenceTest(TestCase):
@@ -46,10 +47,24 @@ class StagedCadenceTest(TestCase):
                     poses[0, 3:9] = 0
                 self.assertFalse(_estimated_cubes_staged(poses))
 
+    def test_yaw_compares_directed_axes_of_assigned_slots_across_wraparound(self):
+        order = [2, 0, 3, 1]
+        centers = np.column_stack((STAGING_CENTERS[order], np.full(CUBE_COUNT, HALF_CUBE)))
+        errors = np.array([25.8, -10, 5, -22])
+        for first_error, expected in ((25.8, True), (90, False), (177, False)):
+            with self.subTest(first_error=first_error):
+                errors[0] = first_error
+                yaw = GOAL_YAW[order] + np.deg2rad(errors)
+                frames = Rotation.from_rotvec(yaw[:, None] * [0, 0, 1]).as_matrix()
+                poses = encode_cube_poses(centers, frames).reshape(CUBE_COUNT, -1)
+                self.assertTrue(_estimated_cubes_staged(poses))
+                self.assertEqual(_estimated_cubes_staged(poses, yaw_tolerance_deg=30), expected)
+
     def test_latch_is_per_rollout_and_can_switch_on_the_initial_observation(self):
         active = _MacroRollout.__new__(_MacroRollout)
         other = _MacroRollout.__new__(_MacroRollout)
         active.staged_cadence_step = other.staged_cadence_step = None
+        active.staged_yaw_tolerance_deg = other.staged_yaw_tolerance_deg = None
         active.steps = other.steps = 0
         staged = self._staged()
         loose = staged.copy()
