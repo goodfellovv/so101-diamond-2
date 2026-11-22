@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
-from .dense_pose import DenseCubePoseEncoder
+from .dense_pose import DenseCubePoseEncoder, dense_pose_order
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
@@ -670,6 +670,14 @@ class DiamondACTPolicy(ACTPolicy):
             poses, pose_loss = self.pose_encoder.predict_with_loss(
                 [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
             )
+        pose_teacher = None
+        if self.training and (probability := self.config.dense_pose_teacher_probability):
+            pose_teacher = torch.rand((len(poses),), device=poses.device) < probability
+            labels = batch[CUBE_POSE].reshape_as(poses).detach()
+            order = dense_pose_order(labels)
+            teacher_poses = labels.gather(1, order[..., None].expand_as(labels)).to(poses)
+            poses = torch.where(pose_teacher[:, None, None], teacher_poses, poses)
+
         target_labels = None
         if self.active_target is not None:
             if ACTIVE_PHASE_LABEL not in batch:
@@ -697,6 +705,8 @@ class DiamondACTPolicy(ACTPolicy):
             action_loss, stats = super().forward(act_batch)
         loss = action_loss + self.config.pose_loss_weight * pose_loss
         stats["pose_loss"] = pose_loss.detach().item()
+        if pose_teacher is not None:
+            stats["pose_teacher_fraction"] = pose_teacher.float().mean().item()
         if target_logits is not None:
             assert target_labels is not None
             target_loss, target_stats = self._active_target_loss(target_labels, target_logits)

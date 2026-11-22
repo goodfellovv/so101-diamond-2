@@ -16,6 +16,7 @@ class DiamondACTConfig(ACTConfig):
     pose_encoder_init: str | None = None
     pose_encoder: str = "coarse"
     dense_held_pose_loss_weight: float = 0.0
+    dense_pose_teacher_probability: float = 0.0
     dense_single_held_peak: bool = False
     imagenet_rgb: bool = False
     # Radians per model output unit, in the order of the dataset's joints.
@@ -61,6 +62,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("dense_held_pose_loss_weight must be nonnegative and finite")
         if self.dense_held_pose_loss_weight and self.pose_encoder != "dense":
             raise ValueError("Held pose supervision requires the dense pose encoder")
+        if not 0 <= self.dense_pose_teacher_probability <= 1:
+            raise ValueError("dense_pose_teacher_probability must be in [0, 1]")
+        if self.dense_pose_teacher_probability and self.pose_encoder != "dense":
+            raise ValueError("Pose teacher mixing requires the dense pose encoder")
         if self.dense_single_held_peak and self.pose_encoder != "dense":
             raise ValueError("Single held peak suppression requires the dense pose encoder")
         if self.pose_encoder == "dense" and self.normalization_mapping.get("STATE") != (

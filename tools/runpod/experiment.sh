@@ -33,6 +33,7 @@ SO101_BACKBONE_LR=0.000003, SO101_SEED=2026, SO101_PRECISION=bf16,
 SO101_EVAL_WORKERS=2 (concurrent domains, 1 or 2), SO101_CPU_THREADS=1,
 SO101_EVAL_SHARDS_PER_DOMAIN=1 (1 to 3), and SO101_PYTHON=python3.
 Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
+SO101_POSE_TEACHER_PROBABILITY=0 controls the chance of exact cube poses during dense training.
 SO101_HELD_POSE_LOSS_WEIGHT and SO101_SINGLE_HELD_PEAK override held-cube perception.
 SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
@@ -78,6 +79,9 @@ train() {
     local teacher=${SO101_TEACHER_PROBABILITY:-0.5}
     if [[ "$teacher" == soft ]]; then teacher=null; fi
     local -a perception=()
+    if [[ -n ${SO101_POSE_TEACHER_PROBABILITY:-} ]]; then
+        perception+=(--policy.dense_pose_teacher_probability="$SO101_POSE_TEACHER_PROBABILITY")
+    fi
     if [[ -n ${SO101_HELD_POSE_LOSS_WEIGHT:-} ]]; then
         perception+=(--policy.dense_held_pose_loss_weight="$SO101_HELD_POSE_LOSS_WEIGHT")
     fi

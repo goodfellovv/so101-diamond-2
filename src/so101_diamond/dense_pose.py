@@ -23,6 +23,11 @@ HELD_MAX_PINCH_DISTANCE_M = 0.026
 HELD_RANK_MARGIN = 1.0
 
 
+def dense_pose_order(poses: Tensor) -> Tensor:
+    """Rank normalized poses independently of detector confidence or body ID."""
+    return (poses[..., 0] + 0.27 * poses[..., 1]).argsort(dim=1)
+
+
 class _Detections(NamedTuple):
     poses: Tensor
     centers: Tensor
@@ -153,7 +158,7 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
             scores = scores.masked_fill(suppressed, -torch.inf)
         poses = torch.stack(peaks, dim=1)
         # Fix the input order for ACT as detector confidences vary between frames.
-        order = (poses[..., 0] + 0.27 * poses[..., 1]).argsort(dim=1)
+        order = dense_pose_order(poses)
         return poses[batch[:, None], order]
 
     def forward(self, cameras: list[Tensor], joints: Tensor) -> Tensor:
