@@ -7,6 +7,7 @@ from .motion import CartesianLine, JointMove, Motion, PoseMove
 
 MOTION_OUTPUT_SIZE = 20
 QUERY_BOUNDARY_INDEX = 3
+GRASP_FRAME_INDEX = 4
 MOTION_HISTORY = "observation.motion_history"
 HISTORY_COUNT = 2
 HISTORY_WIDTH = MOTION_OUTPUT_SIZE + 1

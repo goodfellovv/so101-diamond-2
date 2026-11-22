@@ -17,10 +17,12 @@ from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
 from .goal_geometry import GoalGeometry
+from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET
 from .motion_anchors import MotionAnchors
 from .motion_context import (
+    GRASP_FRAME_INDEX,
     HISTORY_COUNT,
     HISTORY_WIDTH,
     MOTION_HISTORY,
@@ -181,6 +183,7 @@ class DiamondACTPolicy(ACTPolicy):
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
         )
         self.motion_anchors = MotionAnchors() if config.use_spatial_motions else None
+        self.grasp_frame = GraspFrameAnchor() if config.use_grasp_frame_anchor else None
         self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
         if config.active_target_loss_weight:
@@ -238,6 +241,8 @@ class DiamondACTPolicy(ACTPolicy):
             if self.training:
                 values = commands[..., 2:-1]
                 values = values + 0.035 * torch.randn_like(values) * commands[..., -1:]
+                if self.grasp_frame is not None:
+                    values[..., GRASP_FRAME_INDEX - 2] = 0
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
         target_logits = None
@@ -374,6 +379,8 @@ class DiamondACTPolicy(ACTPolicy):
             nearest = torch.cdist(target[..., 8:10].float(), anchors.detach()).argmin(dim=-1)
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
             anchor_loss = (ref * weight).sum() / count
+        if self.grasp_frame is not None:
+            command, grasp_frame_target = self.grasp_frame(command, poses, target)
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
         center = errors[..., 8:11].mean(-1) * 2
@@ -416,6 +423,15 @@ class DiamondACTPolicy(ACTPolicy):
             boundary_loss = (query_errors * weight).sum() / count
             loss = loss + 0.25 * boundary_loss
             stats["motion_query_boundary_loss"] = boundary_loss.detach().item()
+        if self.grasp_frame is not None:
+            grasp_errors = F.binary_cross_entropy_with_logits(
+                command[..., GRASP_FRAME_INDEX],
+                grasp_frame_target,
+                reduction="none",
+            )
+            grasp_loss = (grasp_errors * weight).sum() / count
+            loss = loss + 0.25 * grasp_loss
+            stats["motion_grasp_frame_loss"] = grasp_loss.detach().item()
         return loss, stats
 
     @torch.no_grad()
@@ -435,6 +451,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.motion_anchors is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             output, _, _ = self.motion_anchors(output, poses, pinch)
+        if self.grasp_frame is not None:
+            output, _ = self.grasp_frame(output, poses)
         return output
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:

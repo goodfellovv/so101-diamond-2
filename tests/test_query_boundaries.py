@@ -9,6 +9,7 @@ import torch
 from so101_diamond.macro_rollout import _MacroRollout
 from so101_diamond.macro_targets import MacroTargets
 from so101_diamond.motion_context import (
+    GRASP_FRAME_INDEX,
     HISTORY_COUNT,
     HISTORY_WIDTH,
     MOTION_OUTPUT_SIZE,
@@ -25,6 +26,7 @@ class QueryBoundaryTest(TestCase):
             params[:, :6] = [0.1, -0.6, 1.0, 0.7, -0.3, 0.43]
             prior = np.zeros((2, HISTORY_COUNT, HISTORY_WIDTH), dtype=np.float32)
             prior[..., QUERY_BOUNDARY_INDEX] = 1
+            prior[..., GRASP_FRAME_INDEX] = 1
             prior[..., -1] = 1
             np.savez(
                 path,
@@ -38,17 +40,25 @@ class QueryBoundaryTest(TestCase):
                 prehistory=prior,
             )
             roles = np.array([[0, 2], [0, 2], [0, 3], [1, 3], [1, 3], [1, 3]], dtype=np.int8)
-            labels = MacroTargets(path, 2, spatial=True, active_phases=roles.repeat(2, axis=0))
+            labels = MacroTargets(
+                path,
+                2,
+                spatial=True,
+                active_phases=roles.repeat(2, axis=0),
+                grasp_frame_anchor=True,
+            )
             baseline = MacroTargets(path, 2, spatial=True)
             frames = torch.from_numpy(starts)
             enabled = labels.chunk(frames).numpy()
             plain = baseline.chunk(frames).numpy()
 
             np.testing.assert_array_equal(enabled[:, 0, QUERY_BOUNDARY_INDEX], [0, 1, 1, 1, 0, 1])
+            np.testing.assert_array_equal(enabled[:, 0, GRASP_FRAME_INDEX], [1, 1, 0, 0, 0, 0])
             np.testing.assert_array_equal(plain[:, 0, QUERY_BOUNDARY_INDEX], np.zeros(6))
+            np.testing.assert_array_equal(plain[:, 0, GRASP_FRAME_INDEX], np.zeros(6))
             np.testing.assert_array_equal(
-                labels.history(frames).numpy()[..., QUERY_BOUNDARY_INDEX],
-                np.zeros((6, HISTORY_COUNT)),
+                labels.history(frames).numpy()[..., [QUERY_BOUNDARY_INDEX, GRASP_FRAME_INDEX]],
+                np.zeros((6, HISTORY_COUNT, 2)),
             )
             self.assertEqual(enabled[3, 1, -1], 0)
 
