@@ -212,6 +212,7 @@ class DiamondACTPolicy(ACTPolicy):
             active_phase_labels_path=None,
             motion_labels_path=None,
             motion_phase_weights=None,
+            held_replan_boundary_weight=1.0,
             pose_memory_path=None,
         )
         scale = config.residual_action_scale
