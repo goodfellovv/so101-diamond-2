@@ -186,6 +186,8 @@ def main():
     parser.add_argument("fixtures", nargs="+", type=Path)
     parser.add_argument("--split", choices=("train", "validation"), required=True)
     parser.add_argument("--limit", type=int, help="cap fixtures for a timing smoke test")
+    parser.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
+    parser.add_argument("--refresh-after-redirect", action="store_true")
     parser.add_argument("--allow-incomplete-fixtures", action="store_true")
     parser.add_argument(
         "--compensate-carried-center", action=argparse.BooleanOptionalAction, default=True
@@ -193,7 +195,6 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.set_defaults(
         max_steps=MAX_STEPS,
-        motions_per_query=CADENCE["primary"],
         recover_gripper=True,
         recover_upward_line=True,
         recover_joint_target=False,
@@ -204,6 +205,8 @@ def main():
         parser.error("Choose a new NPZ and report path")
     if args.limit is not None and args.limit < 1:
         parser.error("Require a positive fixture limit")
+    if args.motions_per_query < 1:
+        parser.error("Require a positive motion count")
     cases = list(
         fixture_rows(
             args.fixtures,
@@ -237,6 +240,12 @@ def main():
             "carried_checkpoint": str(args.carried),
             "compensate_carried_center": args.compensate_carried_center,
             "motions_per_query": args.motions_per_query,
+            "refresh_after_redirect": args.refresh_after_redirect,
+            "redirect_refreshes": sum(
+                branch.get("redirect_refreshes", 0)
+                for row in reports
+                for branch in row.get("slots", [row["keep_q"]])
+            ),
             "max_steps": args.max_steps,
             "labels": {"-1": "initially_occupied", "0": "failed_or_unapplied", "1": "verified"},
             "fixtures": dict(Counter(row["outcome"] for row in reports)),

@@ -667,6 +667,11 @@ def evaluate(args: argparse.Namespace) -> None:
         for row in rows
     )
     yaw_report = {}
+    if getattr(args, "refresh_after_redirect", False):
+        yaw_report["refresh_after_redirect"] = True
+        yaw_report["redirect_refreshes"] = {
+            role: sum(row[role]["redirect_refreshes"] for row in rows) for role in actors
+        }
     if adjustment_factory is not None:
         cases = [row["candidate"]["carried_yaw"] for row in rows]
         decisions = sum((Counter(case["decisions"]) for case in cases), Counter())
@@ -769,6 +774,11 @@ def main() -> None:
     scoring.add_argument("fixtures", type=Path, nargs="+")
     scoring.add_argument("--max-steps", type=int, default=MAX_STEPS)
     scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
+    scoring.add_argument(
+        "--refresh-after-redirect",
+        action="store_true",
+        help="query fresh RGB and joints after a redirected candidate motion while still closed",
+    )
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
     scoring.add_argument("--carried-yaw-checkpoint", type=Path, help="apply yaw to candidate only")

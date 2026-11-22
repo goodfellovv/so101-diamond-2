@@ -11,9 +11,17 @@ from scipy.spatial.transform import Rotation
 from .expert import PICK_ORDER_DIRECTION, Expert, ExpertFailure
 from .joint_history import JointHistory
 from .learning import _load_act, _summary, seeds
-from .macro_rollout import LIFT_HOLD_STEPS, _EpisodeDone, _LiftScore, _MacroRollout, _predict_macros
+from .macro_rollout import (
+    LIFT_HOLD_STEPS,
+    STAGED_RELEASE_MIN_JAW_RAD,
+    _EpisodeDone,
+    _LiftScore,
+    _MacroRollout,
+    _predict_macros,
+    _SpecialistRefresh,
+)
 from .motion import JointMove, MotionController, PoseMove
-from .motion_context import HISTORY_COUNT, MotionHistory
+from .motion_context import HISTORY_COUNT, QUERY_BOUNDARY_INDEX, MotionHistory
 from .motion_trace import MotionTracing
 from .partial_demo import staged_assignments
 from .scene import CUBE_COUNT
@@ -146,8 +154,28 @@ class _PlacementScore:
 
 class _PlacementRollout(_MacroRollout):
     command_adjustment = None
+    refresh_after_redirect = False
+    redirect_refreshes = 0
+    _last_queued_macro = 0
+
+    def run_predictions(self, predictions: np.ndarray) -> dict | None:
+        if self.refresh_after_redirect:
+            self._last_queued_macro = self.macros + len(predictions)
+        return super().run_predictions(predictions)
+
+    def _jaw_closed(self) -> bool:
+        return max(self.last_command[-1], self.sim.state[-1]) < STAGED_RELEASE_MIN_JAW_RAD
+
+    def _recovery_counts(self) -> tuple[int, int, int]:
+        return (
+            self.gripper_recoveries,
+            self.line_recovery_attempts,
+            self.joint_target_recoveries,
+        )
 
     def _execute(self, prediction: np.ndarray) -> None:
+        refresh = False
+        original = prediction
         if self.command_adjustment is not None:
             prediction, reason, observation = self.command_adjustment(
                 prediction, self.sim.state, self.sim.observe, self.sim.limits,
@@ -158,7 +186,26 @@ class _PlacementRollout(_MacroRollout):
                 self.adjustment_observations.append({
                     "step": self.steps, "decision": reason, **observation,
                 })
+                refresh = (
+                    self.refresh_after_redirect
+                    and observation.get("rerouted", False)
+                    and self.macros < self._last_queued_macro
+                    and self._jaw_closed()
+                    and not (
+                        self.learned_query_boundaries and original[QUERY_BOUNDARY_INDEX] > 0
+                    )
+                )
+        if refresh:
+            steps, recoveries = self.steps, self._recovery_counts()
         super()._execute(prediction)
+        if (
+            refresh
+            and self.steps > steps
+            and self._recovery_counts() == recoveries
+            and self._jaw_closed()
+        ):
+            self.redirect_refreshes += 1
+            raise _SpecialistRefresh
 
     def _step_success(self, _assembly_succeeded: bool) -> bool:
         success = self.placement_score.observe()
@@ -187,6 +234,7 @@ def _run_case(
         recover_joint_target=args.recover_joint_target,
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
+    rollout.refresh_after_redirect = getattr(args, "refresh_after_redirect", False)
     if command_adjustment is not None:
         rollout.command_adjustment = command_adjustment
         rollout.adjustment_counts = Counter()
@@ -220,6 +268,10 @@ def _run_case(
                     "decisions": dict(rollout.adjustment_counts),
                     "scored_observations": rollout.adjustment_observations,
                 }
+            if rollout.refresh_after_redirect:
+                summary.update(
+                    redirect_refreshes=rollout.redirect_refreshes, queries=rollout.queries
+                )
             return summary
 
 
