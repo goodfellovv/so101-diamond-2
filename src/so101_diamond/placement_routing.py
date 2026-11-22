@@ -22,6 +22,7 @@ CALIBRATED_LIFT_JAW_RANGE_RAD = (0.14, 0.42)
 LATE_ASSEMBLY_TICK_LIMIT = 480
 ASSEMBLY_RECOVERY_TICK_LIMIT = 800
 MIDPOINT_RECOVERY_TICK_LIMIT = 400
+MIDPOINT_CONFIRM_MAX_GAP_TICKS = 50
 ASSEMBLY_RECOVERY_STALL_TICKS = 500
 ASSEMBLY_RECOVERY_REJECTIONS = 4
 SPECIALIST_RETRY_DELAY = 40
@@ -92,26 +93,23 @@ def estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None
     )
 
 
-def _estimated_staged_slots(poses: np.ndarray) -> frozenset[int]:
+def _estimated_staged_slots(poses: np.ndarray) -> tuple[frozenset[int], bool]:
     valid_poses = poses[np.isfinite(poses).all(axis=-1)]
     if not len(valid_poses):
-        return frozenset()
+        return frozenset(), False
     centers = _centers(valid_poses)
     valid, blue_up = _blue_status(valid_poses)
     resting = np.abs(centers[:, 2] - HALF_CUBE) <= STAGED_HEIGHT_TOLERANCE_M
     slots, distances, yaw_error = _staging_slot_errors(valid_poses, centers)
-    staged = (
-        valid
-        & blue_up
-        & resting
-        & (distances <= STAGED_XY_TOLERANCE_M)
-        & (yaw_error <= np.deg2rad(STAGED_YAW_TOLERANCE_DEG))
-    )
-    return frozenset(int(slot) for slot in slots[staged])
+    nearby = resting & (distances <= STAGED_XY_TOLERANCE_M)
+    staged = valid & blue_up & nearby & (yaw_error <= np.deg2rad(STAGED_YAW_TOLERANCE_DEG))
+    unambiguous = not np.any(np.bincount(slots[nearby], minlength=CUBE_COUNT) > 1)
+    return frozenset(int(slot) for slot in slots[staged]), unambiguous
 
 
 def estimated_staged_count(poses: np.ndarray) -> int:
-    return len(_estimated_staged_slots(poses))
+    slots, _ = _estimated_staged_slots(poses)
+    return len(slots)
 
 
 def near_grasp_centers(centers: np.ndarray, pinch: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -411,24 +409,74 @@ class AssemblyRecoveryRouting(_TimedRouting):
 class MidpointRecoveryRouting(_TimedRouting):
     name = "midpoint_recovery"
     tick_limit = MIDPOINT_RECOVERY_TICK_LIMIT
+    confirm_gap_ticks: int = 0
     previous_slots: frozenset[int] | None = None
     previous_step: int = -1
     confirmed_slots: frozenset[int] = frozenset()
     entry_slots: frozenset[int] = frozenset()
     last_progress_at: int = 0
+    clear_reads: int = 0
+    blocked_reads: int = 0
+    specialist_vetoes: int = 0
+    gap_confirmations: int = 0
+    gap_handoffs: int = 0
+    _recent_clear: tuple[int, frozenset[int]] | None = None
+    _confirmed_by_gap: bool = False
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.confirm_gap_ticks <= MIDPOINT_CONFIRM_MAX_GAP_TICKS:
+            raise ValueError(
+                f"Midpoint confirmation gap must be 0–{MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks"
+            )
+
+    def veto_specialist(self) -> None:
+        self.previous_slots = None
+        self._recent_clear = None
+        self.specialist_vetoes += 1
+
+    def _matches_recent_clear(
+        self, step: int, slots: frozenset[int] | None, released: bool
+    ) -> bool:
+        previous = self._recent_clear
+        if not slots:
+            self._recent_clear = None
+            return False
+        if released:
+            self._recent_clear = step, slots
+        elif previous is not None and (
+            slots != previous[1] or step - previous[0] > self.confirm_gap_ticks
+        ):
+            self._recent_clear = None
+        return (
+            released
+            and previous is not None
+            and slots == previous[1]
+            and 0 < step - previous[0] <= self.confirm_gap_ticks
+        )
 
     def observe(
         self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float
     ) -> frozenset[int] | None:
-        released = (
-            _SpecialistRouting.release_clearance(pinch, jaw)
-            and np.isfinite(poses).all()
-            and not _near_elevated(poses, pinch, height=0.030, radius=0.026).any()
+        finite = bool(np.isfinite(poses).all())
+        held = finite and _near_elevated(poses, pinch, height=0.030, radius=0.026).any()
+        released = _SpecialistRouting.release_clearance(pinch, jaw) and finite and not held
+        visible, unique = None, False
+        if finite and not held and (released or self.confirm_gap_ticks):
+            visible, unique = _estimated_staged_slots(poses)
+        slots = visible if released else None
+        self.clear_reads += int(released)
+        self.blocked_reads += int(not released)
+        consecutive = (
+            slots is not None and slots == self.previous_slots and step > self.previous_step
         )
-        slots = _estimated_staged_slots(poses) if released else None
-        stable = slots is not None and slots == self.previous_slots and step > self.previous_step
         self.previous_slots, self.previous_step = slots, step
-        if not stable:
+        # The study adds an unambiguous gap match to the original consecutive test.
+        gap_match = self.confirm_gap_ticks and self._matches_recent_clear(
+            step, visible if unique else None, released
+        )
+        self._confirmed_by_gap = bool(gap_match and not consecutive)
+        self.gap_confirmations += int(self._confirmed_by_gap)
+        if slots is None or not (consecutive or self._confirmed_by_gap):
             return None
         if slots - self.confirmed_slots:
             self.last_progress_at = step
@@ -447,6 +495,7 @@ class MidpointRecoveryRouting(_TimedRouting):
     def start(self, step: int, slots: frozenset[int]) -> None:
         self.started_at = step
         self.entry_slots = slots
+        self.gap_handoffs += int(self._confirmed_by_gap)
 
     def finish(self, step: int, reason: str) -> None:
         super().finish(step, reason)
@@ -455,3 +504,15 @@ class MidpointRecoveryRouting(_TimedRouting):
             last_confirmed_slots=sorted(self.confirmed_slots),
         )
         self.last_progress_at = step
+
+    def report(self, step: int) -> dict:
+        return {
+            **super().report(step),
+            "midpoint_recovery_confirmation": {
+                "clear_reads": self.clear_reads,
+                "blocked_reads": self.blocked_reads,
+                "specialist_vetoes": self.specialist_vetoes,
+                "gap_confirmations": self.gap_confirmations,
+                "gap_handoffs": self.gap_handoffs,
+            },
+        }

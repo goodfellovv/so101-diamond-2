@@ -536,6 +536,78 @@ class PlacementRoutingTest(TestCase):
             ],
         )
 
+    def test_midpoint_confirm_gap_adds_only_matching_distinct_clear_reads(self):
+        poses = _late_poses((0, 90, 90, 90))
+        occupied = frozenset({0})
+        start = ASSEMBLY_RECOVERY_STALL_TICKS
+        for gap in (0, 50):
+            with self.subTest(gap=gap):
+                route = MidpointRecoveryRouting(confirm_gap_ticks=gap, confirmed_slots=occupied)
+                self.assertIsNone(route.observe(start, poses, PINCH, 0.33))
+                self.assertIsNone(route.observe(start, poses, PINCH, 0.33))
+                self.assertIsNone(route.observe(start + 20, poses, PINCH, 0.23))
+                slots = route.observe(start + 50, poses, PINCH, 0.33)
+                if gap:
+                    self.assertEqual(slots, occupied)
+                    self.assertTrue(route.can_enter(start + 50, slots))
+                    route.start(start + 50, slots)
+                else:
+                    self.assertIsNone(slots)
+                diagnostics = route.report(start + 51)["midpoint_recovery_confirmation"]
+                self.assertEqual(
+                    diagnostics,
+                    {
+                        "clear_reads": 3,
+                        "blocked_reads": 1,
+                        "specialist_vetoes": 0,
+                        "gap_confirmations": int(bool(gap)),
+                        "gap_handoffs": int(bool(gap)),
+                    },
+                )
+
+    def test_midpoint_confirm_gap_discards_expired_ambiguous_changed_held_and_vetoed_reads(self):
+        poses = _late_poses((0, 90, 90, 90))
+        ambiguous = poses.copy()
+        ambiguous[1, :3] = poses[0, :3]
+        held = poses.copy()
+        held[1, :3] = _poses(held=True)[0, :3]
+        changed = _late_poses((90, 0, 90, 90))
+        nonfinite = poses.copy()
+        nonfinite[1, 0] = np.nan
+        cases = {
+            "expired": (poses, 52),
+            "ambiguous": (ambiguous, 40),
+            "changed": (changed, 40),
+            "held": (held, 40),
+            "invalid": (nonfinite, 40),
+            "specialist": (poses, 40),
+        }
+        for reason, (interim, end) in cases.items():
+            with self.subTest(reason=reason):
+                route = MidpointRecoveryRouting(confirm_gap_ticks=50)
+                self.assertIsNone(route.observe(1, poses, PINCH, 0.33))
+                self.assertIsNone(route.observe(20, interim, PINCH, 0.20))
+                if reason == "specialist":
+                    route.veto_specialist()
+                self.assertIsNone(route.observe(end, poses, PINCH, 0.33))
+                self.assertEqual(route.gap_confirmations, 0)
+
+    def test_rejects_midpoint_gap_above_50_before_loading_a_checkpoint(self):
+        with (
+            patch("so101_diamond.macro_rollout._load_act") as load,
+            self.assertRaisesRegex(ValueError, "Midpoint confirmation gap"),
+        ):
+            evaluate_macro(
+                "primary",
+                "cpu",
+                "mixed",
+                range(1),
+                2400,
+                midpoint_recovery_checkpoint="midpoint",
+                midpoint_confirm_gap_ticks=51,
+            )
+        load.assert_not_called()
+
     def test_midpoint_yields_to_compression_on_first_clear_staged_query(self):
         rollout = self._rollout()
         route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()

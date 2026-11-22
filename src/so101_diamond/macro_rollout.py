@@ -32,6 +32,7 @@ from .motion_context import (
     MotionHistory,
 )
 from .placement_routing import (
+    MIDPOINT_CONFIRM_MAX_GAP_TICKS,
     STAGED_YAW_TOLERANCE_DEG,
     STAGING_CENTERS,
     AssemblyRecoveryRouting,
@@ -793,7 +794,7 @@ def _predict_assembly_handoff(
                 rollout.assembly_recovery_routing,
             )
         ):
-            midpoint.previous_slots = None
+            midpoint.veto_specialist()
     recovery = None
     if assembly_recovery is not None:
         recovery = rollout.assembly_recovery_routing
@@ -1005,6 +1006,7 @@ def evaluate_macro(
     assembly_recovery_before_first_stage: bool = False,
     midpoint_recovery_checkpoint: str | None = None,
     midpoint_recovery_motions_per_query: int = 1,
+    midpoint_confirm_gap_ticks: int = 0,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
@@ -1092,6 +1094,12 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or midpoint_recovery_motions_per_query < 1
     ):
         raise ValueError("Midpoint recovery requires assembly, batch size 1 and positive cadence")
+    if not 0 <= midpoint_confirm_gap_ticks <= MIDPOINT_CONFIRM_MAX_GAP_TICKS:
+        raise ValueError(
+            f"Midpoint confirmation gap must be 0–{MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks"
+        )
+    if midpoint_confirm_gap_ticks and midpoint_recovery_checkpoint is None:
+        raise ValueError("A midpoint confirmation gap requires a midpoint recovery checkpoint")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -1264,7 +1272,9 @@ def evaluate_macro(
                 stall_before_first_stage=assembly_recovery_before_first_stage
             )
         if midpoint_recovery is not None:
-            rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
+            rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+                confirm_gap_ticks=midpoint_confirm_gap_ticks
+            )
         return rollout
 
     active = [start(first, next(pending))]
@@ -1482,6 +1492,7 @@ def evaluate_macro(
             {
                 "midpoint_recovery_checkpoint": midpoint_recovery_checkpoint,
                 "midpoint_recovery_motions_per_query": midpoint_recovery_motions_per_query,
+                "midpoint_confirm_gap_ticks": midpoint_confirm_gap_ticks,
             }
             if midpoint_recovery_checkpoint is not None
             else {}
@@ -1598,6 +1609,12 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--midpoint-recovery-motions-per-query", type=int, default=1)
     parser.add_argument(
+        "--midpoint-confirm-gap-ticks",
+        type=int,
+        default=0,
+        help=f"allow clear RGB confirmations within {MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks",
+    )
+    parser.add_argument(
         "--assembly-recovery-before-first-stage",
         action="store_true",
         help="Route stalls to recovery only until RGB observes the first staged cube",
@@ -1656,6 +1673,7 @@ def run_cli(args: argparse.Namespace) -> None:
         assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
         midpoint_recovery_checkpoint=args.midpoint_recovery_checkpoint,
         midpoint_recovery_motions_per_query=args.midpoint_recovery_motions_per_query,
+        midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
