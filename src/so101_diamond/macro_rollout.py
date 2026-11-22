@@ -364,6 +364,45 @@ def _predict_macro_batch(
     return output[:, :count].float().cpu().numpy(), poses
 
 
+def _validate_staged_policy(primary, specialist) -> None:
+    if not callable(getattr(specialist, "predict_motion_chunk", None)) or not all(
+        getattr(policy.config, "use_motion_macros", False) for policy in (primary, specialist)
+    ):
+        raise ValueError("Both checkpoints must predict ACT motion chunks")
+    if getattr(specialist.config, "use_pose_memory", False):
+        raise ValueError("The staged checkpoint cannot use fixed-cadence pose memory")
+    schema_flags = ("use_spatial_motions", "use_joint_history", "use_motion_history")
+    if (
+        primary.config.image_features != specialist.config.image_features
+        or primary.config.robot_state_feature != specialist.config.robot_state_feature
+        or any(
+            getattr(primary.config, flag, False) != getattr(specialist.config, flag, False)
+            for flag in schema_flags
+        )
+    ):
+        raise ValueError("Primary and staged checkpoints must use matching RGB and motion schemas")
+
+
+def _predict_handoff(
+    rollout: _MacroRollout,
+    observations: list[dict],
+    primary: tuple,
+    specialist: tuple,
+    motions_per_query: int,
+    staged_motions_per_query: int,
+) -> np.ndarray:
+    if rollout.staged_cadence_step is None:
+        commands, poses = _predict_macro_batch(
+            *primary, observations, motions_per_query, with_poses=True
+        )
+        if not rollout.use_staged_cadence(poses[0]):
+            return commands
+
+    policy, preprocess = specialist
+    rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
+    return _predict_macros(policy, preprocess, observations, staged_motions_per_query)
+
+
 def evaluate_macro(
     checkpoint: str,
     device: str,
@@ -376,6 +415,7 @@ def evaluate_macro(
     objective: str = "assembly",
     motions_per_query: int = 1,
     staged_motions_per_query: int | None = None,
+    staged_checkpoint: str | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -392,6 +432,10 @@ def evaluate_macro(
         objective != "assembly" or staged_motions_per_query < 1
     ):
         raise ValueError("Staged motions per query must be positive and require assembly")
+    if staged_checkpoint is not None and (
+        objective != "assembly" or staged_motions_per_query is None or batch_size != 1
+    ):
+        raise ValueError("A staged checkpoint requires assembly, staged cadence and batch size 1")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -413,6 +457,13 @@ def evaluate_macro(
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if recover_gripper and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
+    specialist = None
+    if staged_checkpoint is not None:
+        staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
+        _validate_staged_policy(policy, staged_policy)
+        if staged_motions_per_query > staged_policy.config.chunk_size:
+            raise ValueError("Staged cadence exceeds the staged checkpoint's chunk length")
+        specialist = staged_policy, staged_preprocess
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -447,22 +498,32 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            commands, poses = _predict_macro_batch(
-                policy,
-                preprocess,
-                observations,
-                max_motions,
-                with_poses=staged_motions_per_query is not None,
-            )
-            if poses is None:
-                chunks = commands
+            if specialist is not None:
+                chunks = _predict_handoff(
+                    active[0],
+                    observations,
+                    (policy, preprocess),
+                    specialist,
+                    motions_per_query,
+                    staged_motions_per_query,
+                )
             else:
-                chunks = []
-                for rollout, chunk, estimate in zip(active, commands, poses, strict=True):
-                    count = motions_per_query
-                    if rollout.use_staged_cadence(estimate):
-                        count = staged_motions_per_query
-                    chunks.append(chunk[:count])
+                commands, poses = _predict_macro_batch(
+                    policy,
+                    preprocess,
+                    observations,
+                    max_motions,
+                    with_poses=staged_motions_per_query is not None,
+                )
+                if poses is None:
+                    chunks = commands
+                else:
+                    chunks = []
+                    for rollout, chunk, estimate in zip(active, commands, poses, strict=True):
+                        count = motions_per_query
+                        if rollout.use_staged_cadence(estimate):
+                            count = staged_motions_per_query
+                        chunks.append(chunk[:count])
             updated = []
             completed = pool.map(_MacroRollout.run_predictions, active, chunks)
             for rollout, result in zip(active, completed, strict=True):
@@ -493,6 +554,7 @@ def evaluate_macro(
             if staged_motions_per_query is not None
             else {}
         ),
+        **({"staged_checkpoint": staged_checkpoint} if staged_checkpoint is not None else {}),
         "recover_gripper": recover_gripper,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
@@ -532,6 +594,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         help="change assembly cadence once RGB estimates show four staged cubes",
     )
+    parser.add_argument("--staged-checkpoint", help="ACT checkpoint to use after RGB staging")
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
@@ -555,6 +618,7 @@ def run_cli(args: argparse.Namespace) -> None:
         objective=args.objective,
         motions_per_query=args.motions_per_query,
         staged_motions_per_query=args.staged_motions_per_query,
+        staged_checkpoint=args.staged_checkpoint,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )
