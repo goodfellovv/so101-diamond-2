@@ -38,6 +38,21 @@ def gripper_frame(axis: np.ndarray, up: np.ndarray = UP) -> Rotation:
     return Rotation.from_matrix(np.column_stack((axis, np.cross(up, axis), up)))
 
 
+def turn_axes(shoulder_xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    radial_xy = TURN_XY - shoulder_xy
+    radial = np.r_[radial_xy / np.linalg.norm(radial_xy), 0]
+    return radial, np.cross(UP, radial)
+
+
+def turn_frames(
+    radial: np.ndarray, tangent: np.ndarray, sign: int
+) -> tuple[Rotation, Rotation, Rotation]:
+    upright = gripper_frame(sign * tangent)
+    intermediate = Rotation.from_rotvec(-np.pi / 4 * tangent) * upright
+    horizontal = gripper_frame(sign * tangent, -radial)
+    return upright, intermediate, horizontal
+
+
 class Expert:
     def __init__(self, sim: DiamondSim) -> None:
         self.sim = sim
@@ -324,9 +339,8 @@ class Expert:
         blue = rotation[:, 2]
         pickup_xy = self.sim.cube_positions[idx, :2].copy()
         pickup = np.r_[pickup_xy, GRASP_HEIGHT]
-        radial_xy = TURN_XY - self.sim.model.body("shoulder").pos[:2]
-        radial = np.r_[radial_xy / np.linalg.norm(radial_xy), 0]
-        tangent = np.cross(UP, radial)
+        radial, tangent = turn_axes(self.sim.model.body("shoulder").pos[:2])
+        wrist_frames = [turn_frames(radial, tangent, sign) for sign in (-1, 1)]
         axes = rotation[:, (np.abs(rotation[2]) < 0.15) & (np.abs(blue @ rotation) < 0.15)].T
         options = []
         for axis in np.concatenate((axes, -axes), axis=0):
@@ -339,11 +353,9 @@ class Expert:
                 continue
             blocked = self._blocked_pick(idx, pickup_joints)
             blue_in_gripper = grasp.inv().apply(blue)
-            for sign in (-1, 1):
-                horizontal = gripper_frame(sign * tangent, -radial)
+            for upright, intermediate, horizontal in wrist_frames:
                 if abs(blue[2]) < 0.15 and horizontal.apply(blue_in_gripper)[2] < 0.9:
                     continue
-                upright = gripper_frame(sign * tangent)
                 try:
                     carry = self._solve(np.r_[TURN_XY, CLEARANCE], upright, initial)
                     tilt = self._solve(np.r_[TURN_XY, 0.070], horizontal, carry)
@@ -351,14 +363,13 @@ class Expert:
                 except ExpertFailure:
                     continue
                 cost = np.linalg.norm(initial - self.target[:5]) + np.linalg.norm(carry - initial)
-                options.append(((blocked, cost), grasp, upright, horizontal))
+                options.append(((blocked, cost), grasp, upright, intermediate, horizontal))
         if not options:
             raise ExpertFailure(f"Cube {idx} has no reachable quarter-turn")
-        _, grasp, upright, horizontal = min(options, key=lambda item: item[0])
+        _, grasp, upright, intermediate, horizontal = min(options, key=lambda item: item[0])
 
         self._pick(idx, pickup, grasp)
         self._pose(np.r_[TURN_XY, CLEARANCE], upright)
-        intermediate = Rotation.from_rotvec(-np.pi / 4 * tangent) * upright
         self._pose(np.r_[TURN_XY, 0.079], intermediate)
         self._pose(np.r_[TURN_XY, 0.070], horizontal)
         offset, _ = self._held_pose(idx)

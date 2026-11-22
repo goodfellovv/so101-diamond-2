@@ -30,6 +30,7 @@ _ROLE_FOR_PHASE = {
     TaskPhase.COMPRESS: 4,
 }
 MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
+TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
 
 
 class MacroTargets:
@@ -45,6 +46,7 @@ class MacroTargets:
         grasp_frame_anchor: bool = False,
         phase_motion_heads: bool = False,
         placement_yaw_anchor: bool = False,
+        turn_frame_anchor: bool = False,
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
     ) -> None:
@@ -111,11 +113,14 @@ class MacroTargets:
         self.learned_query_boundaries = active_phases is not None and query_boundaries
         self.grasp_frame_anchor = grasp_frame_anchor
         self.phase_motion_heads = phase_motion_heads
+        self.turn_frame_anchor = turn_frame_anchor
         self.placement_yaw_anchor = placement_yaw_anchor
         if grasp_frame_anchor and active_phases is None:
             raise ValueError("Grasp frame targets require aligned active phase labels")
         if phase_motion_heads and active_phases is None:
             raise ValueError("Phase motion heads require aligned active phase labels")
+        if turn_frame_anchor and active_phases is None:
+            raise ValueError("Turn frame anchors require aligned active phase labels")
         if placement_yaw_anchor and active_phases is None:
             raise ValueError("Placement yaw requires aligned active phase labels")
         if motion_phase_weights is not None and active_phases is None:
@@ -128,6 +133,7 @@ class MacroTargets:
                 or grasp_frame_anchor
                 or phase_motion_heads
                 or placement_yaw_anchor
+                or turn_frame_anchor
             ):
                 raise ValueError("Active phase gates require spatial motions")
             roles = active_phases[self.start]
@@ -144,7 +150,7 @@ class MacroTargets:
             self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
         if grasp_frame_anchor:
             self.targets[:, GRASP_FRAME_INDEX] = roles[:, 1] == TaskPhase.PICK
-        if phase_motion_heads:
+        if phase_motion_heads or turn_frame_anchor:
             phase_roles = np.array([_ROLE_FOR_PHASE[phase] for phase in TaskPhase])
             self.targets[:, MOTION_ROLE_INDEX] = phase_roles[roles[:, 1]]
         if placement_yaw_anchor:
@@ -203,7 +209,7 @@ class MacroTargets:
             records[..., QUERY_BOUNDARY_INDEX] = 0
         if self.grasp_frame_anchor:
             records[..., GRASP_FRAME_INDEX] = 0
-        if self.phase_motion_heads:
+        if self.phase_motion_heads or self.turn_frame_anchor:
             records[..., MOTION_ROLE_INDEX] = 0
         if self.placement_yaw_anchor:
             records[..., PLACEMENT_YAW_GATE_INDEX : PLACEMENT_YAW_RESIDUAL_INDEX + 1] = 0

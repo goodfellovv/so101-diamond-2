@@ -15,6 +15,7 @@ class PinchKinematics(nn.Module):
         super().__init__()
         xml, assets = make_scene()
         model = mujoco.MjModel.from_xml_string(xml, assets)
+        self.shoulder_xy = model.body("shoulder").pos[:2].copy()
         pinch = model.site("pinch")
         bodies = [int(pinch.bodyid[0])]
         while parent := int(model.body_parentid[bodies[-1]]):

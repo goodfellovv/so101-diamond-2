@@ -38,6 +38,7 @@ class DiamondACTConfig(ACTConfig):
     use_held_placement_yaw_anchor: bool = False
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
+    use_turn_frame_anchor: bool = False
     use_phase_motion_heads: bool = False
     motion_labels_path: str | None = None
     recovery_macro_weight: float = 1.0
@@ -111,6 +112,8 @@ class DiamondACTConfig(ACTConfig):
             not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
         ):
             raise ValueError("Grasp frame anchoring requires an unused spatial output")
+        if self.use_turn_frame_anchor and not self.use_spatial_motions:
+            raise ValueError("Turn frame anchors require spatial motions")
         if self.use_phase_motion_heads and (
             not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
         ):

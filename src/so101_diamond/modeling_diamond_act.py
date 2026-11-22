@@ -19,7 +19,12 @@ from .dense_pose import DenseCubePoseEncoder
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_TARGET, MOTION_ROLE_COUNT
+from .macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_TARGET,
+    MOTION_ROLE_COUNT,
+    TURN_MOTION_ROLE,
+)
 from .motion_anchors import MotionAnchors
 from .motion_context import (
     GRASP_FRAME_INDEX,
@@ -36,6 +41,7 @@ from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
+from .turn_frame import TURN_FRAME_CLASSES, TurnFrameAnchor
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 
@@ -174,6 +180,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += MotionAnchors.held_placement_anchor_count
             if config.use_phase_motion_heads:
                 output_size = MOTION_ROLE_COUNT * (output_size + 1)
+            if config.use_turn_frame_anchor:
+                output_size += TURN_FRAME_CLASSES
             self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
@@ -213,6 +221,11 @@ class DiamondACTPolicy(ACTPolicy):
                 use_held_placement_anchors=config.use_held_placement_anchors,
             )
         self.grasp_frame = GraspFrameAnchor() if config.use_grasp_frame_anchor else None
+        self.turn_frame = (
+            TurnFrameAnchor(self.pinch_kinematics.shoulder_xy)
+            if config.use_turn_frame_anchor
+            else None
+        )
         self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
         if config.active_target_loss_weight:
@@ -272,7 +285,7 @@ class DiamondACTPolicy(ACTPolicy):
                 values = values + 0.035 * torch.randn_like(values) * commands[..., -1:]
                 if self.grasp_frame is not None:
                     values[..., GRASP_FRAME_INDEX - 2] = 0
-                if self.config.use_phase_motion_heads:
+                if self.config.use_phase_motion_heads or self.turn_frame is not None:
                     values[..., MOTION_ROLE_INDEX - 2] = 0
                 if self.config.use_held_placement_yaw_anchor:
                     values[..., PLACEMENT_YAW_GATE_INDEX - 2 : PLACEMENT_YAW_RESIDUAL_INDEX - 1] = 0
@@ -410,6 +423,11 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        if self.turn_frame is not None:
+            command, turn_logits = (
+                command[..., :-TURN_FRAME_CLASSES],
+                command[..., -TURN_FRAME_CLASSES:],
+            )
         if self.config.use_phase_motion_heads:
             roles = target[..., MOTION_ROLE_INDEX].long()
             command, role_logits = _select_phase_motion(command, roles)
@@ -430,6 +448,8 @@ class DiamondACTPolicy(ACTPolicy):
             command, grasp_frame_target = self.grasp_frame(
                 command, poses, target, suppress=placement_active
             )
+        if self.turn_frame is not None:
+            command = self.turn_frame(command, turn_logits)
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
         center = errors[..., 8:11].mean(-1) * 2
@@ -471,6 +491,15 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_role_accuracy"] = (
                 ((role_logits.argmax(-1) == roles) * weight).sum() / count
             ).item()
+        if self.turn_frame is not None:
+            turn = target[..., MOTION_ROLE_INDEX].long() == TURN_MOTION_ROLE
+            turn_target = self.turn_frame.labels(target, turn)
+            turn_errors = F.cross_entropy(
+                turn_logits.transpose(1, 2), turn_target, reduction="none"
+            )
+            turn_loss = (turn_errors * weight).sum() / count
+            loss = loss + 0.25 * turn_loss
+            stats["motion_turn_frame_loss"] = turn_loss.detach().item()
         if self.config.use_held_placement_yaw_anchor:
             loss = loss + 0.25 * (gate_loss + residual_loss)
             stats["motion_placement_yaw_gate_loss"] = gate_loss.detach().item()
@@ -514,6 +543,11 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.turn_frame is not None:
+            output, turn_logits = (
+                output[..., :-TURN_FRAME_CLASSES],
+                output[..., -TURN_FRAME_CLASSES:],
+            )
         if self.config.use_phase_motion_heads:
             output, _ = _select_phase_motion(output)
         placement_active = None
@@ -526,6 +560,9 @@ class DiamondACTPolicy(ACTPolicy):
                 output, placement_active = apply_placement_yaw(output, scores, headings)
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses, suppress=placement_active)
+        if self.turn_frame is not None:
+            # The station frame takes precedence over grasp and placement corrections.
+            output = self.turn_frame(output, turn_logits)
         return output, poses
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:

@@ -126,12 +126,14 @@ def _use_training_labels(preprocessor, config):
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
         phase_motion_heads = getattr(config, "use_phase_motion_heads", False)
         placement_yaw_anchor = getattr(config, "use_held_placement_yaw_anchor", False)
+        turn_frame_anchor = getattr(config, "use_turn_frame_anchor", False)
         motion_phases = None
         if (
             query_boundaries
             or grasp_frame_anchor
             or phase_motion_heads
             or placement_yaw_anchor
+            or turn_frame_anchor
             or motion_phase_weights is not None
         ):
             if active_phases is None:
@@ -147,6 +149,7 @@ def _use_training_labels(preprocessor, config):
             grasp_frame_anchor=grasp_frame_anchor,
             phase_motion_heads=phase_motion_heads,
             placement_yaw_anchor=placement_yaw_anchor,
+            turn_frame_anchor=turn_frame_anchor,
             recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
             motion_phase_weights=motion_phase_weights,
         )
