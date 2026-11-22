@@ -47,6 +47,7 @@ class DiamondACTConfig(ACTConfig):
     use_turn_frame_residual: bool = False
     use_phase_motion_heads: bool = False
     motion_labels_path: str | None = None
+    motion_command_horizon: int | None = None
     recovery_macro_weight: float = 1.0
     motion_phase_weights: list[float] | None = None
     held_replan_boundary_weight: float = 1.0
@@ -139,6 +140,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Motion history requires a motion chunk policy")
         if self.motion_labels_path and not self.use_motion_macros:
             raise ValueError("motion_labels_path requires use_motion_macros")
+        if self.motion_command_horizon is not None and (
+            not self.use_motion_macros or not 1 <= self.motion_command_horizon <= self.chunk_size
+        ):
+            raise ValueError("motion_command_horizon requires motion macros and must fit the chunk")
         if not 0 < self.recovery_macro_weight < math.inf:
             raise ValueError("Recovery motion weight must be positive and finite")
         if not 1 <= self.held_replan_boundary_weight < math.inf:

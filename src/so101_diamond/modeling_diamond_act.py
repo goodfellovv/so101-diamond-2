@@ -463,7 +463,8 @@ class DiamondACTPolicy(ACTPolicy):
         weight = target[..., -1]
         count = weight.sum().clamp_min(1)
         command_weight, command_count = weight, count
-        if MACRO_COMMAND_MULTIPLIER in batch:
+        has_command_multiplier = MACRO_COMMAND_MULTIPLIER in batch
+        if has_command_multiplier:
             command_weight = weight * batch[MACRO_COMMAND_MULTIPLIER]
             command_count = command_weight.sum()
             command_count = torch.where(command_count > 0, command_count, 1.0)
@@ -527,15 +528,23 @@ class DiamondACTPolicy(ACTPolicy):
             joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
         joint_motion = joint_motion + 0.15 * errors[..., 17]
         cartesian_motion = pose_error + 0.10 * errors[..., 19]
-        command_loss = (
-            (
-                classification
-                + joint_motion * joint
-                + cartesian_motion * cartesian
-                + 0.15 * errors[..., 18]
-            )
-            * command_weight
-        ).sum() / command_count
+        command_error = (
+            classification
+            + joint_motion * joint
+            + cartesian_motion * cartesian
+            + 0.15 * errors[..., 18]
+        )
+        main_weight, main_count = command_weight, command_count
+        horizon = self.config.motion_command_horizon
+        if horizon is not None and horizon < command_error.shape[1]:
+            command_error = command_error[:, :horizon]
+            main_weight = command_weight[:, :horizon]
+            main_count = main_weight.sum()
+            if has_command_multiplier:
+                main_count = torch.where(main_count > 0, main_count, 1.0)
+            else:
+                main_count = main_count.clamp_min(1)
+        command_loss = (command_error * main_weight).sum() / main_count
         if self.motion_anchors is not None:
             loss = command_loss + 0.15 * anchor_loss
         else:
