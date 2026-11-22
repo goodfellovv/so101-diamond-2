@@ -40,7 +40,8 @@ def main(output: Path) -> None:
         update_last(path)
         weights = path / "pretrained_model" / "model.safetensors"
         metadata = path / "training_state" / "training_step.json"
-        if weights.stat().st_size == 0 or json.loads(metadata.read_text())["step"] != int(path.name):
+        saved_step = json.loads(metadata.read_text())["step"]
+        if weights.stat().st_size == 0 or saved_step != int(path.name):
             raise RuntimeError(f"Incomplete training checkpoint {path}")
         checkpoints.append(str(path.relative_to(output)))
         write_json(output / "checkpoints.json", checkpoints)
