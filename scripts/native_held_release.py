@@ -321,7 +321,8 @@ def collect(args: argparse.Namespace) -> None:
     actors = _load_actors(args.bundle, checkpoint, args.device)
     if args.phase and not actors["primary"][0].config.active_target_loss_weight:
         raise ValueError("The phase filter requires a trained primary phase head")
-    if args.split == "validation":
+    snapshots_only = args.split == "validation" or args.fixtures_only
+    if snapshots_only:
         args.root.mkdir(parents=True, exist_ok=False)
     remaining = _group_quotas(args.group, args.episodes)
     episodes, plans, contexts, histories = [], [], [], []
@@ -346,7 +347,7 @@ def collect(args: argparse.Namespace) -> None:
                 start, cube, occupied = release.start, release.cube, release.occupied
                 slot = slot_report["target_slot"]
                 expected = occupied | {slot: cube}
-                if args.split == "train":
+                if not snapshots_only:
                     if dataset is None:
                         dataset = _create_dataset(
                             args.root, f"local/native-held-release-{args.domain}"
@@ -424,6 +425,7 @@ def collect(args: argparse.Namespace) -> None:
             "rejections": dict(rejected),
             "state_spec": "mjSTATE_INTEGRATION",
             "episodes": episodes,
+            **({"fixtures_only": True} if args.fixtures_only else {}),
         },
     )
     if not complete:
@@ -665,6 +667,9 @@ def main() -> None:
         "--phase", choices=[phase.name.lower() for phase in TaskPhase], nargs="+"
     )
     collection.add_argument("--episodes", type=int, default=12)
+    collection.add_argument(
+        "--fixtures-only", action="store_true", help="save exact snapshots without training frames"
+    )
     collection.add_argument("--max-attempts", type=int, default=72)
     collection.add_argument("--max-prefix-steps", type=int, default=PREFIX_STEPS)
     collection.add_argument("--near-slot-m", type=float, default=NEAR_SLOT_M)
