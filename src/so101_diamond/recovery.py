@@ -29,11 +29,18 @@ from .motion_trace import MotionSpan, MotionTracing
 from .partial_demo import PartialAssemblyExpert, staged_assignments
 from .scene import CUBE_COUNT, HALF_CUBE
 from .sim import FACE_NAMES, HEIGHT_TOLERANCE, PLACEMENT_DOMAINS, DiamondSim
-from .waypoint_labels import WaypointTracing, _recorded_actions, _write_labels, traced_labels
+from .waypoint_labels import (
+    TaskPhase,
+    WaypointTracing,
+    _recorded_actions,
+    _write_labels,
+    traced_labels,
+)
 
 STATE_SPEC = mujoco.mjtState.mjSTATE_INTEGRATION
 RECOVERY_SEED_OFFSETS = {"grid": 650_000, "continuous": 660_000}
 LIFT_HEIGHT = HALF_CUBE + 0.015
+HELD_RECOVERY_HEIGHT_M = 0.060
 MISS_DELAY = 6
 STALL_DELAY = 120
 CANDIDATES_PER_ROLLOUT = 2
@@ -50,6 +57,7 @@ class RecoveryStart:
     staged_count: int
     occupied_slots: tuple[int, ...] = ()
     motion_prehistory: np.ndarray | None = None
+    held_cube: int | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +84,7 @@ def _snapshot(
     *,
     occupied_slots: tuple[int, ...] = (),
     motion_prehistory: np.ndarray | None = None,
+    held_cube: int | None = None,
 ) -> RecoveryStart:
     return RecoveryStart(
         _integration(sim),
@@ -86,6 +95,7 @@ def _snapshot(
         staged_count,
         occupied_slots,
         motion_prehistory,
+        held_cube,
     )
 
 
@@ -97,10 +107,17 @@ def _restore(sim: DiamondSim, start: RecoveryStart) -> None:
     sim._hold = start.goal_hold
 
 
-def _loose_rejection(sim: DiamondSim) -> str | None:
+def _loose_rejection(sim: DiamondSim, *, held_cube: int | None = None) -> str | None:
     cubes = set(sim.cubes)
     table = sim.model.geom("table").id
     supported = set()
+    held_body = None if held_cube is None else sim.cubes[held_cube]
+    pads = (
+        {sim.model.geom("fixed_pad").id: 1, sim.model.geom("moving_pad").id: 2}
+        if held_cube is not None
+        else {}
+    )
+    held_support = 0
     for contact in sim.data.contact:
         geom1, geom2 = contact.geom1, contact.geom2
         left, right = sim.model.geom_bodyid[[geom1, geom2]]
@@ -108,18 +125,30 @@ def _loose_rejection(sim: DiamondSim) -> str | None:
             return "touching_or_stacked"
         if left in cubes or right in cubes:
             if left != 0 and right != 0:
-                return "held_or_arm_contact"
+                if held_body not in (left, right):
+                    return "held_or_arm_contact"
+                held_support |= pads.get(geom2 if left == held_body else geom1, 0)
             if table == geom1 or table == geom2:
                 supported.add(right if table == geom1 else left)
-    if supported != cubes or np.any(abs(sim.cube_positions[:, 2] - HALF_CUBE) > HEIGHT_TOLERANCE):
+        elif held_cube is not None and (left != 0 or right != 0):
+            return "arm_contact"
+    loose = [index for index in range(CUBE_COUNT) if index != held_cube]
+    heights = sim.cube_positions[:, 2]
+    if supported != cubes - {held_body} or np.any(
+        abs(heights[loose] - HALF_CUBE) > HEIGHT_TOLERANCE
+    ):
         return "raised_or_unsupported"
-    for joint in sim.cube_joints:
-        dof = int(joint.dofadr[0])
+    for index in loose:
+        dof = int(sim.cube_joints[index].dofadr[0])
         velocity = sim.data.qvel[dof : dof + 6]
         if np.linalg.norm(velocity[:3]) > 0.01 or np.linalg.norm(velocity[3:]) > 0.25:
             return "moving"
-    if sim._arm_in_contact():
-        return "arm_contact"
+    if held_cube is None:
+        return "arm_contact" if sim._arm_in_contact() else None
+    if held_support != 3 or heights[held_cube] < HELD_RECOVERY_HEIGHT_M:
+        return "held_cube_lacks_two_pad_support"
+    if sim.cube_rotations[held_cube].as_matrix()[2, 2] < 0.96:
+        return "held_cube_not_blue_up"
     return None
 
 
@@ -181,15 +210,37 @@ def _failed_prefix(
     return ordered[:CANDIDATES_PER_ROLLOUT], "prefix_limit" if ordered else "no_loose_state"
 
 
+def _stage_held_recovery(expert, idx: int) -> None:
+    staged = staged_assignments(expert)
+    slot = next((slot for slot in range(CUBE_COUNT) if slot not in staged), None)
+    if slot is None:
+        raise ExpertFailure("Held recovery has no vacant staging slot")
+
+    def place_and_settle():
+        offset, rotation = expert._held_pose(idx)
+        expert._place_held(idx, slot, offset, rotation)
+        for _ in range(8):
+            if expert._staged(idx, slot):
+                break
+            expert._step(expert.target)
+
+    expert._label_phase(TaskPhase.PLACE, idx, place_and_settle)
+    staged[slot] = idx
+    if staged_assignments(expert) != staged or _loose_rejection(expert.sim) is not None:
+        raise ExpertFailure("Held placement did not preserve the settled staging slots")
+
+
 def _plan_recovery(
     sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
 ) -> RecoveryPlan:
     _restore(sim, start)
-    if reason := _loose_rejection(sim):
-        raise ExpertFailure(f"Snapshot is not loose and settled: {reason}")
-    if start.staged_count == CUBE_COUNT:
+    if reason := _loose_rejection(sim, held_cube=start.held_cube):
+        description = "not loose and settled" if start.held_cube is None else "not safely held"
+        raise ExpertFailure(f"Snapshot is {description}: {reason}")
+    staged_after_placement = start.staged_count + int(start.held_cube is not None)
+    if staged_after_placement == CUBE_COUNT:
         base = CompressionExpert
-    elif start.staged_count:
+    elif staged_after_placement:
         base = PartialAssemblyExpert
     else:
         base = Expert
@@ -205,6 +256,8 @@ def _plan_recovery(
         expert = TracedMotionTeacher(sim)
     else:
         expert = TracedTeacher(sim)
+    if start.held_cube is not None:
+        _stage_held_recovery(expert, start.held_cube)
     if not expert.run():
         raise ExpertFailure("Recovery outside final tolerances")
     actions, labels = traced_labels(expert, include_phases=True)
@@ -236,6 +289,8 @@ def _write_recovery(
     )
     if start.motion_prehistory is not None:
         snapshot["motion_prehistory"] = start.motion_prehistory
+    if start.held_cube is not None:
+        snapshot["held_cube"] = start.held_cube
     np.savez_compressed(root / path, **snapshot)
     dataset.save_episode()
     return path.as_posix(), contexts
@@ -320,6 +375,8 @@ def _collect_corrections(
                             "snapshot": snapshot,
                         }
                     )
+                    if start.held_cube is not None:
+                        accepted[-1]["held_cube"] = start.held_cube
                     if trace_motions:
                         accepted[-1]["occupied_slots"] = start.occupied_slots
                         spans.append(plan.spans)
