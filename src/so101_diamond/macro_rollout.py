@@ -28,6 +28,7 @@ from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, Diam
 OBJECTIVES = ("assembly", "first-lift")
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
+NEARBY_GRIPPER_TARGET_M = 0.035
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
@@ -110,6 +111,7 @@ class _MacroRollout(_Rollout):
         objective: str,
         use_motion_history: bool,
         spatial: bool = False,
+        recover_gripper: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -118,11 +120,13 @@ class _MacroRollout(_Rollout):
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
         self.spatial = spatial
+        self.recover_gripper = recover_gripper
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
+        self.gripper_recoveries = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -176,21 +180,40 @@ class _MacroRollout(_Rollout):
         )
         self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
 
+    def _bounded_joint_move(self, motion: JointMove) -> JointMove:
+        span = np.max(np.abs(motion.target - self.last_command) / SPEED)
+        minimum_steps = int(np.ceil(span * FPS * 1.5))
+        return JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
+
+    def _gripper_only(self, motion: PoseMove) -> PoseMove:
+        position, frame, _ = self.controller.forward_pose(self.last_command)
+        if np.linalg.norm(motion.position - position) > NEARBY_GRIPPER_TARGET_M:
+            raise MotionFailure("Rejected pose is outside the gripper recovery range")
+        target = np.r_[self.last_command[:5], motion.gripper]
+        recovery = self._bounded_joint_move(JointMove(target, motion.steps, motion.settle))
+        self.gripper_recoveries += 1
+        self.controller.execute(recovery)
+        return PoseMove(position, frame, motion.gripper, recovery.steps, recovery.settle)
+
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
-            span = np.max(np.abs(motion.target - self.last_command) / SPEED)
-            minimum_steps = int(np.ceil(span * FPS * 1.5))
-            motion = JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
+            motion = self._bounded_joint_move(motion)
         elif isinstance(motion, CartesianLine):
             # Bound allocation for malformed predictions before creating interpolation ticks.
             distance = np.linalg.norm(motion.position - self._read_pinch())
             if distance * FPS > max(10_000, remaining) * motion.speed:
                 raise MotionFailure("Predicted Cartesian segment is out of reach")
         self.controller.target = self.last_command.astype(float)
-        self.controller.execute(motion)
+        before = self.steps
+        try:
+            self.controller.execute(motion)
+        except MotionFailure:
+            if not self.recover_gripper or not isinstance(motion, PoseMove) or self.steps != before:
+                raise
+            motion = self._gripper_only(motion)
         self._sample_progress()
         if self.motion_history is not None:
             self.motion_history.append(motion)
@@ -207,6 +230,8 @@ class _MacroRollout(_Rollout):
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
             result.update(macros=self.macros, controller_failures=self.controller_failures)
+            if self.recover_gripper:
+                result["gripper_recoveries"] = self.gripper_recoveries
             if self.first_lift_only:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
@@ -224,9 +249,14 @@ class _MacroRollout(_Rollout):
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
         for prediction in predictions:
             failures = self.controller_failures
+            recoveries = self.gripper_recoveries
             result = self.run_motion(prediction)
-            if result is not None or self.controller_failures != failures:
-                # Reobserve after a failed movement rather than queuing another prediction.
+            if (
+                result is not None
+                or self.controller_failures != failures
+                or self.gripper_recoveries != recoveries
+            ):
+                # Reobserve whenever the commanded motion could not be executed as predicted.
                 return result
         return None
 
@@ -242,6 +272,7 @@ def evaluate_macro(
     domain: str = "grid",
     objective: str = "assembly",
     motions_per_query: int = 1,
+    recover_gripper: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -260,6 +291,8 @@ def evaluate_macro(
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
+    if recover_gripper and not spatial:
+        raise ValueError("Gripper recovery requires a spatial motion policy")
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -271,7 +304,8 @@ def evaluate_macro(
         seed, name = request
         sim.reset(seed, name, domain=domain)
         return _MacroRollout(
-            sim, seed, name, limit, use_history, objective, use_motion_history, spatial
+            sim, seed, name, limit, use_history, objective, use_motion_history, spatial,
+            recover_gripper,
         )
 
     active = [start(first, next(pending))]
@@ -320,6 +354,7 @@ def evaluate_macro(
         "objective": objective,
         "max_steps": limit,
         "motions_per_query": motions_per_query,
+        "recover_gripper": recover_gripper,
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -347,6 +382,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--motions-per-query", type=int, default=1)
+    parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -365,6 +401,7 @@ def run_cli(args: argparse.Namespace) -> None:
         domain=args.domain,
         objective=args.objective,
         motions_per_query=args.motions_per_query,
+        recover_gripper=args.recover_gripper,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
