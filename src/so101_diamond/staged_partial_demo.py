@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .expert import ExpertFailure
 from .held_placement_demo import _held_snapshot
@@ -47,13 +48,31 @@ class _PartialTeacher(MotionTracing, WaypointTracing, PartialAssemblyExpert):
         super()._compress()
 
 
+def _stage_wrong_heading(prefix: _PlacementPrefix, occupied: dict[int, int], heading: int) -> None:
+    sim = prefix.sim
+    slot = next(slot for slot in range(CUBE_COUNT) if slot not in occupied)
+    cube = next(cube for cube in range(CUBE_COUNT) if cube not in occupied.values())
+    goal = sim.goal_rotations
+    quaternions = goal.as_quat()
+    quaternions[slot] = (goal[slot] * Rotation.from_euler("z", heading, degrees=True)).as_quat()
+    sim.goal_rotations = Rotation.from_quat(quaternions)
+    try:
+        prefix._stage(cube, slot)
+        if staged_assignments(prefix) != occupied | {slot: cube}:
+            raise ExpertFailure("wrong_heading_not_released_in_vacant_slot")
+    finally:
+        sim.goal_rotations = goal
+
+
 def _prepare(
-    sim: DiamondSim, seed: int, staged_count: int
+    sim: DiamondSim, seed: int, staged_count: int, wrong_heading: int | None
 ) -> tuple[_PlacementPrefix, dict[int, int]]:
     prefix = _PlacementPrefix(sim)
     occupied = _stage_prefix(
         prefix, np.random.default_rng(seed), list(range(CUBE_COUNT)), staged_count
     )
+    if wrong_heading is not None:
+        _stage_wrong_heading(prefix, occupied, wrong_heading)
     if staged_assignments(prefix) != occupied:
         raise ExpertFailure("initial_staging_changed")
     if reason := _loose_rejection(sim):
@@ -61,11 +80,20 @@ def _prepare(
     return prefix, occupied
 
 
-def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -> None:
+def collect(
+    root: Path,
+    domain: str,
+    episodes_per_stratum: int,
+    attempts: int,
+    *,
+    wrong_heading_fraction: float = 0,
+) -> None:
     if root.exists():
         raise ValueError(f"Partial assembly dataset already exists: {root}")
     if not 0 < episodes_per_stratum <= attempts <= STRATUM_SEED_COUNT:
         raise ValueError("Require 1 ≤ episodes per stratum ≤ attempts per stratum ≤ 3000")
+    if not 0 <= wrong_heading_fraction <= 1:
+        raise ValueError("Wrong-heading fraction must be between zero and one")
 
     episodes, plans, contexts, histories, strata = [], [], [], [], []
     dataset = None
@@ -78,20 +106,28 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -
                 quotas = _group_quotas("mixed", episodes_per_stratum).values()
                 remaining = dict(zip(group_order, quotas, strict=True))
                 start_rejections, teacher_rejections = Counter(), Counter()
+                wrong_headings = dict(attempted=0, admitted=0, recorded=0)
                 attempted = admitted = recorded = 0
                 for seed, group in _balanced_requests(remaining, seeds("train", offset, attempts)):
                     attempted += 1
+                    heading = None
+                    if staged_count == CUBE_COUNT - 1 and wrong_heading_fraction:
+                        rng = np.random.default_rng([seed, 1])
+                        if rng.random() < wrong_heading_fraction:
+                            heading = int(rng.choice((-90, 90)))
+                            wrong_headings["attempted"] += 1
                     try:
                         sim.reset(seed, group, domain=domain)
                     except RuntimeError:
                         start_rejections["layout_sampling_failed"] += 1
                         continue
                     try:
-                        prefix, occupied = _prepare(sim, seed, staged_count)
+                        prefix, occupied = _prepare(sim, seed, staged_count, heading)
                     except ExpertFailure as error:
                         start_rejections[str(error).partition(" for cube ")[0]] += 1
                         continue
                     admitted += 1
+                    wrong_headings["admitted"] += int(heading is not None)
                     start = _held_snapshot(prefix, "staged_partial", occupied)
                     teacher = _PartialTeacher(prefix, occupied)
                     try:
@@ -121,6 +157,7 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -
                             staged_cubes=staged_count,
                             occupied_slots=start.occupied_slots,
                             slot_to_cube=occupied,
+                            wrong_heading_deg=heading,
                             teacher=plan.teacher,
                             steps=len(actions),
                             snapshot=snapshot,
@@ -131,6 +168,7 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -
                     histories.append(start.motion_prehistory)
                     remaining[group] -= 1
                     recorded += 1
+                    wrong_headings["recorded"] += int(heading is not None)
                     print(domain, group, staged_count, seed, len(actions), flush=True)
                 strata.append(
                     dict(
@@ -143,6 +181,7 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -
                         remaining_by_group=remaining,
                         start_rejections=start_rejections,
                         teacher_rejections=teacher_rejections,
+                        wrong_headings=wrong_headings,
                     )
                 )
         finally:
@@ -155,6 +194,7 @@ def collect(root: Path, domain: str, episodes_per_stratum: int, attempts: int) -
         outcome="staged_partial",
         state_spec="mjSTATE_INTEGRATION",
         requested_episodes=requested,
+        wrong_heading_fraction=wrong_heading_fraction,
         quota_complete=len(episodes) == requested,
         strata=strata,
         episodes=episodes,
@@ -173,8 +213,20 @@ def main() -> None:
     parser.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     parser.add_argument("--episodes-per-stratum", type=int, default=60)
     parser.add_argument("--attempts-per-stratum", type=int, default=300)
+    parser.add_argument(
+        "--wrong-heading-fraction",
+        type=float,
+        default=0,
+        help="fraction of three-staged attempts with the fourth cube released at ±90°",
+    )
     args = parser.parse_args()
-    collect(args.root, args.domain, args.episodes_per_stratum, args.attempts_per_stratum)
+    collect(
+        args.root,
+        args.domain,
+        args.episodes_per_stratum,
+        args.attempts_per_stratum,
+        wrong_heading_fraction=args.wrong_heading_fraction,
+    )
 
 
 if __name__ == "__main__":
