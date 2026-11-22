@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+from act_slot_relabel import audit as audit_act_slots
 from audit_first_held_command import fixture_rows
 from native_held_release import EVENT, _attempt_slot, _restore_fixture, write_json
 
@@ -17,6 +18,7 @@ from so101_diamond.partial_demo import PartialAssemblyExpert
 from so101_diamond.recovery import (
     RecoveryPlan,
     _integration,
+    _restore,
     _write_recovery,
     _write_recovery_sidecars,
 )
@@ -78,9 +80,35 @@ def _plan(sim, fixture, probe) -> RecoveryPlan:
     )
 
 
-def collect(root: Path, sources: list[Path], limit: int | None) -> None:
+def _plan_targets(sim, fixture, probe, slots):
+    rejected = []
+    for slot in slots:
+        if rejected:
+            _restore(sim, fixture.start)
+            if not np.array_equal(_integration(sim), fixture.start.integration):
+                raise RuntimeError("Candidate retry did not restore the exact held snapshot")
+        try:
+            target = fixture if slot == fixture.slot else replace(fixture, slot=slot)
+            plan = _plan(sim, target, probe)
+        except ExpertFailure as error:
+            rejected.append({"slot": slot, "reason": str(error)})
+        else:
+            return plan, slot, rejected
+    return None, None, rejected
+
+
+def collect(
+    root: Path,
+    sources: list[Path],
+    limit: int | None,
+    *,
+    act_slot_path: Path | None = None,
+    audit_only: bool = False,
+) -> None:
     if root.exists():
         raise FileExistsError(root)
+    if audit_only and act_slot_path is None:
+        raise ValueError("An ACT slot path is required for audit")
     fixtures = list(
         fixture_rows(sources, EVENT, seeds("train", 0, SPLIT_SIZE), True, split="train")
     )[:limit]
@@ -93,6 +121,22 @@ def collect(root: Path, sources: list[Path], limit: int | None) -> None:
     checkpoints = {json.loads(manifest.read_text()).get("checkpoint") for manifest in manifests}
     if len(checkpoints) != 1 or not all(isinstance(path, str) and path for path in checkpoints):
         raise ValueError("Expected first-held fixtures captured from one Q checkpoint")
+    checkpoint = next(iter(checkpoints))
+    path_report = {}
+    decisions = {}
+    if act_slot_path is not None:
+        path_report = audit_act_slots(fixtures, act_slot_path, checkpoint, audit_only=audit_only)
+        if audit_only:
+            write_json(root, path_report)
+            print(
+                f"{path_report['matched_eligible']} eligible matched fixtures, "
+                f"{path_report['planned_changes']} proposed target changes",
+                flush=True,
+            )
+            return
+        if not path_report["matched_eligible"]:
+            raise ValueError("No eligible ACT paths match these fixtures")
+        decisions = {row["seed"]: row for row in path_report["decisions"]}
 
     rows, rejected, plans, contexts, histories = [], [], [], [], []
     dataset = None
@@ -114,12 +158,21 @@ def collect(root: Path, sources: list[Path], limit: int | None) -> None:
                     source_manifest=str(manifest.resolve()),
                     source_snapshot=source["snapshot"],
                 )
-                try:
-                    plan = _plan(sim, fixture, probe)
-                except ExpertFailure as error:
-                    rejected.append({**provenance, "reason": str(error)})
-                    print(f"{source['seed']} rejected {error}", flush=True)
+                decision = decisions.get(source["seed"])
+                targets = decision["teacher_candidates"] if decision else [fixture.slot]
+                plan, target, trial_rejections = _plan_targets(sim, fixture, probe, targets)
+                if decision:
+                    provenance.update(
+                        canonical_slot=fixture.slot,
+                        target_rule=decision["rule"],
+                        target_rejections=trial_rejections,
+                    )
+                if plan is None:
+                    reason = trial_rejections[-1]["reason"]
+                    rejected.append({**provenance, "reason": reason})
+                    print(f"{source['seed']} rejected {reason}", flush=True)
                     continue
+                provenance["target_slot"] = target
                 if dataset is None:
                     dataset = _create_dataset(
                         root, "local/diamond-native-continuations", use_videos=True
@@ -144,13 +197,17 @@ def collect(root: Path, sources: list[Path], limit: int | None) -> None:
                 dataset.finalize()
     if rows:
         _write_recovery_sidecars(root, rows, plans, contexts, histories)
+    if path_report:
+        path_report["verified_changes"] = sum(
+            row["target_slot"] != row["canonical_slot"] for row in rows
+        )
     write_json(
         root / "generation.json",
         {
             "outcome": "spatial_dagger_recovery",
             "objective": OBJECTIVE,
             "split": "train",
-            "checkpoint": checkpoints.pop(),
+            "checkpoint": checkpoint,
             "state_spec": "mjSTATE_INTEGRATION",
             "train_seed_start": min(selected_seeds),
             "train_seed_stop": max(selected_seeds) + 1,
@@ -158,6 +215,7 @@ def collect(root: Path, sources: list[Path], limit: int | None) -> None:
             "quota_complete": len(rows) == len(fixtures),
             "episodes": rows,
             "rejections": rejected,
+            **({"act_slot_path": path_report} if path_report else {}),
         },
     )
     if not rows:
@@ -167,13 +225,27 @@ def collect(root: Path, sources: list[Path], limit: int | None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path, help="new video dataset directory")
+    parser.add_argument("root", type=Path, help="new video dataset directory or audit JSON output")
     parser.add_argument("fixtures", type=Path, nargs="+", help="native training fixture roots")
     parser.add_argument("--limit", type=int, help="cap attempted snapshots for a timing smoke")
+    parser.add_argument(
+        "--act-slot-path", type=Path, help="training ACT path NPZ with its JSON report"
+    )
+    parser.add_argument(
+        "--audit-only", action="store_true", help="report target overlap without replay"
+    )
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("Limit must be positive")
-    collect(args.root, args.fixtures, args.limit)
+    if args.audit_only and args.act_slot_path is None:
+        parser.error("--audit-only requires --act-slot-path (NPZ or report JSON)")
+    collect(
+        args.root,
+        args.fixtures,
+        args.limit,
+        act_slot_path=args.act_slot_path,
+        audit_only=args.audit_only,
+    )
 
 
 if __name__ == "__main__":
