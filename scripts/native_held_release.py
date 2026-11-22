@@ -505,7 +505,9 @@ def _restore_fixture(sim: DiamondSim, manifest: Path, row: dict) -> tuple[Releas
     return Release(start, cube, slot, occupied, row.get("predicted_phase")), probe
 
 
-def _evaluate_fixture(sim, manifest, row, actors, args, *, candidate_adjustment=None) -> dict:
+def _evaluate_fixture(
+    sim, manifest, row, actors, args, *, candidate_adjustment_factory=None
+) -> dict:
     fixture, probe = _restore_fixture(sim, manifest, row)
     start, cube, slot, occupied = fixture.start, fixture.cube, fixture.slot, fixture.occupied
     result = {"fixture": row}
@@ -520,9 +522,21 @@ def _evaluate_fixture(sim, manifest, row, actors, args, *, candidate_adjustment=
             motion_prehistory=lambda _: start.motion_prehistory,
             _staged=probe._staged,
         )
+        adjustment = (
+            candidate_adjustment_factory()
+            if role == "candidate" and candidate_adjustment_factory is not None
+            else None
+        )
         continuation = _run_case(
-            policy, preprocess, prefix, cube, occupied, row["seed"], row["group"], args,
-            command_adjustment=candidate_adjustment if role == "candidate" else None,
+            policy,
+            preprocess,
+            prefix,
+            cube,
+            occupied,
+            row["seed"],
+            row["group"],
+            args,
+            command_adjustment=adjustment,
         )
         continuation["any_verified_release"] = continuation["success"]
         continuation["success"] &= continuation["released_slot"] == slot
@@ -530,15 +544,58 @@ def _evaluate_fixture(sim, manifest, row, actors, args, *, candidate_adjustment=
     return result
 
 
+def _slot_reroute_report(rows: list[dict]) -> dict:
+    scored, locked, applied, verified, motions = 0, 0, 0, 0, 0
+    for row in rows:
+        candidate = row["candidate"]
+        observations = candidate["carried_yaw"]["scored_observations"]
+        decision = next(
+            (
+                observation["slot_feasibility"]
+                for observation in observations
+                if "slot_feasibility" in observation
+            ),
+            None,
+        )
+        rerouted_motions = sum(observation.get("rerouted", False) for observation in observations)
+        destination = decision["locked_slot"] if decision is not None else None
+        verified_destination = (
+            destination is not None
+            and candidate["any_verified_release"]
+            and candidate["released_slot"] == destination
+        )
+        candidate["slot_reroute"] = {
+            "decision": decision,
+            "rerouted_motions": rerouted_motions,
+            "verified_locked_release": verified_destination,
+        }
+        scored += decision is not None
+        locked += destination is not None
+        applied += rerouted_motions > 0
+        motions += rerouted_motions
+        verified += verified_destination
+    return {
+        "scored_fixtures": scored,
+        "locked_fixtures": locked,
+        "fixtures_with_redirected_motions": applied,
+        "redirected_motions": motions,
+        "verified_locked_releases": verified,
+    }
+
+
 def evaluate(args: argparse.Namespace) -> None:
     import torch
 
-    adjustment = None
+    adjustment_factory = None
     if args.carried_yaw_checkpoint is not None:
         from carried_yaw_pilot import load_adjustment
 
-        adjustment, carried_metadata = load_adjustment(
-            args.carried_yaw_checkpoint, args.device, compensate=args.compensate_carried_center
+        adjustment_factory, carried_metadata = load_adjustment(
+            args.carried_yaw_checkpoint,
+            args.device,
+            compensate=args.compensate_carried_center,
+            feasibility_path=args.slot_feasibility_checkpoint,
+            staged_path=args.staged_slots_checkpoint,
         )
     actors = {
         role: _load_act(getattr(args, role), args.device)[:2] for role in ("baseline", "candidate")
@@ -571,9 +628,16 @@ def evaluate(args: argparse.Namespace) -> None:
                 if key in seen:
                     raise ValueError(f"Duplicate held-release fixture {key}")
                 seen.add(key)
-                rows.append(_evaluate_fixture(
-                    sim, manifest, row, actors, args, candidate_adjustment=adjustment
-                ))
+                rows.append(
+                    _evaluate_fixture(
+                        sim,
+                        manifest,
+                        row,
+                        actors,
+                        args,
+                        candidate_adjustment_factory=adjustment_factory,
+                    )
+                )
     if not rows:
         raise ValueError("No validation fixtures to score")
 
@@ -603,9 +667,10 @@ def evaluate(args: argparse.Namespace) -> None:
         for row in rows
     )
     yaw_report = {}
-    if adjustment is not None:
+    if adjustment_factory is not None:
         cases = [row["candidate"]["carried_yaw"] for row in rows]
         decisions = sum((Counter(case["decisions"]) for case in cases), Counter())
+        slot_settings = carried_metadata.pop("slot_feasibility", None)
         yaw_report["official_score_eligible"] = False
         yaw_report["carried_yaw"] = {
             **carried_metadata,
@@ -617,6 +682,11 @@ def evaluate(args: argparse.Namespace) -> None:
                 case["decisions"].get("applied", 0) > 0 for case in cases
             ),
         }
+        if slot_settings is not None:
+            yaw_report["slot_reroute"] = {
+                **slot_settings,
+                **_slot_reroute_report(rows),
+            }
     write_json(
         args.report,
         {
@@ -704,6 +774,14 @@ def main() -> None:
     scoring.add_argument("--carried-yaw-checkpoint", type=Path, help="apply yaw to candidate only")
     scoring.add_argument("--compensate-carried-center", action="store_true")
     scoring.add_argument(
+        "--slot-feasibility-checkpoint",
+        type=Path,
+        help="choose a different staging slot for eligible candidate carries",
+    )
+    scoring.add_argument(
+        "--staged-slots-checkpoint", type=Path, help="RGB staging occupancy weights"
+    )
+    scoring.add_argument(
         "--allow-incomplete-fixtures",
         action="store_true",
         help="score the accepted subset of a diagnostic collection",
@@ -723,6 +801,10 @@ def main() -> None:
             parser.error(f"Require 1–{MAX_STEPS} steps and a positive motion count")
         if args.compensate_carried_center and args.carried_yaw_checkpoint is None:
             parser.error("--compensate-carried-center requires --carried-yaw-checkpoint")
+        if args.slot_feasibility_checkpoint is not None and args.carried_yaw_checkpoint is None:
+            parser.error("--slot-feasibility-checkpoint requires --carried-yaw-checkpoint")
+        if args.staged_slots_checkpoint is not None and args.slot_feasibility_checkpoint is None:
+            parser.error("--staged-slots-checkpoint requires --slot-feasibility-checkpoint")
         evaluate(args)
 
 
