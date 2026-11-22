@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 
 from .compression_demo import CompressionExpert
-from .expert import CLOSED, Expert, ExpertFailure
+from .expert import CLOSED, Expert, ExpertFailure, valid_slot_order
 from .joint_history import JointHistory
 from .learning import (
     SPLIT_SIZE,
@@ -184,11 +184,17 @@ def _failed_prefix(
 
 
 def _plan_recovery(
-    sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
+    sim: DiamondSim,
+    start: RecoveryStart,
+    *,
+    trace_motions: bool = False,
+    slot_order: tuple[int, ...] | None = None,
 ) -> RecoveryPlan:
     from_reset = start.event == RESET_REFERENCE_EVENT
     if from_reset and (start.step != 0 or start.staged_count or start.occupied_slots):
         raise ValueError("A reset reference must start before any assembly commands")
+    if slot_order is not None and not from_reset:
+        raise ValueError("A custom slot order requires a full reset reference")
     _restore(sim, start)
     if not from_reset and (reason := _loose_rejection(sim)):
         raise ExpertFailure(f"Snapshot is not loose and settled: {reason}")
@@ -210,7 +216,8 @@ def _plan_recovery(
         expert = TracedMotionTeacher(sim)
     else:
         expert = TracedTeacher(sim)
-    if not expert.run():
+    options = {} if slot_order is None else {"slot_order": slot_order}
+    if not expert.run(**options):
         raise ExpertFailure("Recovery outside final tolerances")
     actions, labels = traced_labels(expert, include_phases=True)
     spans = expert.spans if trace_motions else None
@@ -304,6 +311,12 @@ def _collect_corrections(
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
 
+    slot_order = None
+    if motion_options is not None and "slot_order" in motion_options:
+        supplied = motion_options["slot_order"]
+        if collection_outcome != FULL_REFERENCE_OUTCOME or not valid_slot_order(supplied):
+            raise ValueError("A custom slot order must be a full-reset permutation")
+        slot_order = tuple(supplied)
     trace_motions = motion_options is not None
     remaining = _group_quotas(group, episodes)
     outcomes: Counter[str] = Counter()
@@ -327,7 +340,9 @@ def _collect_corrections(
                         break
                     attempted[start.event] += 1
                     try:
-                        plan = _plan_recovery(sim, start, trace_motions=trace_motions)
+                        plan = _plan_recovery(
+                            sim, start, trace_motions=trace_motions, slot_order=slot_order
+                        )
                     except ExpertFailure as error:
                         failures[str(error).split(":")[0]] += 1
                         continue

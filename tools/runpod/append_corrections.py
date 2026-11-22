@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from prepare_data import Source, episode_stops, merge, staged_output
 
+from so101_diamond.expert import valid_slot_order
 from so101_diamond.learning import SPLIT_SIZE
 from so101_diamond.recovery import FULL_REFERENCE_OUTCOME, RESET_REFERENCE_EVENT
 
@@ -26,6 +27,15 @@ def source_info(dataset: Path, labels: Path, macro_file: str) -> Source:
     return Source(dataset, labels, macro_file, episodes, frames)
 
 
+def _reset_motion_options(options: object) -> bool:
+    if not isinstance(options, dict):
+        return False
+    reset = options.copy()
+    if "slot_order" in reset and not valid_slot_order(reset.pop("slot_order")):
+        return False
+    return reset == {"prefix_source": "reset", "prefix_steps": 0}
+
+
 def correction_source(root: Path) -> tuple[Source, set[int]]:
     if any("holdout" in part.lower() for part in root.parts):
         raise ValueError(f"Holdout directories cannot be appended: {root}")
@@ -33,11 +43,18 @@ def correction_source(root: Path) -> tuple[Source, set[int]]:
     manifest_path = root / "generation.json"
     manifest = json.loads(manifest_path.read_text())
     outcome = manifest.get("outcome")
+    motion_options = manifest.get("motion_rollout")
     if (
         outcome not in ("spatial_dagger_recovery", FULL_REFERENCE_OUTCOME)
         or manifest.get("split", "train") != "train"
     ):
         raise ValueError(f"Expected verified assembly training data in {manifest_path}")
+    if (
+        outcome != FULL_REFERENCE_OUTCOME
+        and isinstance(motion_options, dict)
+        and "slot_order" in motion_options
+    ):
+        raise ValueError(f"A custom slot order requires full reset references in {manifest_path}")
     episodes = manifest["episodes"]
     starts, stops = manifest["train_seed_start"], manifest["train_seed_stop"]
     if type(starts) is not int or type(stops) is not int or not 0 <= starts < stops <= SPLIT_SIZE:
@@ -52,7 +69,7 @@ def correction_source(root: Path) -> tuple[Source, set[int]]:
     if outcome == FULL_REFERENCE_OUTCOME and (
         manifest.get("split") != "train"
         or manifest.get("checkpoint", "missing") is not None
-        or manifest.get("motion_rollout") != {"prefix_source": "reset", "prefix_steps": 0}
+        or not _reset_motion_options(motion_options)
         or manifest.get("quota_complete") is not True
         or type(manifest.get("requested_episodes")) is not int
         or manifest.get("requested_episodes") != source.episodes
