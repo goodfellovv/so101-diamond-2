@@ -7,14 +7,67 @@ import mujoco
 import numpy as np
 import torch
 from lerobot.lerobot_types import TransitionKey
+from lerobot.utils.constants import OBS_STATE
 
 from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from so101_diamond.macro_targets import MACRO_TARGET
+from so101_diamond.macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_TARGET
 from so101_diamond.processor_diamond_act import _use_training_labels
 from so101_diamond.sim import DiamondSim
+from so101_diamond.waypoint_labels import TaskPhase
 
 
 class MotionTargetTest(TestCase):
+    def test_phase_multipliers_follow_future_macros_without_changing_targets(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            phases = [TaskPhase.PICK, TaskPhase.PLACE, TaskPhase.COMPRESS, TaskPhase.IDLE]
+            labels = np.column_stack((np.zeros(6), np.repeat(phases, [2, 1, 2, 1]))).astype(np.int8)
+            np.save(root / "phases.npy", labels)
+            np.savez(
+                root / "macros.npz",
+                start=[0, 2, 3, 5],
+                stop=[2, 3, 5, 6],
+                episode_index=[0, 0, 0, 1],
+                kind=[0, 0, 0, 0],
+                steps=[2, 1, 2, 1],
+                settle=[0, 0, 0, 0],
+                params=np.zeros((4, 13)),
+            )
+            config = SimpleNamespace(
+                waypoint_labels_path=None,
+                joint_history_path=None,
+                active_phase_labels_path=root / "phases.npy",
+                pose_memory_path=None,
+                motion_labels_path=root / "macros.npz",
+                chunk_size=3,
+                use_motion_history=True,
+                use_spatial_motions=False,
+            )
+            preprocessor = SimpleNamespace()
+            batch = {"index": torch.tensor([1, 3, 5]), OBS_STATE: torch.zeros(3, 6)}
+            _use_training_labels(preprocessor, config)
+            baseline = preprocessor.to_transition(batch)[TransitionKey.COMPLEMENTARY_DATA]
+            config.motion_phase_weights = [1, 1, 1, 1, 1.5, 0.2]
+            _use_training_labels(preprocessor, config)
+            weighted = preprocessor.to_transition(batch)[TransitionKey.COMPLEMENTARY_DATA]
+            self.assertNotIn(MACRO_COMMAND_MULTIPLIER, baseline)
+            torch.testing.assert_close(weighted[MACRO_TARGET], baseline[MACRO_TARGET])
+            torch.testing.assert_close(
+                weighted[MACRO_COMMAND_MULTIPLIER],
+                torch.tensor([[1, 1.5, 0.2], [0.2, 0, 0], [1, 0, 0]]),
+            )
+
+            np.save(config.active_phase_labels_path, labels[:-1])
+            with self.assertRaisesRegex(ValueError, "one active cube/phase pair per frame"):
+                _use_training_labels(preprocessor, config)
+            labels[1, 1] = TaskPhase.PLACE
+            np.save(config.active_phase_labels_path, labels)
+            with self.assertRaisesRegex(ValueError, "align with macro boundaries"):
+                _use_training_labels(preprocessor, config)
+            config.active_phase_labels_path = None
+            with self.assertRaisesRegex(ValueError, "require motion and active phase label files"):
+                _use_training_labels(preprocessor, config)
+
     def test_processor_selects_spatial_motion_targets(self):
         joints = np.array([0.1, -0.6, 1.0, 0.7, -0.3, 0.43])
         with TemporaryDirectory() as directory:

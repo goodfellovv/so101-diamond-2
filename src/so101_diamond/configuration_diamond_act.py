@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from lerobot.configs import NormalizationMode, PreTrainedConfig
 from lerobot.policies.act.configuration_act import ACTConfig
 
+from .waypoint_labels import TaskPhase
+
 
 @PreTrainedConfig.register_subclass("diamond_act")
 @dataclass
@@ -38,6 +40,7 @@ class DiamondACTConfig(ACTConfig):
     use_phase_motion_heads: bool = False
     motion_labels_path: str | None = None
     recovery_macro_weight: float = 1.0
+    motion_phase_weights: list[float] | None = None
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
 
@@ -113,6 +116,18 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("motion_labels_path requires use_motion_macros")
         if not 0 < self.recovery_macro_weight < math.inf:
             raise ValueError("Recovery motion weight must be positive and finite")
+        if self.motion_phase_weights is not None:
+            if not self.use_motion_macros:
+                raise ValueError("motion_phase_weights requires use_motion_macros")
+            if (
+                len(self.motion_phase_weights) != len(TaskPhase)
+                or any(not 0 <= weight < math.inf for weight in self.motion_phase_weights)
+                or not any(self.motion_phase_weights)
+            ):
+                raise ValueError(
+                    "motion_phase_weights needs one finite nonnegative weight per TaskPhase "
+                    "and at least one positive weight"
+                )
         if self.use_motion_macros and (
             self.waypoint_loss_weight
             or self.residual_action_scale is None

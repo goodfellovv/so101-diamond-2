@@ -20,6 +20,7 @@ from .pinch_kinematics import PinchKinematics
 from .waypoint_labels import TaskPhase
 
 MACRO_TARGET = "diamond.motion_macros"
+MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -45,6 +46,7 @@ class MacroTargets:
         phase_motion_heads: bool = False,
         placement_yaw_anchor: bool = False,
         recovery_weight: float = 1.0,
+        motion_phase_weights: list[float] | None = None,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -116,12 +118,27 @@ class MacroTargets:
             raise ValueError("Phase motion heads require aligned active phase labels")
         if placement_yaw_anchor and active_phases is None:
             raise ValueError("Placement yaw requires aligned active phase labels")
+        if motion_phase_weights is not None and active_phases is None:
+            raise ValueError("Motion phase weights require aligned active phase labels")
         if active_phases is not None:
-            if not spatial or active_phases.shape != (len(self), 2):
-                raise ValueError(
-                    "Spatial motion gates require one active cube/phase pair per frame"
-                )
+            if active_phases.shape != (len(self), 2):
+                raise ValueError("Motion supervision requires one active cube/phase pair per frame")
+            if not spatial and (
+                self.learned_query_boundaries
+                or grasp_frame_anchor
+                or phase_motion_heads
+                or placement_yaw_anchor
+            ):
+                raise ValueError("Active phase gates require spatial motions")
             roles = active_phases[self.start]
+        self.command_multipliers = None
+        if motion_phase_weights is not None:
+            phase_changes = np.flatnonzero(np.diff(active_phases[:, 1])) + 1
+            if not np.isin(phase_changes, self.start).all():
+                raise ValueError("Active phase changes must align with macro boundaries")
+            self.command_multipliers = np.asarray(motion_phase_weights, dtype=np.float32)[
+                roles[:, 1]
+            ]
         if self.learned_query_boundaries:
             boundaries = np.ones(n, dtype=np.float32)
             boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
@@ -144,6 +161,12 @@ class MacroTargets:
         return int(self.stop[-1])
 
     def chunk(self, indices: torch.Tensor) -> torch.Tensor:
+        target, _ = self.chunk_with_command_multipliers(indices)
+        return target
+
+    def chunk_with_command_multipliers(
+        self, indices: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         frames = indices.numpy()
         if np.any(frames < 0) or np.any(frames >= len(self)):
             raise ValueError("Motion supervision received an out-of-range frame index")
@@ -162,7 +185,10 @@ class MacroTargets:
         if self.episode_weights is not None:
             emphasis *= self.episode_weights[self.episode[current]]
         weight = valid * self.discount * emphasis[:, None]
-        return torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1))
+        multiplier = None
+        if self.command_multipliers is not None:
+            multiplier = torch.from_numpy(np.where(valid, self.command_multipliers[rows], 0))
+        return torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1)), multiplier
 
     def history(self, indices: torch.Tensor) -> torch.Tensor:
         current = np.searchsorted(self.stop, indices.numpy(), side="right")

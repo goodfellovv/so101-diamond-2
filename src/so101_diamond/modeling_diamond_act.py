@@ -19,7 +19,7 @@ from .dense_pose import DenseCubePoseEncoder
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_TARGET, MOTION_ROLE_COUNT
+from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_TARGET, MOTION_ROLE_COUNT
 from .motion_anchors import MotionAnchors
 from .motion_context import (
     GRASP_FRAME_INDEX,
@@ -183,6 +183,7 @@ class DiamondACTPolicy(ACTPolicy):
             joint_history_path=None,
             active_phase_labels_path=None,
             motion_labels_path=None,
+            motion_phase_weights=None,
             pose_memory_path=None,
         )
         scale = config.residual_action_scale
@@ -397,6 +398,11 @@ class DiamondACTPolicy(ACTPolicy):
         target = batch[MACRO_TARGET]
         weight = target[..., -1]
         count = weight.sum().clamp_min(1)
+        command_weight, command_count = weight, count
+        if MACRO_COMMAND_MULTIPLIER in batch:
+            command_weight = weight * batch[MACRO_COMMAND_MULTIPLIER]
+            command_count = command_weight.sum()
+            command_count = torch.where(command_count > 0, command_count, 1.0)
         kind = target[..., :2].argmax(-1)
         joint = kind == 0
         cartesian = ~joint
@@ -413,7 +419,7 @@ class DiamondACTPolicy(ACTPolicy):
             )
             nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
-            anchor_loss = (ref * weight).sum() / count
+            anchor_loss = (ref * command_weight).sum() / command_count
             if self.config.use_held_placement_yaw_anchor:
                 gate_loss, residual_loss = placement_yaw_losses(command, target, anchors, headings)
                 command, placement_active = apply_placement_yaw(command, scores, headings)
@@ -439,8 +445,8 @@ class DiamondACTPolicy(ACTPolicy):
                 + cartesian_motion * cartesian
                 + 0.15 * errors[..., 18]
             )
-            * weight
-        ).sum() / count
+            * command_weight
+        ).sum() / command_count
         if self.motion_anchors is not None:
             loss = command_loss + 0.15 * anchor_loss
         else:
