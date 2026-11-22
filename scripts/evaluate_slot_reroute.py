@@ -18,24 +18,38 @@ from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 
 
 class AssemblyReroute:
-    def __init__(self, factory):
+    def __init__(self, factory, *, refresh_after_redirect=False):
         self.adjust = factory()
         self.decisions = []
         self.redirected_commands = 0
         self.changed_commands = 0
         self.carry_resets = 0
+        self.last_redirect = None
+        self.refresh_events = []
+        self.refresh_after_motion = self._refresh_after_motion if refresh_after_redirect else None
 
     def observe_jaw(self, jaw):
         self.carry_resets += self.adjust.observe_jaw(jaw)
 
     def apply(self, prediction, joints, observe, limits, remaining, step):
         adjusted, reason, detail = self.adjust(prediction, joints, observe, limits, remaining)
+        redirected = detail.get("rerouted", False) if detail is not None else False
         if detail is not None:
             if decision := detail.get("slot_feasibility"):
                 self.decisions.append({"step": step, **decision})
-            self.redirected_commands += detail.get("rerouted", False)
-        self.changed_commands += reason == "applied" and adjusted.tobytes() != prediction.tobytes()
+        changed = reason == "applied" and adjusted.tobytes() != prediction.tobytes()
+        self.redirected_commands += redirected
+        self.changed_commands += changed
+        self.last_redirect = (step, self.carry_resets) if redirected and changed else None
         return adjusted
+
+    def _refresh_after_motion(self, start_step, end_step, start_jaw, end_jaw, pending):
+        if self.last_redirect != (start_step, self.carry_resets) or (
+            max(start_jaw, end_jaw) >= STAGED_RELEASE_MIN_JAW_RAD
+        ):
+            return False
+        self.refresh_events.append({"step": end_step, "discarded_queued_macros": pending})
+        return True
 
     def report(self):
         return {
@@ -44,6 +58,11 @@ class AssemblyReroute:
             "redirected_commands": self.redirected_commands,
             "changed_commands": self.changed_commands,
             "carry_resets": self.carry_resets,
+            "redirect_refreshes": len(self.refresh_events),
+            "discarded_queued_macros": sum(
+                event["discarded_queued_macros"] for event in self.refresh_events
+            ),
+            "refresh_events": self.refresh_events,
             "decisions": self.decisions,
         }
 
@@ -78,6 +97,9 @@ def paired_counts(baseline, candidate, domain, expected):
         ),
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
         "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
+        "episodes_with_refresh": sum(row.get("redirect_refreshes", 0) > 0 for row in rerouting),
+        "redirect_refreshes": sum(row.get("redirect_refreshes", 0) for row in rerouting),
+        "discarded_queued_macros": sum(row.get("discarded_queued_macros", 0) for row in rerouting),
         **{
             key: sum(row[key] for row in rerouting)
             for key in (
@@ -155,6 +177,7 @@ def _baseline_slice(path, split, domain, expected, primary, b1):
 def evaluate(args):
     bundle = args.bundle.resolve()
     primary = str(bundle / "q")
+    refresh = getattr(args, "refresh_after_redirect", False)
     b1 = {
         "batch_size": 1,
         "objective": "assembly",
@@ -211,7 +234,9 @@ def evaluate(args):
             requested,
             3600,
             domain=domain,
-            primary_adjustment_factory=lambda: AssemblyReroute(factory),
+            primary_adjustment_factory=lambda: AssemblyReroute(
+                factory, refresh_after_redirect=refresh
+            ),
             **b1,
         )
         counts[domain] = paired_counts(baseline, candidate, domain, requested)
@@ -229,6 +254,7 @@ def evaluate(args):
             "carried_yaw_checkpoint": str(args.carried_yaw_checkpoint),
             "compensate_carried_center": args.compensate_carried_center,
             "reroute_only": True,
+            "refresh_after_redirect": refresh,
             "reroute_reset_jaw_rad": STAGED_RELEASE_MIN_JAW_RAD,
             **metadata,
         },
@@ -245,6 +271,11 @@ def main() -> None:
     parser.add_argument("--slot-feasibility-checkpoint", type=Path, required=True)
     parser.add_argument("--staged-slots-checkpoint", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--refresh-after-redirect",
+        action="store_true",
+        help="query fresh RGB and joints after a completed redirect while the same grasp is closed",
+    )
     parser.add_argument(
         "--baseline-dir",
         type=Path,

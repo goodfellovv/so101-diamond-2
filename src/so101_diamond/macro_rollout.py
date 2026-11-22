@@ -580,10 +580,20 @@ class _MacroRollout(_Rollout):
 
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
         self.queries += 1
+        refresh_hook = (
+            getattr(self.primary_adjustment, "refresh_after_motion", None)
+            if self.adjust_primary
+            else None
+        )
         for index, prediction in enumerate(predictions):
             failures = self.controller_failures
             recoveries = self.gripper_recoveries, self.line_recovery_attempts
             joint_recoveries = self.joint_target_recoveries
+            pending = len(predictions) - index - 1
+            check_refresh = refresh_hook is not None and pending > 0
+            if check_refresh:
+                start_step = self.steps
+                start_jaw = max(self.last_command[-1], self.sim.state[-1])
             try:
                 result = self.run_motion(prediction)
             except _SpecialistRefresh:
@@ -599,11 +609,15 @@ class _MacroRollout(_Rollout):
                 return result
             if (
                 self.learned_query_boundaries
-                and index + 1 < len(predictions)
+                and pending > 0
                 and prediction[QUERY_BOUNDARY_INDEX] > 0
             ):
                 self.boundary_refreshes += 1
                 return None
+            if check_refresh and self.steps > start_step:
+                jaw = max(self.last_command[-1], self.sim.state[-1])
+                if refresh_hook(start_step, self.steps, start_jaw, jaw, pending):
+                    return None
         return None
 
 
