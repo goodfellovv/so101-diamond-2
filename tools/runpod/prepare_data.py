@@ -173,7 +173,13 @@ def copy_fixtures(source: Path, dest: Path, groups: tuple[str, ...], episodes: i
             shutil.copyfile(fixture / snapshot, target / snapshot)
 
 
-def merge(sources: tuple[Source, ...], output: Path, cache: Path) -> None:
+def merge(
+    sources: tuple[Source, ...],
+    output: Path,
+    cache: Path,
+    *,
+    repo_id: str = "local/so101-midpoint-training",
+) -> None:
     os.environ.setdefault("HF_DATASETS_CACHE", str(cache))
     from lerobot.datasets.aggregate import aggregate_datasets
 
@@ -199,7 +205,7 @@ def merge(sources: tuple[Source, ...], output: Path, cache: Path) -> None:
     dataset_out = output / "dataset"
     aggregate_datasets(
         [f"local/source-{index}" for index in range(len(sources))],
-        "local/so101-midpoint-training",
+        repo_id,
         roots=[source.dataset for source in sources],
         aggr_root=dataset_out,
         concatenate_data=False,
