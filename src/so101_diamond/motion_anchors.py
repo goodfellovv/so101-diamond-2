@@ -2,27 +2,49 @@
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .expert import COMPRESSION_MARGIN, COMPRESSION_SIDES, FIXED_PAD_OFFSET, PAD_EDGE_REACH
+from .grasp_frame import orthonormal_axes
 from .motion_context import MOTION_OUTPUT_SIZE
-from .scene import CUBE_COUNT, GOAL_CENTER, GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
+from .scene import (
+    CUBE_COUNT,
+    GOAL_CENTER,
+    GOAL_XY,
+    GOAL_YAW,
+    HALF_CUBE,
+    QUADRANTS,
+    STAGING_OFFSET,
+    TURN_XY,
+)
+
+HELD_CUBE_DISTANCE_M = 0.026
+HELD_CUBE_MIN_Z_M = 0.030
 
 
 class MotionAnchors(nn.Module):
     anchor_count = 3 * CUBE_COUNT + 3
     compression_anchor_count = 3 * len(COMPRESSION_SIDES)
+    held_placement_anchor_count = CUBE_COUNT
 
-    def __init__(self, *, use_compression_anchors: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        use_compression_anchors: bool = False,
+        use_held_placement_anchors: bool = False,
+    ) -> None:
         super().__init__()
         self.use_compression_anchors = use_compression_anchors
+        self.use_held_placement_anchors = use_held_placement_anchors
+        staging = GOAL_XY + STAGING_OFFSET * QUADRANTS
         table = np.vstack(
             (
                 POSITION_ORIGIN_M[:2],
                 GOAL_XY,
-                GOAL_XY + STAGING_OFFSET * QUADRANTS,
+                staging,
                 TURN_XY,
             )
         )
@@ -31,6 +53,14 @@ class MotionAnchors(nn.Module):
         self.register_buffer(
             "origin", torch.from_numpy(POSITION_ORIGIN_M[:2]).float(), persistent=False
         )
+        if use_held_placement_anchors:
+            frames = Rotation.from_rotvec(GOAL_YAW[:, None] * [0, 0, 1]).as_matrix()
+            for name, value in (
+                ("pose_origin", POSITION_ORIGIN_M),
+                ("staging_centers", staging),
+                ("staging_frames", frames),
+            ):
+                self.register_buffer(name, torch.from_numpy(value).float(), persistent=False)
 
     def _compression_xy(self, centers: Tensor) -> Tensor:
         points = []
@@ -55,8 +85,40 @@ class MotionAnchors(nn.Module):
             points.append(torch.stack(coordinates, dim=-1))
         return torch.cat(points, dim=1)
 
+    def _held_placement_xy(
+        self, poses: Tensor, pinch: Tensor, pinch_frame: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        centers = poses[..., :3].float() * POSITION_SCALE_M + self.pose_origin
+        delta = centers - pinch[:, None]
+        lifted = (centers[..., 2] >= HELD_CUBE_MIN_Z_M) & torch.isfinite(poses).all(-1)
+        distances = delta.square().sum(-1).masked_fill(~lifted, torch.inf)
+        distance, nearest = distances.min(-1)
+        held = distance <= HELD_CUBE_DISTANCE_M**2
+        batches = torch.arange(len(poses), device=poses.device)
+        axes = torch.where(held[:, None], poses[batches, nearest, 3:].float(), 0)
+        delta = torch.where(held[:, None], delta[batches, nearest], 0)
+
+        inverse = pinch_frame.transpose(-1, -2)
+        cube_axes = orthonormal_axes(axes)
+        relative = inverse @ cube_axes.transpose(-1, -2)
+        offset = (inverse @ delta[..., None]).squeeze(-1)
+        desired = self.staging_frames @ relative.transpose(-1, -2)[:, None]
+        jaw = desired[..., :2, 0]
+        valid_frame = cube_axes[..., 2, :].square().sum(-1) > 0.99
+        available = (held & valid_frame)[:, None] & (jaw.square().sum(-1) > 1e-12)
+        x = F.normalize(jaw, dim=-1, eps=1e-6)
+        y = torch.stack((-x[..., 1], x[..., 0]), dim=-1)
+        shift = offset[:, None, :1] * x + offset[:, None, 1:2] * y
+        return self.staging_centers - shift, available
+
+    def nearest(self, xy: Tensor, anchors: Tensor, scores: Tensor) -> Tensor:
+        distances = torch.cdist(xy.float(), anchors.detach())
+        if self.use_held_placement_anchors:
+            distances = distances.masked_fill(scores.isneginf(), torch.inf)
+        return distances.argmin(-1)
+
     def forward(
-        self, output: Tensor, poses: Tensor, pinch: Tensor
+        self, output: Tensor, poses: Tensor, pinch: Tensor, *, pinch_frame: Tensor | None = None
     ) -> tuple[Tensor, Tensor, Tensor]:
         palm = ((pinch[..., :2] - self.origin) / POSITION_SCALE_M).unsqueeze(1)
         cubes = poses[..., :2].float()
@@ -65,8 +127,20 @@ class MotionAnchors(nn.Module):
             points = self._compression_xy(cubes * POSITION_SCALE_M + self.origin)
             normalized = (points - self.origin) / POSITION_SCALE_M
             anchors = torch.cat((anchors, normalized), dim=1)
+        if self.use_held_placement_anchors:
+            if pinch_frame is None:
+                raise ValueError("Held placement anchors require a measured pinch frame")
+            with torch.autocast(pinch.device.type, enabled=False):
+                points, available = self._held_placement_xy(
+                    poses, pinch.float(), pinch_frame.float()
+                )
+            anchors = torch.cat((anchors, (points - self.origin) / POSITION_SCALE_M), dim=1)
         anchor_count = anchors.shape[1]
         raw, scores = output.float().split((MOTION_OUTPUT_SIZE, anchor_count), dim=-1)
+        if self.use_held_placement_anchors:
+            split = anchor_count - self.held_placement_anchor_count
+            held_scores = scores[..., split:].masked_fill(~available[:, None], -torch.inf)
+            scores = torch.cat((scores[..., :split], held_scores), dim=-1)
         probabilities = scores.softmax(-1)
         picked = F.one_hot(scores.argmax(-1), anchor_count)
         choice = probabilities + (picked - probabilities).detach()

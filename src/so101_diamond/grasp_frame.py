@@ -18,7 +18,7 @@ UP_ALIGNMENT = cos(radians(35))
 HORIZONTAL_AXIS_MAX_Z = 0.25
 
 
-def _axes(frame: Tensor) -> Tensor:
+def orthonormal_axes(frame: Tensor) -> Tensor:
     x, y = frame.float().unflatten(-1, (2, 3)).unbind(-2)
     x = normalize(x, dim=-1, eps=1e-6)
     y = normalize(y - (x * y).sum(-1, keepdim=True) * x, dim=-1, eps=1e-6)
@@ -36,7 +36,7 @@ class GraspFrameAnchor(nn.Module):
         self, commands: Tensor, centers: Tensor, cube_axes: Tensor
     ) -> tuple[Tensor, Tensor, Tensor]:
         tool = commands[..., 8:11].float() * POSITION_SCALE_M + self.origin
-        axes = _axes(commands[..., 11:17])
+        axes = orthonormal_axes(commands[..., 11:17])
         horizontal = cube_axes[..., 2].abs() < HORIZONTAL_AXIS_MAX_Z
         resting = (
             ((centers[..., 2] - HALF_CUBE).abs() <= CUBE_HEIGHT_TOLERANCE_M)
@@ -61,7 +61,7 @@ class GraspFrameAnchor(nn.Module):
         self, commands: Tensor, poses: Tensor, target: Tensor | None = None
     ) -> tuple[Tensor, Tensor | None]:
         centers = poses[..., :3].float() * POSITION_SCALE_M + self.origin
-        cube_axes = _axes(poses[..., 3:])
+        cube_axes = orthonormal_axes(poses[..., 3:])
         axes, candidates, eligible = self._proposal(commands, centers, cube_axes)
         jaw = normalize(axes[..., 0, :2], dim=-1, eps=1e-6)
         directions = normalize(candidates[..., :2], dim=-1, eps=1e-6)

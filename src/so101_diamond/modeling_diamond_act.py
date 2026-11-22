@@ -167,6 +167,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += MotionAnchors.anchor_count
             if config.use_compression_anchors:
                 output_size += MotionAnchors.compression_anchor_count
+            if config.use_held_placement_anchors:
+                output_size += MotionAnchors.held_placement_anchor_count
             if config.use_phase_motion_heads:
                 output_size = MOTION_ROLE_COUNT * (output_size + 1)
             self.model.action_head = nn.Linear(head.in_features, output_size)
@@ -200,7 +202,8 @@ class DiamondACTPolicy(ACTPolicy):
         self.motion_anchors = None
         if config.use_spatial_motions:
             self.motion_anchors = MotionAnchors(
-                use_compression_anchors=config.use_compression_anchors
+                use_compression_anchors=config.use_compression_anchors,
+                use_held_placement_anchors=config.use_held_placement_anchors,
             )
         self.grasp_frame = GraspFrameAnchor() if config.use_grasp_frame_anchor else None
         self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
@@ -398,9 +401,9 @@ class DiamondACTPolicy(ACTPolicy):
             command, role_logits = _select_phase_motion(command, roles)
         anchor_loss = command.new_zeros(())
         if self.motion_anchors is not None:
-            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
-            command, scores, anchors = self.motion_anchors(command, poses, pinch)
-            nearest = torch.cdist(target[..., 8:10].float(), anchors.detach()).argmin(dim=-1)
+            pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
+            command, scores, anchors = self.motion_anchors(command, poses, pinch, pinch_frame=frame)
+            nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
             anchor_loss = (ref * weight).sum() / count
         if self.grasp_frame is not None:
@@ -488,8 +491,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.config.use_phase_motion_heads:
             output, _ = _select_phase_motion(output)
         if self.motion_anchors is not None:
-            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
-            output, _, _ = self.motion_anchors(output, poses, pinch)
+            pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
+            output, _, _ = self.motion_anchors(output, poses, pinch, pinch_frame=frame)
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses)
         return output, poses
