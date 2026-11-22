@@ -47,24 +47,31 @@ def load_staged(path: Path, device: str):
 
 
 @torch.inference_mode()
-def load_data(path: Path, split: str, device: str, carried, staged):
+def load_data(path: Path, split: str, device: str, carried, staged, *, act_path: bool):
     with np.load(path, allow_pickle=False) as file:
         if file["split"].item() != split:
             raise ValueError(f"Unexpected split in {path}")
         native = "source_root" not in file
         seeds, status, joints = (file[key] for key in ("seed", "slot_status", "q"))
+        reference = file["q_slot"] if act_path else None
         if (
             seeds.ndim != 1
             or not len(seeds)
             or seeds.dtype.kind not in "iu"
             or status.shape != (len(seeds), CUBE_COUNT)
             or not np.isin(status, (-1, 0, 1)).all()
-            or (split == "validation" and not np.all((status == 1).any(axis=1)))
+            or (not act_path and split == "validation" and not np.all((status == 1).any(axis=1)))
             or joints.shape != (len(seeds), len(JOINTS))
             or joints.dtype != np.float32
             or not np.isfinite(joints).all()
         ):
             raise ValueError(f"Invalid slot supervision in {path}")
+        if reference is not None and (
+            reference.shape != (len(seeds),)
+            or reference.dtype.kind not in "iu"
+            or not np.all((reference >= 0) & (reference < CUBE_COUNT))
+        ):
+            raise ValueError(f"Invalid source command slots in {path}")
         cameras = file["rgb"] if carried is not None or staged is not None else None
         if cameras is not None and (
             cameras.shape != (len(seeds), len(CAMERA_KEYS), IMAGE_SIZE, IMAGE_SIZE, 3)
@@ -78,8 +85,13 @@ def load_data(path: Path, split: str, device: str, carried, staged):
         rgb = None
         if cameras is not None:
             rgb = torch.from_numpy(cameras[rows]).permute(0, 1, 4, 2, 3).to(device)
-        features.append(feasibility_features(q, rgb, carried=carried, staged=staged).cpu())
-    return torch.cat(features), torch.from_numpy(status), seeds, native
+        planned = None
+        if reference is not None:
+            planned = torch.as_tensor(reference[rows], dtype=torch.long, device=device)
+        features.append(feasibility_features(
+            q, rgb, carried=carried, staged=staged, reference_slots=planned
+        ).cpu())
+    return torch.cat(features), torch.from_numpy(status), seeds, native, reference
 
 
 def evaluate(scores: torch.Tensor, status: torch.Tensor) -> dict:
@@ -106,6 +118,24 @@ def evaluate(scores: torch.Tensor, status: torch.Tensor) -> dict:
     return results
 
 
+def evaluate_reroutes(scores: torch.Tensor, status: torch.Tensor, source: np.ndarray) -> dict:
+    source = torch.as_tensor(source, dtype=torch.long)
+    original = scores.gather(-1, source[:, None]).squeeze(-1)
+    alternatives = scores.scatter(1, source[:, None], -torch.inf)
+    better, alternate = alternatives.max(dim=1)
+    accepted = (original < 0.5) & (better >= 0.75) & (better - original >= 0.25)
+    chosen = torch.where(accepted, alternate, source)
+    control = status.gather(1, source[:, None]).squeeze(-1) == 1
+    candidate = status.gather(1, chosen[:, None]).squeeze(-1) == 1
+    return {
+        "baseline_verified": int(control.sum()),
+        "candidate_verified": int(candidate.sum()),
+        "locked": int(accepted.sum()),
+        "gains": int((candidate & ~control).sum()),
+        "losses": int((control & ~candidate).sum()),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -116,6 +146,7 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--native-weight", type=float, default=1.0)
+    parser.add_argument("--act-path", action="store_true", help="rank ACT path outcomes")
     args = parser.parse_args()
     report = args.output.with_suffix(".json")
     if args.epochs < 1 or args.output.suffix != ".safetensors" or (
@@ -127,12 +158,14 @@ def main():
     device = args.device
     carried = load_carried(args.carried, device) if args.carried else None
     staged = load_staged(args.staged, device) if args.staged else None
-    validation_x, validation_y, validation_seeds, _ = load_data(
-        args.validation, "validation", device, carried, staged
+    validation_x, validation_y, validation_seeds, _, reference = load_data(
+        args.validation, "validation", device, carried, staged, act_path=args.act_path
     )
     features, labels, weights, training_seeds = [], [], [], set()
     for path in args.train:
-        input_rows, outcomes, ids, native = load_data(path, "train", device, carried, staged)
+        input_rows, outcomes, ids, native, _ = load_data(
+            path, "train", device, carried, staged, act_path=args.act_path
+        )
         if overlap := training_seeds.intersection(ids):
             raise ValueError(f"Training seeds overlap at {path}: {sorted(overlap)[:5]}")
         training_seeds.update(ids.tolist())
@@ -172,6 +205,7 @@ def main():
     result = {
         "input_features": x.shape[-1],
         "native_weight": args.native_weight,
+        "act_path": args.act_path,
         "training_rows": len(x),
         "train_seeds": sorted(training_seeds),
         "train_loss": losses,
@@ -181,11 +215,14 @@ def main():
             for seed, row, outcome in zip(validation_seeds, scores, validation_y, strict=True)
         ],
     }
+    if reference is not None:
+        result["recorded_reroute_outcomes"] = evaluate_reroutes(scores, validation_y, reference)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     save_file(model.cpu().state_dict(), args.output, metadata={
         "features": str(x.shape[-1]),
         "carried": json.dumps(carried is not None),
         "staged": json.dumps(staged is not None),
+        "act_path": json.dumps(args.act_path),
     })
     report.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     print(json.dumps(result["validation"]), flush=True)
