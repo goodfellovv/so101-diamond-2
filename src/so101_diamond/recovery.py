@@ -304,15 +304,51 @@ def _turn_held_recovery(expert, idx: int) -> None:
         raise ExpertFailure("Held turn did not release a settled cube in the turning area")
 
 
+def _stage_released_turn_cube(expert, idx: int) -> None:
+    staged = staged_assignments(expert)
+
+    def orient_and_settle():
+        expert._turn_blue_up(idx)
+        for _ in range(8):
+            if _loose_rejection(expert.sim) is None:
+                break
+            expert._step(expert.target)
+
+    expert._label_phase(TaskPhase.TURN, idx, orient_and_settle)
+    if staged_assignments(expert) != staged or _loose_rejection(expert.sim) is not None:
+        raise ExpertFailure("Finishing the held turn disrupted the settled layout")
+
+    for slot in range(CUBE_COUNT):
+        if slot in staged:
+            continue
+        try:
+            expert._pick_frame(idx, slot)
+        except ExpertFailure:
+            continue
+        expert._stage(idx, slot)
+        staged[slot] = idx
+        if staged_assignments(expert) != staged or _loose_rejection(expert.sim) is not None:
+            raise ExpertFailure("Turned cube placement disrupted the settled staging slots")
+        return
+    raise ExpertFailure("Turned cube has no feasible vacant staging slot")
+
+
 def _plan_recovery(
-    sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
+    sim: DiamondSim,
+    start: RecoveryStart,
+    *,
+    trace_motions: bool = False,
+    stage_after_held_turn: bool = False,
 ) -> RecoveryPlan:
     _restore(sim, start)
     held_turn = start.event == HELD_TURN_EVENT
+    stage_turned_cube = held_turn and stage_after_held_turn
     if reason := _loose_rejection(sim, held_cube=start.held_cube, allow_held_turn=held_turn):
         description = "not loose and settled" if start.held_cube is None else "not safely held"
         raise ExpertFailure(f"Snapshot is {description}: {reason}")
-    staged_after_placement = start.staged_count + int(start.held_cube is not None and not held_turn)
+    staged_after_placement = start.staged_count + int(
+        start.held_cube is not None and (not held_turn or stage_turned_cube)
+    )
     if staged_after_placement == CUBE_COUNT:
         base = CompressionExpert
     elif staged_after_placement:
@@ -334,6 +370,8 @@ def _plan_recovery(
     if start.held_cube is not None:
         if held_turn:
             _turn_held_recovery(expert, start.held_cube)
+            if stage_turned_cube:
+                _stage_released_turn_cube(expert, start.held_cube)
         else:
             _stage_held_recovery(expert, start.held_cube)
     if not expert.run():
@@ -402,6 +440,7 @@ def _collect_corrections(
         raise ValueError(f"Recovery output already exists: {root}")
 
     trace_motions = motion_options is not None
+    stage_after_held_turn = bool(motion_options and motion_options.get("stage_after_held_turn"))
     remaining = _group_quotas(group, episodes)
     outcomes: Counter[str] = Counter()
     rejected: Counter[str] = Counter()
@@ -426,7 +465,12 @@ def _collect_corrections(
                         break
                     attempted[start.event] += 1
                     try:
-                        plan = _plan_recovery(sim, start, trace_motions=trace_motions)
+                        plan = _plan_recovery(
+                            sim,
+                            start,
+                            trace_motions=trace_motions,
+                            stage_after_held_turn=stage_after_held_turn,
+                        )
                     except ExpertFailure as error:
                         failures[str(error).split(":")[0]] += 1
                         continue
