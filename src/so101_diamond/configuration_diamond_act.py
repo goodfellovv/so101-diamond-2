@@ -15,6 +15,7 @@ class DiamondACTConfig(ACTConfig):
     pose_loss_weight: float = 0.75
     pose_encoder_init: str | None = None
     pose_encoder: str = "coarse"
+    dense_held_pose_loss_weight: float = 0.0
     imagenet_rgb: bool = False
     # Radians per model output unit, in the order of the dataset's joints.
     # The SO-101 preset uses about 0.15 seconds of nominal arm motion per unit.
@@ -50,6 +51,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pose_loss_weight must be positive")
         if self.pose_encoder not in ("coarse", "calibrated", "dense"):
             raise ValueError("pose_encoder must be coarse, calibrated or dense")
+        if not 0 <= self.dense_held_pose_loss_weight < math.inf:
+            raise ValueError("dense_held_pose_loss_weight must be nonnegative and finite")
+        if self.dense_held_pose_loss_weight and self.pose_encoder != "dense":
+            raise ValueError("Held pose supervision requires the dense pose encoder")
         if self.pose_encoder == "dense" and self.normalization_mapping.get("STATE") != (
             NormalizationMode.IDENTITY
         ):

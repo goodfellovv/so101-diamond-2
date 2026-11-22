@@ -18,6 +18,9 @@ GRIPPER_OFFSETS_MM = range(-16, 17, 8)
 OBJECT_RADIUS_MM = 9.0
 PEAK_DISTANCE_MM = 18.0
 HEATMAP_SIGMA_MM = 4.0
+HELD_MIN_HEIGHT_M = 0.030
+HELD_MAX_PINCH_DISTANCE_M = 0.026
+HELD_RANK_MARGIN = 1.0
 
 
 class _Detections(NamedTuple):
@@ -27,13 +30,51 @@ class _Detections(NamedTuple):
     logits: Tensor
 
 
+def _held_pose_loss(
+    detected: _Detections,
+    targets: Tensor,
+    occupied: Tensor,
+    hand_count: int,
+    height_origin: Tensor,
+) -> Tensor:
+    hand_centers = detected.centers[:, -hand_count:]
+    hand_logits = detected.logits[:, -hand_count:]
+    hand_hypotheses = detected.hypotheses[:, -hand_count:]
+    with torch.no_grad():
+        locations = targets[..., :3]
+        pinch = hand_centers.mean(1, keepdim=True)
+        lifted = locations[..., 2] * POSITION_SCALE_M + height_origin >= HELD_MIN_HEIGHT_M
+        near = (locations - pinch).square().sum(-1) <= (
+            HELD_MAX_PINCH_DISTANCE_M / POSITION_SCALE_M
+        ) ** 2
+        distances = (locations[:, None] - hand_centers[:, :, None]).square().sum(-1)
+        distance, closest = distances.min(1)
+        covered = lifted & near & (distance <= (OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)) ** 2)
+
+    selected = hand_logits.gather(1, closest)
+    positive = F.softplus(-selected)
+    # A labeled background peak can compete with the held cube across either lattice.
+    false_peak = detected.logits.masked_fill(occupied, -torch.inf).amax(1, keepdim=True)
+    rank = F.softplus(false_peak - selected + HELD_RANK_MARGIN)
+    estimate = hand_hypotheses.gather(1, closest[..., None].expand_as(targets))
+    pose = F.smooth_l1_loss(estimate, targets, beta=0.08, reduction="none")
+    regression = 8 * pose[..., :3].mean(-1) + pose[..., 3:].mean(-1)
+    positives = (positive + rank + regression).masked_fill(~covered, 0).sum()
+
+    background = ~occupied[:, -hand_count:]
+    negative = F.softplus(hand_logits) * hand_logits.sigmoid().square()
+    hand_negative = negative.masked_fill(~background, 0).sum() / background.sum().clamp_min(1)
+    return positives / covered.sum().clamp_min(1) + hand_negative
+
+
 class DenseCubePoseEncoder(ProjectedRGBFeatures):
     """Predict occupancy and a subpixel pose at every candidate center."""
 
-    def __init__(self, joints: int):
+    def __init__(self, joints: int, *, held_pose_loss_weight: float = 0.0):
         super().__init__()
         if joints != len(JOINTS):
             raise ValueError("Dense cube detection requires the six SO-101 joint positions")
+        self.held_pose_loss_weight = held_pose_loss_weight
         floor = torch.cartesian_prod(
             torch.tensor(FLOOR_X_MM) / 1000,
             torch.tensor(FLOOR_Y_MM) / 1000,
@@ -128,6 +169,11 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
         orientation_loss = pose_errors[..., 3:].mean(-1).masked_fill(~positives, 0).sum()
         loss = positive_loss + 2 * negative_loss
         loss = loss + (8 * position_loss + orientation_loss) / positive_count
+        if self.held_pose_loss_weight:
+            held_loss = _held_pose_loss(
+                detected, targets, positives, len(self.hand), self.position_origin[2]
+            )
+            loss = loss + self.held_pose_loss_weight * held_loss
         return detected.poses, loss
 
     def load_init(self, weights: dict[str, Tensor]) -> None:
