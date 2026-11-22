@@ -96,15 +96,11 @@ def _load_feasibility(path, staged_path, device):
     return scorer.to(device).eval(), staged
 
 
-def load_adjustment(
-    path, device, *, compensate=False, feasibility_path=None, staged_path=None, reroute_only=False
-):
+def _load_carried(path, device):
     from safetensors import safe_open
 
     from so101_diamond import carried_pose
 
-    if reroute_only and feasibility_path is None:
-        raise ValueError("Reroute-only evaluation requires a slot feasibility checkpoint")
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
         meta = checkpoint.metadata() or {}
         if meta.get("input") != "rgb+q" or meta.get("orientation") != "cubic24":
@@ -115,7 +111,15 @@ def load_adjustment(
         options = {"geometry_scorer": True} if geometry_scorer else {}
         model = carried_pose.CarriedPose(rotation_classes=True, **options)
         model.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
-    model.to(device).eval()
+    return model.to(device).eval(), geometry_scorer
+
+
+def load_adjustment(
+    path, device, *, compensate=False, feasibility_path=None, staged_path=None, reroute_only=False
+):
+    if reroute_only and feasibility_path is None:
+        raise ValueError("Reroute-only evaluation requires a slot feasibility checkpoint")
+    model, geometry_scorer = _load_carried(path, device)
     scorer, staged = None, None
     metadata = {"geometry_scorer": geometry_scorer, "render_size": IMAGE_SIZE}
     if feasibility_path is not None:
@@ -136,7 +140,9 @@ def load_adjustment(
     ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False):
+def _new_adjustment(
+    model, device, compensate, scorer, staged, *, reroute_only=False, slot_branch=None
+):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -144,6 +150,7 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
 
     scored = False
     locked_slot = None
+    select_enabled = scorer is not None or slot_branch is not None
 
     def observe_jaw(jaw):
         nonlocal scored, locked_slot
@@ -194,14 +201,14 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
         relative = relative[0].cpu().numpy()
         nominal = motion.position + motion.frame @ offset
         q_slot = intended_slot(nominal)
-        if scorer is not None:
+        if select_enabled:
             trace.update(
                 q_slot=q_slot,
                 carried_height_m=carried_height,
                 intended_cube_height_m=float(nominal[2]),
             )
         if (
-            scorer is not None
+            select_enabled
             and not scored
             and q_slot is not None
             and carried_height >= _MIN_CARRY_HEIGHT_M
@@ -209,17 +216,20 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
             and not (isinstance(motion, PoseMove) and motion.gripper >= STAGED_RELEASE_MIN_JAW_RAD)
         ):
             scored = True
-            features = feasibility_features(joints, rgb, carried=model, staged=staged)
-            probabilities = scorer(features)[0].sigmoid().cpu().numpy()
-            if not np.isfinite(probabilities).all():
-                return prediction, "invalid_feasibility_scores", trace
-            alternate, locked_slot = select_slot(probabilities, q_slot)
-            trace["slot_feasibility"] = {
-                "q_slot": q_slot,
-                "best_alternate": alternate,
-                "locked_slot": locked_slot,
-                "probabilities": probabilities.tolist(),
-            }
+            if slot_branch is not None:
+                locked_slot = slot_branch(q_slot, observation, prediction, remaining)
+            else:
+                features = feasibility_features(joints, rgb, carried=model, staged=staged)
+                probabilities = scorer(features)[0].sigmoid().cpu().numpy()
+                if not np.isfinite(probabilities).all():
+                    return prediction, "invalid_feasibility_scores", trace
+                alternate, locked_slot = select_slot(probabilities, q_slot)
+                trace["slot_feasibility"] = {
+                    "q_slot": q_slot,
+                    "best_alternate": alternate,
+                    "locked_slot": locked_slot,
+                    "probabilities": probabilities.tolist(),
+                }
         if reroute_only and locked_slot is None:
             return prediction, "no_alternate_locked", trace
         corrected, reason = corrected_pose(
@@ -238,7 +248,7 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
         rerouted = q_slot != slot
         if compensate or rerouted:
             result[8:11] = (position - POSITION_ORIGIN_M) / POSITION_SCALE_M
-        if scorer is not None:
+        if select_enabled:
             trace.update(locked_slot=locked_slot, rerouted=rerouted)
         return (
             result,
