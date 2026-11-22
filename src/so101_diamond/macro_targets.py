@@ -21,6 +21,7 @@ class MacroTargets:
         boundary_priority: bool = False,
         spatial: bool = False,
         active_phases: np.ndarray | None = None,
+        recovery_weight: float = 1.0,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -52,6 +53,11 @@ class MacroTargets:
         ):
             raise ValueError("Initial motion history must contain one row per episode")
         self.prehistory = prehistory
+        self.episode_weights = (
+            np.where(np.any(prehistory[..., -1] > 0, axis=1), recovery_weight, 1).astype(np.float32)
+            if prehistory is not None and recovery_weight != 1
+            else None
+        )
         self.episode_start = np.searchsorted(self.episode, np.arange(self.episode[-1] + 1))
         joint = kind == 0
         cartesian = kind == 1
@@ -111,6 +117,8 @@ class MacroTargets:
         target[:, 0, 18] = np.log1p(np.minimum(self.settle[current], self.stop[current] - frames))
         at_start, inside = (10.0, 0.4) if self.boundary_priority else (4.0, 1.0)
         emphasis = np.where(elapsed == 0, at_start, inside).astype(np.float32)
+        if self.episode_weights is not None:
+            emphasis *= self.episode_weights[self.episode[current]]
         weight = valid * self.discount * emphasis[:, None]
         return torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1))
 

@@ -127,6 +127,7 @@ def _use_training_labels(preprocessor, config):
             boundary_priority=config.use_motion_history,
             spatial=config.use_spatial_motions,
             active_phases=boundary_phases,
+            recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

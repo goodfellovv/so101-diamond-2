@@ -31,6 +31,7 @@ class DiamondACTConfig(ACTConfig):
     use_spatial_motions: bool = False
     use_learned_query_boundaries: bool = False
     motion_labels_path: str | None = None
+    recovery_macro_weight: float = 1.0
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
 
@@ -85,6 +86,8 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Motion history requires a motion chunk policy")
         if self.motion_labels_path and not self.use_motion_macros:
             raise ValueError("motion_labels_path requires use_motion_macros")
+        if not 0 < self.recovery_macro_weight < math.inf:
+            raise ValueError("Recovery motion weight must be positive and finite")
         if self.use_motion_macros and (
             self.waypoint_loss_weight
             or self.residual_action_scale is None

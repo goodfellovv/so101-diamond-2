@@ -65,8 +65,8 @@ class MotionTargetTest(TestCase):
             params = np.zeros((3, 13))
             params[0, :6] = 0.15
             before = np.zeros((2, 2, HISTORY_WIDTH), dtype=np.float32)
-            before[..., -1] = 1
-            before[:, :, 2] = [[0.1, 0.2], [0.3, 0.4]]
+            before[0, :, -1] = 1
+            before[0, :, 2] = [0.1, 0.2]
             np.savez(
                 path,
                 start=[0, 1, 2],
@@ -78,9 +78,15 @@ class MotionTargetTest(TestCase):
                 params=params,
                 prehistory=before,
             )
-            actual = MacroTargets(path, 1).history(torch.tensor([0, 1, 2])).numpy()
+            indices = torch.tensor([0, 1, 2])
+            targets = MacroTargets(path, 1)
+            actual = targets.history(indices).numpy()
+            baseline_weights = targets.chunk(indices)[:, 0, -1].numpy()
+            weighted = MacroTargets(path, 1, recovery_weight=3)
+            recovery_weights = weighted.chunk(indices)[:, 0, -1].numpy()
 
         np.testing.assert_array_equal(actual[0], before[0])
         np.testing.assert_array_equal(actual[1, 0], before[0, 1])
         np.testing.assert_allclose(actual[1, 1, 2:8], 0.15)
         np.testing.assert_array_equal(actual[2], before[1])
+        np.testing.assert_allclose(recovery_weights, baseline_weights * [3, 3, 1])
