@@ -1,4 +1,4 @@
-"""Collect strict assembly suffixes after an expert's first supported lift."""
+"""Collect strict expert assembly trajectories from a reset or the first supported lift."""
 
 import argparse
 from collections import Counter
@@ -17,6 +17,7 @@ from .motion_trace import MotionTracing
 from .partial_demo import staged_assignments
 from .recovery import (
     HELD_TURN_EVENT,
+    RESET_REFERENCE_EVENT,
     RecoveryStart,
     _collect_corrections,
     _loose_rejection,
@@ -25,6 +26,7 @@ from .recovery import (
 from .sim import FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
 SEED_OFFSETS = {"grid": 700_000, "continuous": 710_000}
+RESET_SEED_OFFSETS = {"grid": 720_000, "continuous": 730_000}
 
 
 class _PrefixFinished(Exception):
@@ -114,8 +116,21 @@ def collect_held_reference(
     prefix_steps: int,
     *,
     domain: str = "grid",
+    from_reset: bool = False,
 ) -> None:
     def sample(sim: DiamondSim, _seed: int, _group: str, rejected: Counter[str]):
+        if from_reset:
+            history = JointHistory()
+            history.reset(sim.state)
+            start = _snapshot(
+                sim,
+                history,
+                0,
+                RESET_REFERENCE_EVENT,
+                0,
+                motion_prehistory=MotionHistory().observe(),
+            )
+            return [start], RESET_REFERENCE_EVENT
         try:
             _ReferenceExpert(sim, prefix_steps).run()
         except _PrefixFinished as done:
@@ -126,22 +141,28 @@ def collect_held_reference(
             return [], "expert_failure"
         return [], "no_supported_lift"
 
+    reference = "full" if from_reset else "held"
+    motion_options = (
+        {"prefix_source": "reset", "prefix_steps": 0}
+        if from_reset
+        else {
+            "prefix_source": "expert",
+            "prefix_steps": prefix_steps,
+            "stage_after_held_turn": True,
+        }
+    )
     _collect_corrections(
         root,
-        f"local/diamond-held-reference-{domain}",
+        f"local/diamond-{reference}-reference-{domain}",
         None,
         group,
         episodes,
         candidates,
-        prefix_steps,
+        None if from_reset else prefix_steps,
         sample,
         domain=domain,
-        motion_options={
-            "prefix_source": "expert",
-            "prefix_steps": prefix_steps,
-            "stage_after_held_turn": True,
-        },
-        collection_outcome="held_reference_assembly",
+        motion_options=motion_options,
+        collection_outcome=f"{reference}_reference_assembly",
     )
 
 
@@ -152,10 +173,12 @@ def main() -> None:
     parser.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     parser.add_argument("--episodes", type=int, default=30)
     parser.add_argument("--max-attempts", type=int, default=90)
-    parser.add_argument("--prefix-steps", type=int, default=600)
+    parser.add_argument("--prefix-steps", type=int, default=600, help="limit for held prefixes")
     parser.add_argument("--seed-offset", type=int)
+    parser.add_argument("--from-reset", action="store_true", help="record complete expert runs")
     args = parser.parse_args()
-    offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
+    offsets = RESET_SEED_OFFSETS if args.from_reset else SEED_OFFSETS
+    offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
     collect_held_reference(
         args.root,
         args.group,
@@ -163,6 +186,7 @@ def main() -> None:
         seeds("train", offset, args.max_attempts),
         args.prefix_steps,
         domain=args.domain,
+        from_reset=args.from_reset,
     )
 
 

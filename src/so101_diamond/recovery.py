@@ -43,6 +43,7 @@ RECOVERY_SEED_OFFSETS = {"grid": 650_000, "continuous": 660_000}
 LIFT_HEIGHT = HALF_CUBE + 0.015
 HELD_RECOVERY_HEIGHT_M = 0.060
 HELD_TURN_EVENT = "held_turn_recovery"
+RESET_REFERENCE_EVENT = "reset_reference"
 MISS_DELAY = 6
 STALL_DELAY = 120
 CANDIDATES_PER_ROLLOUT = 2
@@ -343,7 +344,9 @@ def _plan_recovery(
     _restore(sim, start)
     held_turn = start.event == HELD_TURN_EVENT
     stage_turned_cube = held_turn and stage_after_held_turn
-    if reason := _loose_rejection(sim, held_cube=start.held_cube, allow_held_turn=held_turn):
+    if start.event != RESET_REFERENCE_EVENT and (
+        reason := _loose_rejection(sim, held_cube=start.held_cube, allow_held_turn=held_turn)
+    ):
         description = "not loose and settled" if start.held_cube is None else "not safely held"
         raise ExpertFailure(f"Snapshot is {description}: {reason}")
     staged_after_placement = start.staged_count + int(
@@ -422,7 +425,7 @@ def _collect_corrections(
     group: str,
     episodes: int,
     candidates: range,
-    prefix_steps: int,
+    prefix_steps: int | None,
     sample: PrefixSampler,
     *,
     domain: str,
@@ -435,7 +438,7 @@ def _collect_corrections(
         or not 0 <= candidates.start < candidates.stop <= SPLIT_SIZE
     ):
         raise ValueError("Recovery requires training seed offsets")
-    if episodes < 1 or prefix_steps < 1:
+    if episodes < 1 or (prefix_steps is not None and prefix_steps < 1):
         raise ValueError("Recovery episodes and prefix steps must be positive")
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
