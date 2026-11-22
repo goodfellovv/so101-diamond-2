@@ -57,7 +57,7 @@ class RecoveryPlan:
 
 def _integration(sim: DiamondSim) -> np.ndarray:
     state = np.empty(mujoco.mj_stateSize(sim.model, STATE_SPEC))
-    mujoco.mj_getState(sim.model, sim.data, STATE_SPEC, state)
+    mujoco.mj_getState(sim.model, sim.data, state, STATE_SPEC)
     return state
 
 
