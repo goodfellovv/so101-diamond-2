@@ -63,7 +63,8 @@ class PlacementYawTest(TestCase):
     def test_near_vertical_reference_keeps_xy_available_but_disables_yaw(self):
         pinch = torch.tensor([[0.22, 0.0, 0.07]])
         positions = np.array([[0.23, 0.0, 0.07], [0.30, 0.1, 0.015]] * 2)
-        frames = Rotation.from_euler("y", [84, 0, 84, 0], degrees=True).as_matrix()
+        angles = np.array([[84], [0], [84], [0]])
+        frames = Rotation.from_euler("y", angles, degrees=True).as_matrix()
         poses = torch.from_numpy(encode_cube_poses(positions, frames)).reshape(1, CUBE_COUNT, -1)
         model = MotionAnchors(use_held_placement_anchors=True)
         output = torch.zeros(1, 1, MOTION_OUTPUT_SIZE + model.anchor_count + CUBE_COUNT)
