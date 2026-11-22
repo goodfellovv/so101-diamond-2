@@ -83,6 +83,7 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
         learned_query_boundaries=config.use_learned_query_boundaries,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
+        use_gripper_only_gate=args.use_gripper_only_gate,
     )
     rollout.cube, rollout.hold, rollout.peak_hold = cube, 0, 0
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
@@ -99,6 +100,7 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
             return {key: result[key] for key in keys} | {
                 "peak_hold": rollout.peak_hold,
                 **rollout.joint_target_report(),
+                **rollout.gripper_only_report(),
             }
 
 
@@ -113,6 +115,7 @@ def main():
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument("--use-gripper-only-gate", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -130,6 +133,8 @@ def main():
         parser.error("The probe requires spatial motion checkpoints")
     if args.recover_joint_target and not any(config.use_joint_target_head for config in configs):
         parser.error("Joint target recovery requires at least one checkpoint with learned targets")
+    if args.use_gripper_only_gate and not any(config.use_gripper_only_gate for config in configs):
+        parser.error("Gripper-only execution needs at least one checkpoint with the trained gate")
     if not 0 < args.motions_per_query <= min(config.chunk_size for config in configs):
         parser.error("Motions per query must fit both checkpoints")
 
@@ -168,6 +173,8 @@ def main():
     report["motions_per_query"] = args.motions_per_query
     if args.recover_joint_target:
         report["recover_joint_target"] = True
+    if args.use_gripper_only_gate:
+        report["use_gripper_only_gate"] = True
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 

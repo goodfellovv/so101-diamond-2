@@ -21,6 +21,7 @@ from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
+    MACRO_GRIPPER_ONLY,
     MACRO_JOINT_TARGET,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
@@ -29,6 +30,7 @@ from .macro_targets import (
 from .motion_anchors import MotionAnchors
 from .motion_context import (
     GRASP_FRAME_INDEX,
+    GRIPPER_ONLY_LOGIT_THRESHOLD,
     HISTORY_COUNT,
     HISTORY_WIDTH,
     JOINT_TARGET_SIZE,
@@ -200,6 +202,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += TURN_FRAME_CLASSES
             if config.use_turn_frame_residual:
                 output_size += TURN_FRAME_RESIDUAL_SIZE
+            if config.use_gripper_only_gate:
+                output_size += 1
             if config.use_joint_target_head:
                 output_size += JOINT_TARGET_SIZE
             self.model.action_head = nn.Linear(head.in_features, output_size)
@@ -447,6 +451,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.config.use_joint_target_head:
             joint_targets = command[..., -JOINT_TARGET_SIZE:]
             command = command[..., :-JOINT_TARGET_SIZE]
+        if self.config.use_gripper_only_gate:
+            gripper_logits, command = command[..., -1], command[..., :-1]
         turn_residual = None
         if self.turn_frame is not None:
             command, turn_logits, turn_residual = split_turn_outputs(
@@ -536,6 +542,22 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_joint_target_mae_rad"] = (
                 (errors_rad.abs().mean(-1) * joint_weight).sum() / joint_count
             ).detach().item()
+        if self.config.use_gripper_only_gate:
+            gripper_target = batch.get(MACRO_GRIPPER_ONLY)
+            if gripper_target is None or gripper_target.shape != gripper_logits.shape:
+                raise ValueError("The gripper-only gate requires aligned macro labels")
+            gate_weight = weight * (gripper_target >= 0)
+            gate_count = gate_weight.sum().clamp_min(1)
+            gate_error = F.binary_cross_entropy_with_logits(
+                gripper_logits, gripper_target.clamp_min(0).float(), reduction="none"
+            )
+            gripper_only_loss = (gate_error * gate_weight).sum() / gate_count
+            loss = loss + 0.5 * gripper_only_loss
+            stats["motion_gripper_only_loss"] = gripper_only_loss.detach().item()
+            gripper_only = gripper_logits > GRIPPER_ONLY_LOGIT_THRESHOLD
+            stats["motion_gripper_only_accuracy"] = (
+                ((gripper_only == (gripper_target == 1)) * gate_weight).sum() / gate_count
+            ).detach().item()
         if self.config.use_phase_motion_heads:
             role_errors = F.cross_entropy(role_logits.transpose(1, 2), roles, reduction="none")
             role_loss = (role_errors * weight).sum() / count
@@ -598,9 +620,13 @@ class DiamondACTPolicy(ACTPolicy):
 
     @torch.no_grad()
     def predict_motion_chunk_with_routing(
-        self, batch: dict[str, Tensor], *, with_joint_fallback: bool = False
+        self,
+        batch: dict[str, Tensor],
+        *,
+        with_joint_fallback: bool = False,
+        with_gripper_only_gate: bool = False,
     ) -> tuple[Tensor, Tensor, Tensor | None]:
-        """Return motions, RGB poses, and phase logits, optionally appending joint targets."""
+        """Return motions, RGB poses and phase logits with optional motion head outputs."""
         if not self.config.use_motion_macros:
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
@@ -616,6 +642,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.config.use_joint_target_head:
             joint_targets = output[..., -JOINT_TARGET_SIZE:]
             output = output[..., :-JOINT_TARGET_SIZE]
+        if self.config.use_gripper_only_gate:
+            gripper_logits, output = output[..., -1:], output[..., :-1]
         if self.turn_frame is not None:
             output, turn_logits, turn_residual = split_turn_outputs(
                 output, with_residual=self.config.use_turn_frame_residual
@@ -642,6 +670,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.turn_frame is not None:
             # The station frame takes precedence over grasp and placement corrections.
             output = self.turn_frame(output, turn_logits, turn_residual)
+        if self.config.use_gripper_only_gate and with_gripper_only_gate:
+            output = torch.cat((output, gripper_logits), dim=-1)
         if self.config.use_joint_target_head and with_joint_fallback:
             output = torch.cat((output, joint_targets), dim=-1)
         return output, poses, None if target_logits is None else target_logits[1]

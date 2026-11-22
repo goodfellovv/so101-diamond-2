@@ -11,7 +11,13 @@ from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET, MacroTargets
+from .macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_GRIPPER_ONLY,
+    MACRO_JOINT_TARGET,
+    MACRO_TARGET,
+    MacroTargets,
+)
 from .motion_context import MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
@@ -46,13 +52,15 @@ def _batch_with_training_labels(
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
         if motion_targets is not None:
-            target, multiplier, joints = motion_targets.supervision(indices)
+            target, multiplier, joints, gripper_only = motion_targets.supervision(indices)
             complementary = transition[TransitionKey.COMPLEMENTARY_DATA]
             complementary[MACRO_TARGET] = target
             if multiplier is not None:
                 complementary[MACRO_COMMAND_MULTIPLIER] = multiplier
             if joints is not None:
                 complementary[MACRO_JOINT_TARGET] = joints
+            if gripper_only is not None:
+                complementary[MACRO_GRIPPER_ONLY] = gripper_only
             if motion_history:
                 transition[TransitionKey.OBSERVATION][MOTION_HISTORY] = motion_targets.history(
                     indices
@@ -154,6 +162,7 @@ def _use_training_labels(preprocessor, config):
             placement_yaw_anchor=placement_yaw_anchor,
             turn_frame_anchor=turn_frame_anchor,
             joint_fallback=getattr(config, "use_joint_target_head", False),
+            gripper_only_gate=getattr(config, "use_gripper_only_gate", False),
             recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
             motion_phase_weights=motion_phase_weights,
         )

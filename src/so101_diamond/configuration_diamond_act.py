@@ -33,6 +33,7 @@ class DiamondACTConfig(ACTConfig):
     use_motion_macros: bool = False
     use_motion_history: bool = False
     use_spatial_motions: bool = False
+    use_gripper_only_gate: bool = False
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -99,6 +100,8 @@ class DiamondACTConfig(ACTConfig):
 
         if self.use_spatial_motions and not self.use_motion_macros:
             raise ValueError("Spatial motions require a motion chunk policy")
+        if self.use_gripper_only_gate and not self.use_spatial_motions:
+            raise ValueError("The gripper-only gate requires spatial motions")
         if self.use_joint_target_head and not self.use_spatial_motions:
             raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:

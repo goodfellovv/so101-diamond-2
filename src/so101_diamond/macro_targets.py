@@ -23,6 +23,7 @@ from .waypoint_labels import TaskPhase
 MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
+MACRO_GRIPPER_ONLY = "diamond.motion_gripper_only"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -50,6 +51,7 @@ class MacroTargets:
         placement_yaw_anchor: bool = False,
         turn_frame_anchor: bool = False,
         joint_fallback: bool = False,
+        gripper_only_gate: bool = False,
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
     ) -> None:
@@ -62,6 +64,9 @@ class MacroTargets:
             settle = file["settle"]
             params = file["params"]
             prehistory = file["prehistory"] if "prehistory" in file else None
+            if gripper_only_gate and "gripper_only" not in file:
+                raise ValueError("Gripper-only supervision requires the gripper_only macro column")
+            gripper_only = file["gripper_only"] if gripper_only_gate else None
         n = len(kind)
         if (
             n < 1
@@ -91,6 +96,15 @@ class MacroTargets:
         self.episode_start = np.searchsorted(self.episode, np.arange(self.episode[-1] + 1))
         joint = kind == 0
         cartesian = kind == 1
+        if gripper_only is not None and (
+            not spatial
+            or gripper_only.shape != (n,)
+            or gripper_only.dtype != np.int8
+            or not np.isin(gripper_only, (-1, 0, 1)).all()
+            or np.any(gripper_only[cartesian] != -1)
+        ):
+            raise ValueError("Malformed gripper-only labels")
+        self.gripper_only = gripper_only
         if np.any(params[cartesian, 12] <= 0):
             raise ValueError("Cartesian motion speeds must be positive")
         self.joint_targets = None
@@ -173,12 +187,12 @@ class MacroTargets:
         return int(self.stop[-1])
 
     def chunk(self, indices: torch.Tensor) -> torch.Tensor:
-        target, _, _ = self.supervision(indices)
+        target, _, _, _ = self.supervision(indices)
         return target
 
     def supervision(
         self, indices: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
         frames = indices.numpy()
         if np.any(frames < 0) or np.any(frames >= len(self)):
             raise ValueError("Motion supervision received an out-of-range frame index")
@@ -203,8 +217,11 @@ class MacroTargets:
         joints = None
         if self.joint_targets is not None:
             joints = torch.from_numpy(np.where(valid[..., None], self.joint_targets[rows], 0))
+        gripper_only = None
+        if self.gripper_only is not None:
+            gripper_only = torch.from_numpy(np.where(valid, self.gripper_only[rows], -1))
         weighted = torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1))
-        return weighted, multiplier, joints
+        return weighted, multiplier, joints, gripper_only
 
     def history(self, indices: torch.Tensor) -> torch.Tensor:
         current = np.searchsorted(self.stop, indices.numpy(), side="right")

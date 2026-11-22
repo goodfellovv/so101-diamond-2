@@ -25,6 +25,7 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import (
+    GRIPPER_ONLY_LOGIT_THRESHOLD,
     JOINT_TARGET_SIZE,
     MOTION_HISTORY,
     MOTION_OUTPUT_SIZE,
@@ -73,7 +74,12 @@ def _estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | Non
 
 
 def decode_motion(
-    values: np.ndarray, limits: np.ndarray, remaining: int, *, spatial: bool = False
+    values: np.ndarray,
+    limits: np.ndarray,
+    remaining: int,
+    *,
+    spatial: bool = False,
+    stationary_arm: np.ndarray | None = None,
 ) -> Motion:
     """Decode one motion head output in robot units."""
     values = np.asarray(values, dtype=np.float64)
@@ -83,8 +89,9 @@ def decode_motion(
         raise ValueError("A motion requires at least one control tick")
     steps, settle = np.rint(np.expm1(np.clip(values[17:19], 0, np.log1p(remaining)))).astype(int)
     smooth = values[:2].argmax() == 0
-    if smooth and not spatial:
-        joints = np.clip(values[2:8], limits[:, 0], limits[:, 1])
+    if smooth and (not spatial or stationary_arm is not None):
+        target = values[2:8] if stationary_arm is None else np.r_[stationary_arm, values[2]]
+        joints = np.clip(target, limits[:, 0], limits[:, 1])
         return JointMove(joints, int(steps), max(int(settle), int(steps == 0)))
 
     position = POSITION_ORIGIN_M + POSITION_SCALE_M * values[8:11]
@@ -167,6 +174,7 @@ class _MacroRollout(_Rollout):
         learned_query_boundaries: bool = False,
         recover_upward_line: bool = False,
         recover_joint_target: bool = False,
+        use_gripper_only_gate: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
     ) -> None:
         history = JointHistory() if use_history else None
@@ -179,6 +187,7 @@ class _MacroRollout(_Rollout):
         self.recover_gripper = recover_gripper
         self.recover_upward_line = recover_upward_line
         self.recover_joint_target = recover_joint_target
+        self.use_gripper_only_gate = use_gripper_only_gate
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
@@ -196,6 +205,7 @@ class _MacroRollout(_Rollout):
         self.line_recovery_attempts = 0
         self.joint_target_candidates = 0
         self.joint_target_recoveries = 0
+        self.gripper_only_motions = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -326,6 +336,11 @@ class _MacroRollout(_Rollout):
             "joint_target_recoveries": self.joint_target_recoveries,
         }
 
+    def gripper_only_report(self) -> dict[str, int]:
+        if not self.use_gripper_only_gate:
+            return {}
+        return {"gripper_only_motions": self.gripper_only_motions}
+
     def _retry_upward_line(self, motion: CartesianLine) -> CartesianLine:
         delta = motion.position - self._read_pinch()
         if (
@@ -344,10 +359,31 @@ class _MacroRollout(_Rollout):
         remaining = self.limit - self.steps
         prediction = np.asarray(prediction)
         joint_target = None
-        if prediction.shape == (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE,):
-            joint_target = prediction[MOTION_OUTPUT_SIZE:]
+        if prediction.shape in (
+            (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE,),
+            (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE + 1,),
+        ):
+            joint_target = prediction[-JOINT_TARGET_SIZE:]
+            prediction = prediction[:-JOINT_TARGET_SIZE]
+        stationary_arm = None
+        if prediction.shape == (MOTION_OUTPUT_SIZE + 1,):
+            gripper_logit = prediction[-1]
+            if (
+                self.spatial
+                and self.use_gripper_only_gate
+                and np.isfinite(gripper_logit)
+                and gripper_logit > GRIPPER_ONLY_LOGIT_THRESHOLD
+            ):
+                stationary_arm = self.last_command[:5]
             prediction = prediction[:MOTION_OUTPUT_SIZE]
-        motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
+        motion = decode_motion(
+            prediction,
+            self.sim.limits,
+            remaining,
+            spatial=self.spatial,
+            stationary_arm=stationary_arm,
+        )
+        gripper_only = stationary_arm is not None and isinstance(motion, JointMove)
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
             motion = self._bounded_joint_move(motion)
@@ -358,6 +394,8 @@ class _MacroRollout(_Rollout):
                 raise MotionFailure("Predicted Cartesian segment is out of reach")
         self.controller.target = self.last_command.astype(float)
         before = self.steps
+        if gripper_only:
+            self.gripper_only_motions += 1
         try:
             self.controller.execute(motion)
         except MotionFailure:
@@ -379,6 +417,9 @@ class _MacroRollout(_Rollout):
                 raise
         self._sample_progress()
         if self.motion_history is not None:
+            if gripper_only:
+                pose = self.controller.forward_pose(motion.target)
+                motion = PoseMove(*pose, motion.steps, motion.settle)
             self.motion_history.append(motion)
 
     def run_motion(self, prediction: np.ndarray) -> dict | None:
@@ -403,6 +444,7 @@ class _MacroRollout(_Rollout):
             if self.recover_upward_line:
                 result["line_recovery_attempts"] = self.line_recovery_attempts
             result.update(self.joint_target_report())
+            result.update(self.gripper_only_report())
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -495,9 +537,16 @@ def _predict_macro_outputs(
     inputs = _macro_inputs(preprocess, observations)
     poses = None
     phases = None
-    joint_target = getattr(getattr(policy, "config", None), "use_joint_target_head", False)
-    if with_phase or joint_target:
-        options = {"with_joint_fallback": True} if joint_target else {}
+    config = getattr(policy, "config", None)
+    options = {}
+    width = MOTION_OUTPUT_SIZE
+    if getattr(config, "use_gripper_only_gate", False):
+        options["with_gripper_only_gate"] = True
+        width += 1
+    if getattr(config, "use_joint_target_head", False):
+        options["with_joint_fallback"] = True
+        width += JOINT_TARGET_SIZE
+    if with_phase or options:
         output, estimated, logits = policy.predict_motion_chunk_with_routing(inputs, **options)
     elif with_poses:
         output, estimated = policy.predict_motion_chunk_with_poses(inputs)
@@ -513,7 +562,6 @@ def _predict_macro_outputs(
         raise ValueError("Expected motion predictions for the active rollouts")
     if output.shape[1] < count:
         raise ValueError("Motions per query exceeds the predicted chunk length")
-    width = MOTION_OUTPUT_SIZE + (JOINT_TARGET_SIZE if joint_target else 0)
     if output.shape[2] != width:
         raise ValueError(f"Expected motion prediction width {width}")
     return output[:, :count].float().cpu().numpy(), poses, phases
@@ -723,6 +771,7 @@ def evaluate_macro(
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
+    use_gripper_only_gate: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -819,12 +868,19 @@ def evaluate_macro(
         if staged_motions_per_query > staged_policy.config.chunk_size:
             raise ValueError("Staged cadence exceeds the staged checkpoint's chunk length")
         specialist = staged_policy, staged_preprocess
-    if recover_joint_target and not any(
-        getattr(actor[0].config, "use_joint_target_head", False)
+    actor_configs = [
+        actor[0].config
         for actor in ((policy, preprocess), specialist, placement, turn, lift_recovery)
         if actor is not None
+    ]
+    if recover_joint_target and not any(
+        getattr(config, "use_joint_target_head", False) for config in actor_configs
     ):
         raise ValueError("Joint target recovery requires a checkpoint with learned joint targets")
+    if use_gripper_only_gate and not any(
+        getattr(config, "use_gripper_only_gate", False) for config in actor_configs
+    ):
+        raise ValueError("Gripper-only execution requires a checkpoint with the trained gate")
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -848,6 +904,7 @@ def evaluate_macro(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
             recover_joint_target=recover_joint_target,
+            use_gripper_only_gate=use_gripper_only_gate,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
         if placement is not None:
@@ -989,6 +1046,14 @@ def evaluate_macro(
             if recover_joint_target
             else {}
         ),
+        **(
+            {
+                "use_gripper_only_gate": True,
+                "gripper_only_motions": sum(ep["gripper_only_motions"] for ep in episodes),
+            }
+            if use_gripper_only_gate
+            else {}
+        ),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -1044,6 +1109,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument("--use-gripper-only-gate", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -1077,6 +1143,7 @@ def run_cli(args: argparse.Namespace) -> None:
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
+        use_gripper_only_gate=args.use_gripper_only_gate,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")

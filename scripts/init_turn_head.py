@@ -9,6 +9,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from so101_diamond.motion_context import JOINT_TARGET_SIZE
 from so101_diamond.turn_frame import TURN_FRAME_CLASSES, TURN_FRAME_RESIDUAL_SIZE
 
 
@@ -36,8 +37,15 @@ def extend_head(source: Path, target: Path, *, residual: bool = False) -> None:
     extra_weight = weight.new_zeros((extra_rows, weight.shape[1]))
     extra_bias = bias.new_zeros(extra_rows)
     extra_bias[1:turn_rows] = -4
-    tensors["model.action_head.weight"] = torch.cat((weight, extra_weight))
-    tensors["model.action_head.bias"] = torch.cat((bias, extra_bias))
+    insertion = len(bias) - int(config.get("use_gripper_only_gate", False))
+    if config.get("use_joint_target_head"):
+        insertion -= JOINT_TARGET_SIZE
+    tensors["model.action_head.weight"] = torch.cat(
+        (weight[:insertion], extra_weight, weight[insertion:])
+    )
+    tensors["model.action_head.bias"] = torch.cat(
+        (bias[:insertion], extra_bias, bias[insertion:])
+    )
 
     config["use_turn_frame_anchor"] = True
     if residual:

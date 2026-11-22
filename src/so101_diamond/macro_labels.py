@@ -60,15 +60,21 @@ def _replay(episode: dict, *, outcome: str) -> tuple[np.ndarray, list[MotionSpan
 
 
 def _recorded_actions(dataset: Path, episode_stops: np.ndarray) -> np.ndarray:
+    return _recorded_joint_frames(dataset, episode_stops, ("action",))["action"]
+
+
+def _recorded_joint_frames(
+    dataset: Path, episode_stops: np.ndarray, features: tuple[str, ...]
+) -> dict[str, np.ndarray]:
     from pyarrow.parquet import ParquetFile
 
     paths = sorted(dataset.glob("data/chunk-*/file-*.parquet"))
     if not paths:
         raise ValueError(f"No LeRobot Parquet files found in {dataset / 'data'}")
-    commands = []
+    frames = {name: [] for name in features}
     count = 0
     for path in paths:
-        columns = ["index", "episode_index", "action"]
+        columns = ["index", "episode_index", *features]
         for batch in ParquetFile(path).iter_batches(columns=columns, batch_size=4096):
             indices = batch.column("index").to_numpy()
             if not np.array_equal(indices, np.arange(count, count + len(batch))):
@@ -76,12 +82,12 @@ def _recorded_actions(dataset: Path, episode_stops: np.ndarray) -> np.ndarray:
             episodes = np.searchsorted(episode_stops, indices, side="right")
             if not np.array_equal(batch.column("episode_index").to_numpy(), episodes):
                 raise ValueError(f"Dataset episode boundaries disagree with the manifest in {path}")
-            actions = batch.column("action").flatten().to_numpy().reshape(len(batch), 6)
-            commands.append(actions)
+            for name, chunks in frames.items():
+                chunks.append(batch.column(name).flatten().to_numpy().reshape(len(batch), 6))
             count += len(batch)
     if count != episode_stops[-1]:
         raise ValueError(f"Found {count} dataset commands but expected {episode_stops[-1]}")
-    return np.concatenate(commands)
+    return {name: np.concatenate(chunks) for name, chunks in frames.items()}
 
 
 def _encode(episodes: list[dict], recorded: np.ndarray, replays) -> dict[str, np.ndarray]:

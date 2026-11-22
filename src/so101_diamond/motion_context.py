@@ -1,5 +1,7 @@
 """Episode-local context for motions already issued by the policy."""
 
+import math
+
 import numpy as np
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
@@ -7,6 +9,7 @@ from .motion import CartesianLine, JointMove, Motion, PoseMove
 
 MOTION_OUTPUT_SIZE = 20
 JOINT_TARGET_SIZE = 5
+GRIPPER_ONLY_LOGIT_THRESHOLD = math.log(4.0)
 QUERY_BOUNDARY_INDEX = 3
 GRASP_FRAME_INDEX = 4
 MOTION_ROLE_INDEX = 5

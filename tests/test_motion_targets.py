@@ -10,7 +10,12 @@ from lerobot.lerobot_types import TransitionKey
 from lerobot.utils.constants import OBS_STATE
 
 from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from so101_diamond.macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET
+from so101_diamond.macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_GRIPPER_ONLY,
+    MACRO_JOINT_TARGET,
+    MACRO_TARGET,
+)
 from so101_diamond.motion_context import MOTION_HISTORY
 from so101_diamond.processor_diamond_act import _use_training_labels
 from so101_diamond.sim import DiamondSim
@@ -33,6 +38,7 @@ class MotionTargetTest(TestCase):
                 steps=[2, 1, 1, 1],
                 settle=[0, 0, 0, 0],
                 params=params,
+                gripper_only=np.array([1, -1, 0, 1], dtype=np.int8),
             )
             np.save(root / "phases.npy", np.array([[0, TaskPhase.PICK]] * 5, dtype=np.int8))
             config = SimpleNamespace(
@@ -54,17 +60,23 @@ class MotionTargetTest(TestCase):
             _use_training_labels(preprocessor, config)
             ordinary = preprocessor.to_transition(batch)
             config.use_joint_target_head = True
+            config.use_gripper_only_gate = True
             _use_training_labels(preprocessor, config)
             fallback = preprocessor.to_transition(batch)
 
         original = ordinary[TransitionKey.COMPLEMENTARY_DATA]
         extended = fallback[TransitionKey.COMPLEMENTARY_DATA]
         self.assertNotIn(MACRO_JOINT_TARGET, original)
+        self.assertNotIn(MACRO_GRIPPER_ONLY, original)
         expected = torch.zeros(3, 3, 5)
         expected[0, 0] = torch.from_numpy(params[0, :5]).float()
         expected[0, 2] = expected[1, 0] = torch.from_numpy(params[2, :5]).float()
         expected[2, 0] = torch.from_numpy(params[3, :5]).float()
         torch.testing.assert_close(extended[MACRO_JOINT_TARGET], expected)
+        torch.testing.assert_close(
+            extended[MACRO_GRIPPER_ONLY],
+            torch.tensor([[1, -1, 0], [0, -1, -1], [1, -1, -1]], dtype=torch.int8),
+        )
         torch.testing.assert_close(extended[MACRO_TARGET], original[MACRO_TARGET])
         torch.testing.assert_close(
             fallback[TransitionKey.OBSERVATION][MOTION_HISTORY],
