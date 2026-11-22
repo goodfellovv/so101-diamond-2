@@ -21,6 +21,7 @@ from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
+    MACRO_HELD_PLACEMENT_SLOT,
     MACRO_JOINT_TARGET,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
@@ -150,6 +151,46 @@ def _select_phase_motion(
     return motions.gather(-2, indices).squeeze(-2), logits
 
 
+def _held_slot_anchor_targets(scores, nearest, slots, weights):
+    count = MotionAnchors.held_placement_anchor_count
+    if slots.shape != nearest.shape or slots.dtype != torch.long:
+        raise ValueError("Expected one int64 held slot label per motion command")
+    if scores.shape[:-1] != slots.shape or scores.shape[-1] <= count:
+        raise ValueError("Expected full anchor scores ending in held placement slots")
+    if ((slots < -1) | (slots >= count)).any():
+        raise ValueError("Held slot labels must be -1 or a valid placement slot")
+    offset = scores.shape[-1] - count
+    target = slots.clamp_min(0) + offset
+    labeled = (slots >= 0) & (weights > 0)
+    available = torch.isfinite(scores.gather(-1, target.unsqueeze(-1)).squeeze(-1))
+    supervised = labeled & available
+    return torch.where(supervised, target, nearest), labeled, supervised
+
+
+def _held_slot_metrics(scores, targets, slots, ref, labeled, supervised):
+    count = supervised.sum().clamp_min(1)
+    anchor_count = MotionAnchors.held_placement_anchor_count
+    values = torch.stack(
+        (
+            labeled.sum().float(),
+            supervised.sum().float(),
+            (labeled & ~supervised).sum().float(),
+            ((scores.argmax(-1) == targets) & supervised).sum() / count,
+            ((scores[..., -anchor_count:].argmax(-1) == slots) & supervised).sum() / count,
+            ref.masked_fill(~supervised, 0).sum() / count,
+        )
+    ).detach().tolist()
+    names = (
+        "held_slot_labeled_commands",
+        "held_slot_supervised_commands",
+        "held_slot_unavailable_commands",
+        "held_slot_global_accuracy",
+        "held_slot_within_held_accuracy",
+        "held_slot_anchor_ce",
+    )
+    return dict(zip(names, values, strict=True))
+
+
 class DiamondACTPolicy(ACTPolicy):
     config_class = DiamondACTConfig
     name = "diamond_act"
@@ -213,6 +254,7 @@ class DiamondACTPolicy(ACTPolicy):
             motion_labels_path=None,
             motion_phase_weights=None,
             pose_memory_path=None,
+            held_placement_slot_labels_path=None,
         )
         scale = config.residual_action_scale
         self.register_buffer(
@@ -474,14 +516,26 @@ class DiamondACTPolicy(ACTPolicy):
         raw_orientation = command[..., 11:17]
         anchor_loss = command.new_zeros(())
         placement_active = None
+        slot_labels = batch.get(MACRO_HELD_PLACEMENT_SLOT)
+        slot_metrics = {}
+        if slot_labels is not None and not self.config.use_held_placement_anchors:
+            raise ValueError("Held slot labels require held placement anchors")
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
             command, scores, anchors, headings = self.motion_anchors.resolve(
                 command, poses, pinch, pinch_frame=frame
             )
             nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
+            if slot_labels is not None:
+                nearest, labeled, supervised = _held_slot_anchor_targets(
+                    scores, nearest, slot_labels, command_weight
+                )
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
             anchor_loss = (ref * command_weight).sum() / command_count
+            if slot_labels is not None:
+                slot_metrics = _held_slot_metrics(
+                    scores, nearest, slot_labels, ref, labeled, supervised
+                )
             if self.config.use_held_placement_yaw_anchor:
                 gate_loss, residual_loss = placement_yaw_losses(command, target, anchors, headings)
                 command, placement_active = apply_placement_yaw(
@@ -534,6 +588,7 @@ class DiamondACTPolicy(ACTPolicy):
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
             ).item(),
         }
+        stats.update(slot_metrics)
         if self.config.use_joint_target_head:
             expected_joints = batch.get(MACRO_JOINT_TARGET)
             if expected_joints is None or expected_joints.shape != joint_targets.shape:

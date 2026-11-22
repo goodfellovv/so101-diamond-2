@@ -11,7 +11,13 @@ from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET, MacroTargets
+from .macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_HELD_PLACEMENT_SLOT,
+    MACRO_JOINT_TARGET,
+    MACRO_TARGET,
+    MacroTargets,
+)
 from .motion_context import MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
@@ -53,6 +59,8 @@ def _batch_with_training_labels(
                 complementary[MACRO_COMMAND_MULTIPLIER] = multiplier
             if joints is not None:
                 complementary[MACRO_JOINT_TARGET] = joints
+            if motion_targets.held_placement_slots is not None:
+                complementary[MACRO_HELD_PLACEMENT_SLOT] = motion_targets.held_slot_targets(indices)
             if motion_history:
                 transition[TransitionKey.OBSERVATION][MOTION_HISTORY] = motion_targets.history(
                     indices
@@ -120,10 +128,15 @@ def _use_training_labels(preprocessor, config):
             raise ValueError("Pose memory must cover the same dataset as other sidecars")
     motion_targets = None
     motion_phase_weights = getattr(config, "motion_phase_weights", None)
+    held_slot_labels = getattr(config, "held_placement_slot_labels_path", None)
     if motion_phase_weights is not None and (
         config.motion_labels_path is None or active_phases is None
     ):
         raise ValueError("Motion phase weights require motion and active phase label files")
+    if held_slot_labels is not None and (
+        config.motion_labels_path is None or active_phases is None
+    ):
+        raise ValueError("Held slot supervision requires motion and active phase label files")
     if config.motion_labels_path is not None:
         query_boundaries = getattr(config, "use_learned_query_boundaries", False)
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
@@ -138,6 +151,7 @@ def _use_training_labels(preprocessor, config):
             or placement_yaw_anchor
             or turn_frame_anchor
             or motion_phase_weights is not None
+            or held_slot_labels is not None
         ):
             if active_phases is None:
                 raise ValueError("Spatial motion gates require aligned active phase labels")
@@ -156,6 +170,7 @@ def _use_training_labels(preprocessor, config):
             joint_fallback=getattr(config, "use_joint_target_head", False),
             recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
             motion_phase_weights=motion_phase_weights,
+            held_placement_slot_labels_path=held_slot_labels,
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

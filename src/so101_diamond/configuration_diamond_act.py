@@ -40,6 +40,7 @@ class DiamondACTConfig(ACTConfig):
     use_held_placement_anchors: bool = False
     use_held_placement_yaw_anchor: bool = False
     held_placement_yaw_from_endpoint: bool = False
+    held_placement_slot_labels_path: str | None = None
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
     use_turn_frame_anchor: bool = False
@@ -119,6 +120,8 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Placement yaw requires held placement anchors")
         if self.held_placement_yaw_from_endpoint and not self.use_held_placement_yaw_anchor:
             raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
+        if self.held_placement_slot_labels_path is not None and not self.use_held_placement_anchors:
+            raise ValueError("Held slot supervision requires held placement anchors")
         if self.use_learned_query_boundaries and not self.use_spatial_motions:
             raise ValueError("Learned query boundaries require spatial motions")
         if self.use_grasp_frame_anchor and not self.use_spatial_motions:

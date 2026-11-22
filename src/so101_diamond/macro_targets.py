@@ -18,11 +18,13 @@ from .motion_context import (
     QUERY_BOUNDARY_INDEX,
 )
 from .pinch_kinematics import PinchKinematics
+from .scene import CUBE_COUNT
 from .waypoint_labels import TaskPhase
 
 MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
+MACRO_HELD_PLACEMENT_SLOT = "diamond.held_placement_slot"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -52,6 +54,7 @@ class MacroTargets:
         joint_fallback: bool = False,
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
+        held_placement_slot_labels_path: Path | str | None = None,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -157,6 +160,11 @@ class MacroTargets:
                 roles[:-1] != roles[1:]
             ).any(axis=1)
             self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
+        self.held_placement_slots = None
+        if held_placement_slot_labels_path is not None:
+            self.held_placement_slots = self._read_held_placement_slots(
+                held_placement_slot_labels_path, active_phases, joint
+            )
         if grasp_frame_anchor:
             self.targets[:, GRASP_FRAME_INDEX] = roles[:, 1] == TaskPhase.PICK
         if phase_motion_heads or turn_frame_anchor:
@@ -171,6 +179,43 @@ class MacroTargets:
 
     def __len__(self) -> int:
         return int(self.stop[-1])
+
+    def _read_held_placement_slots(self, path, active_phases, joint):
+        if active_phases is None:
+            raise ValueError("Held slot supervision requires aligned active phase labels")
+        with np.load(path, allow_pickle=False) as file:
+            labels, starts, stops = (file[key] for key in ("labels", "start", "stop"))
+        first = self.episode_start
+        last = np.r_[first[1:], len(self.start)] - 1
+        if (
+            labels.dtype != np.int8
+            or labels.shape != (len(first), 2)
+            or not np.array_equal(starts, self.start[first])
+            or not np.array_equal(stops, self.stop[last])
+            or np.any((labels < -1) | (labels >= CUBE_COUNT))
+            or np.any((labels[:, 0] < 0) != (labels[:, 1] < 0))
+        ):
+            raise ValueError("Held slot labels disagree with the recorded episode boundaries")
+        selected = labels[:, 1] >= 0
+        approaches = first[selected]
+        roles = active_phases[self.start[approaches]]
+        if (
+            not selected.any()
+            or not joint[approaches].all()
+            or not np.all(roles[:, 1] == TaskPhase.PLACE)
+            or not np.array_equal(roles[:, 0], labels[selected, 0])
+        ):
+            raise ValueError("Held slot labels must point to recorded first PLACE approaches")
+        return labels[:, 1]
+
+    def held_slot_targets(self, indices: torch.Tensor) -> torch.Tensor:
+        """Label command zero while the observation is in the first held approach."""
+        current = np.searchsorted(self.stop, indices.numpy(), side="right")
+        episodes = self.episode[current]
+        first = current == self.episode_start[episodes]
+        targets = np.full((len(indices), len(self.offsets)), -1, dtype=np.int64)
+        targets[:, 0] = np.where(first, self.held_placement_slots[episodes], -1)
+        return torch.from_numpy(targets)
 
     def chunk(self, indices: torch.Tensor) -> torch.Tensor:
         target, _, _ = self.supervision(indices)
