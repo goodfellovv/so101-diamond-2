@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from itertools import batched
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +19,10 @@ from so101_diamond.carried_pose import OFFSET_SCALE_M, CarriedPose
 from so101_diamond.grasp_frame import orthonormal_axes
 from so101_diamond.held_orientation import CAMERA_KEYS, CROP_SIZE, STATE
 from so101_diamond.joint_history import _read_dataset
-from so101_diamond.recovery import FULL_REFERENCE_OUTCOME
+from so101_diamond.macro_labels import _recorded_actions
+from so101_diamond.recovery import FULL_REFERENCE_OUTCOME, STATE_SPEC, _integration
 from so101_diamond.scene import CUBE_COUNT, JOINTS
+from so101_diamond.sim import IMAGE_SIZE, DiamondSim
 
 
 def carried_frames(bits: np.ndarray, grasped: np.ndarray) -> np.ndarray:
@@ -54,16 +57,9 @@ def sample_rows(bits, carried, jaw, count, rng):
     return np.sort(chosen).astype(np.int64)
 
 
-@torch.no_grad()
-def _inputs(root, model, args, indices, states):
-    joints = torch.from_numpy(states[indices])
-    if args.q_only:
-        return torch.empty(len(joints), 0, dtype=torch.uint8), joints
+def _video_batches(root, indices, states, backend):
     data = LeRobotDataset(
-        "local/diamond-carried-pose", root=root, video_backend=args.video_backend, return_uint8=True
-    )
-    crops = torch.empty(
-        (len(indices), len(CAMERA_KEYS), 3, CROP_SIZE, CROP_SIZE), dtype=torch.uint8
+        "local/diamond-carried-pose", root=root, video_backend=backend, return_uint8=True
     )
     for start in range(0, len(indices), 64):
         ids = indices[start : start + 64]
@@ -73,14 +69,65 @@ def _inputs(root, model, args, indices, states):
             for row, index in zip(items, ids, strict=True)
         ):
             raise ValueError(f"Decoded frames do not match recorded row order in {root}")
-        images = torch.stack([torch.stack([row[key] for key in CAMERA_KEYS]) for row in items])
+        yield torch.stack([torch.stack([row[key] for key in CAMERA_KEYS]) for row in items])
+
+
+def _render_rows(root, indices, states, stops, size):
+    episodes = json.loads((root / "generation.json").read_text())["episodes"]
+    actions = _recorded_actions(root, stops)
+    with DiamondSim(image_size=size) as sim:
+        for row, start, stop in zip(episodes, np.r_[0, stops[:-1]], stops, strict=True):
+            seed = row["seed"]
+            sim.reset(seed, row["group"], domain=row["domain"])
+            with np.load(root / row["snapshot"], allow_pickle=False) as saved:
+                if (
+                    saved["state_spec"].item() != int(STATE_SPEC)
+                    or saved["goal_hold"].item() != 0
+                    or not np.array_equal(saved["state"], _integration(sim))
+                ):
+                    raise ValueError(f"Initial state differs from snapshot for seed {seed}")
+            first, last = np.searchsorted(indices, (start, stop))
+            wanted = set(indices[first:last])
+            for index in range(start, stop):
+                if index in wanted:
+                    if not np.array_equal(sim.state, states[index]):
+                        raise ValueError(
+                            f"Recorded joint positions differ at row {index} in {root}"
+                        )
+                    observation = sim.observe()
+                    yield torch.stack(
+                        [torch.from_numpy(observation[key]).permute(2, 0, 1) for key in CAMERA_KEYS]
+                    )
+                sim.step(actions[index])
+            if not sim.succeeded:
+                raise ValueError(f"Verification replay failed to assemble seed {seed}")
+
+
+@torch.no_grad()
+def _inputs(root, model, args, indices, states, stops):
+    joints = torch.from_numpy(states[indices])
+    if args.q_only:
+        return torch.empty(len(joints), 0, dtype=torch.uint8), joints
+    if args.render_size is None:
+        batches = _video_batches(root, indices, states, args.video_backend)
+    else:
+        replay = _render_rows(root, indices, states, stops, args.render_size)
+        batches = (torch.stack(rows) for rows in batched(replay, 16))
+    crops = torch.empty(
+        (len(indices), len(CAMERA_KEYS), 3, CROP_SIZE, CROP_SIZE), dtype=torch.uint8
+    )
+    cursor = 0
+    for images in batches:
         if images.dtype != torch.uint8:
-            raise ValueError("Video decoder did not return uint8 camera frames")
-        span = slice(start, start + len(ids))
+            raise ValueError("Expected uint8 camera frames")
+        span = slice(cursor, cursor + len(images))
         pinch, _ = model.pinch(joints[span].to(args.device))
         crops[span] = (
             (model.crop(images.to(args.device), pinch) * 255).round().to(torch.uint8).cpu()
         )
+        cursor = span.stop
+    if cursor != len(indices):
+        raise ValueError(f"Expected {len(indices)} camera rows in {root}, got {cursor}")
     return crops, joints
 
 
@@ -148,7 +195,7 @@ def _load(model, args):
             validation.extend([seed in held_out] * len(rows))
             split["validation_seeds" if seed in held_out else "train_seeds"].append(seed)
         ids = np.asarray(indices)
-        crops, joints = _inputs(root, model, args, ids, states)
+        crops, joints = _inputs(root, model, args, ids, states, stops)
         targets = torch.from_numpy(poses[offset + ids])
         carried = torch.from_numpy(np.asarray(carried_all))
         validation = torch.as_tensor(validation)
@@ -217,6 +264,12 @@ def main() -> None:
     parser.add_argument("labels", type=Path, help="NPZ from label_reference_contacts.py")
     parser.add_argument("roots", nargs="+", type=Path, help="raw video roots in label order")
     parser.add_argument("--video-backend", default="torchcodec")
+    parser.add_argument(
+        "--render-size",
+        type=int,
+        choices=(IMAGE_SIZE, 256),
+        help="replay and render sampled RGB observations at this size instead of decoding video",
+    )
     parser.add_argument("--q-only", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=2026)
@@ -229,6 +282,8 @@ def main() -> None:
         parser.error("Require positive training counts and a nonnegative seed")
     if not 0 < args.validation_fraction < 1:
         parser.error("Validation fraction must be between zero and one")
+    if args.q_only and args.render_size is not None:
+        parser.error("--render-size requires RGB inputs")
     report = args.output.with_suffix(".json")
     if args.output.suffix != ".safetensors" or args.output.exists() or report.exists():
         parser.error("Choose a new .safetensors output path")
@@ -261,11 +316,18 @@ def main() -> None:
     metrics = _evaluate(model, DataLoader(validation, batch_size=args.batch_size), args.device)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model_inputs = "q" if args.q_only else "rgb+q"
-    save_file(model.cpu().state_dict(), args.output, metadata={"input": model_inputs})
+    render = {} if args.render_size is None else {"render_size": args.render_size}
+    metadata = {"input": model_inputs, **{key: str(value) for key, value in render.items()}}
+    save_file(model.cpu().state_dict(), args.output, metadata=metadata)
     report.write_text(
         json.dumps(
             dict(
-                input=model_inputs, seed=args.seed, **split, train_loss=losses, validation=metrics
+                input=model_inputs,
+                seed=args.seed,
+                **render,
+                **split,
+                train_loss=losses,
+                validation=metrics,
             ),
             allow_nan=False,
             indent=2,
