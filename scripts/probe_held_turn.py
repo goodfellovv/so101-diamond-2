@@ -9,9 +9,11 @@ from pathlib import Path
 import numpy as np
 
 from so101_diamond import held_placement_eval as placement
+from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from so101_diamond.expert import ExpertFailure
 from so101_diamond.learning import _load_act, seeds
-from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macros
+from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macro_batch
+from so101_diamond.placement_routing import PlacementRouting
 from so101_diamond.recovery import _restore, _snapshot
 from so101_diamond.scene import HALF_CUBE, TURN_XY
 from so101_diamond.sim import HEIGHT_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
@@ -90,7 +92,19 @@ class _TurnRollout(_MacroRollout):
                 self.second_lift_step = self.steps
 
 
-def _run(policy, preprocess, prefix, start, cube, seed, group, args):
+def _side_release_estimate(poses, pinch, jaw):
+    if not PlacementRouting.release_clearance(pinch, jaw):
+        return False
+    centers = POSITION_ORIGIN_M + POSITION_SCALE_M * poses[:, :3]
+    normal = np.cross(poses[:, 3:6], poses[:, 6:9])
+    norm = np.linalg.norm(normal, axis=-1)
+    resting = np.abs(centers[:, 2] - HALF_CUBE) <= 0.008
+    station = np.linalg.norm(centers[:, :2] - TURN_XY, axis=-1) <= 0.018
+    side = (norm > 1e-6) & (np.abs(normal[:, 2]) <= 0.22 * norm)
+    return bool(np.any(resting & station & side))
+
+
+def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, second=None):
     sim, config = prefix.sim, policy.config
     _restore(sim, start)
     rollout = _TurnRollout(
@@ -114,8 +128,24 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
     if rollout.motion_history is not None:
         rollout.motion_history.records[:] = prefix.motion_prehistory(rollout.controller)
     policy.reset()
+    switched_at = None
+    if second is not None:
+        second[0].reset()
     while True:
-        commands = _predict_macros(policy, preprocess, [rollout.observe()], args.motions_per_query)
+        observations = [rollout.observe()]
+        commands, poses = _predict_macro_batch(
+            policy, preprocess, observations, args.motions_per_query, with_poses=second is not None
+        )
+        if second is not None and _side_release_estimate(
+            poses[0], rollout._read_pinch(), observations[0]["observation.state"][-1]
+        ):
+            policy, preprocess = second
+            rollout.learned_query_boundaries = policy.config.use_learned_query_boundaries
+            switched_at = rollout.steps
+            second = None
+            commands, _ = _predict_macro_batch(
+                policy, preprocess, observations, args.motions_per_query
+            )
         if (result := rollout.run_predictions(commands[0])) is not None:
             keys = ("success", "steps", "controller_failures")
             summary = {key: result[key] for key in keys} | {"peak_hold": rollout.peak_hold}
@@ -125,6 +155,8 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
                     second_lift_step=rollout.second_lift_step,
                     faults_at_side_release=rollout.transition_faults,
                 )
+            if args.switch_after_side_release:
+                summary["rgb_handoff_step"] = switched_at
             return summary
 
 
@@ -140,6 +172,11 @@ def main():
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument(
+        "--switch-after-side-release",
+        action="store_true",
+        help="Use geometry until RGB detects a side release at the station, then use turn_selector",
+    )
+    parser.add_argument(
         "--group", choices=("blue_side", "blue_down"), help="Run one blue orientation"
     )
     parser.add_argument("--report", type=Path, required=True)
@@ -148,6 +185,8 @@ def main():
         parser.error("Require 1 ≤ episodes ≤ attempts ≤ 500")
     if args.max_steps < 1:
         parser.error("--max-steps must be positive")
+    if args.switch_after_side_release and args.group != "blue_down":
+        parser.error("An RGB intermediate-turn handoff probe requires --group blue_down")
 
     import torch
 
@@ -158,6 +197,11 @@ def main():
         parser.error("The probe requires spatial motion checkpoints")
     if not 0 < args.motions_per_query <= min(config.chunk_size for config in configs):
         parser.error("Motions per query must fit both checkpoints")
+    runs = (
+        {"geometry_then_turn_selector": policies["geometry"]}
+        if args.switch_after_side_release
+        else policies
+    )
 
     strata = {}
     with DiamondSim() as sim, torch.inference_mode():
@@ -178,8 +222,19 @@ def main():
                     continue
                 start = _snapshot(sim, prefix.history, len(prefix.action_log), "held_turn", 0)
                 episode = dict(seed=seed, cube=cube, arm_profile=sim.layout.arm_profile)
-                for name, pair in policies.items():
-                    episode[name] = _run(*pair, prefix, start, cube, seed, group, args)
+                for name, pair in runs.items():
+                    episode[name] = _run(
+                        *pair,
+                        prefix,
+                        start,
+                        cube,
+                        seed,
+                        group,
+                        args,
+                        second=policies["turn_selector"]
+                        if args.switch_after_side_release
+                        else None,
+                    )
                 episodes.append(episode)
                 print(domain, group, seed, episode, flush=True)
                 if len(episodes) == args.episodes:
@@ -189,11 +244,12 @@ def main():
                 attempted=len(episodes) + sum(rejected.values()),
                 admitted=len(episodes),
                 rejected=dict(rejected),
-                scores={name: placement._rate([ep[name] for ep in episodes]) for name in policies},
+                scores={name: placement._rate([ep[name] for ep in episodes]) for name in runs},
                 episodes=episodes,
             )
     report = dict(checkpoints=checkpoints, max_steps=args.max_steps, strata=strata)
     report["motions_per_query"] = args.motions_per_query
+    report["switch_after_side_release"] = args.switch_after_side_release
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 
