@@ -285,7 +285,7 @@ class DiamondACTPolicy(ACTPolicy):
             )
 
     def _geometry(
-        self, batch: dict[str, Tensor], poses: Tensor
+        self, batch: dict[str, Tensor], poses: Tensor, *, active_cube: int | None = None
     ) -> tuple[Tensor, tuple[Tensor, Tensor] | None]:
         geometry = poses.flatten(1)
         if self.config.use_joint_history:
@@ -316,7 +316,11 @@ class DiamondACTPolicy(ACTPolicy):
         if self.active_target is not None:
             logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
             cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
-            selection = cubes.softmax(dim=1)
+            if active_cube is None:
+                selection = cubes.softmax(dim=1)
+            else:
+                selection = torch.zeros_like(cubes)
+                selection[:, active_cube] = 1
             target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
             geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
             target_logits = cubes, phases
@@ -606,6 +610,19 @@ class DiamondACTPolicy(ACTPolicy):
         self.eval()
         poses = self._estimate_poses(batch)
         geometry, target_logits = self._geometry(batch, poses)
+        output, _ = self._decode_motion_chunk(
+            batch, poses, geometry, with_joint_fallback=with_joint_fallback
+        )
+        return output, poses, None if target_logits is None else target_logits[1]
+
+    def _decode_motion_chunk(
+        self,
+        batch: dict[str, Tensor],
+        poses: Tensor,
+        geometry: Tensor,
+        *,
+        with_joint_fallback: bool = False,
+    ) -> tuple[Tensor, Tensor | None]:
         output, _ = self.model(
             {
                 **batch,
@@ -623,6 +640,7 @@ class DiamondACTPolicy(ACTPolicy):
         if self.config.use_phase_motion_heads:
             output, _ = _select_phase_motion(output)
         placement_active = None
+        scores = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
             output, scores, anchors, headings = self.motion_anchors.resolve(
@@ -644,7 +662,7 @@ class DiamondACTPolicy(ACTPolicy):
             output = self.turn_frame(output, turn_logits, turn_residual)
         if self.config.use_joint_target_head and with_joint_fallback:
             output = torch.cat((output, joint_targets), dim=-1)
-        return output, poses, None if target_logits is None else target_logits[1]
+        return output, scores
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
