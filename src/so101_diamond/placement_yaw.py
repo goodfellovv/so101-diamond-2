@@ -8,11 +8,21 @@ from .cube_labels import POSITION_SCALE_M
 from .grasp_frame import UP_ALIGNMENT, orthonormal_axes, rotate_frame_yaw
 from .motion_context import PLACEMENT_YAW_GATE_INDEX, PLACEMENT_YAW_RESIDUAL_INDEX
 
-TEACHER_MATCH_DISTANCE_M = 0.025
+HELD_MATCH_DISTANCE_M = 0.025
 
 
 def _gather_headings(headings: Tensor, slots: Tensor) -> Tensor:
     return headings.gather(1, slots[..., None].expand(-1, -1, 2))
+
+
+def _nearest_held_heading(xy: Tensor, anchors: Tensor, headings: Tensor) -> tuple[Tensor, Tensor]:
+    held_anchors = anchors[:, -headings.shape[1] :]
+    delta = xy[..., None] - held_anchors.transpose(1, 2)[:, None]
+    distances = delta.square().sum(-2).masked_fill(~headings.any(-1)[:, None], torch.inf)
+    distance, slot = distances.min(-1)
+    return _gather_headings(headings, slot), distance <= (
+        HELD_MATCH_DISTANCE_M / POSITION_SCALE_M
+    ) ** 2
 
 
 def _with_residual(headings: Tensor, residual: Tensor) -> Tensor:
@@ -21,15 +31,26 @@ def _with_residual(headings: Tensor, residual: Tensor) -> Tensor:
 
 
 def apply_placement_yaw(
-    commands: Tensor, scores: Tensor, headings: Tensor
+    commands: Tensor,
+    scores: Tensor,
+    headings: Tensor,
+    *,
+    endpoint_anchors: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
-    offset = scores.shape[-1] - headings.shape[1]
-    selected = scores.argmax(-1) - offset
-    reference = _gather_headings(headings.detach(), selected.clamp_min(0))
+    headings = headings.detach()
+    if endpoint_anchors is None:
+        offset = scores.shape[-1] - headings.shape[1]
+        selected = scores.argmax(-1) - offset
+        reference = _gather_headings(headings, selected.clamp_min(0))
+        matched = selected >= 0
+    else:
+        reference, matched = _nearest_held_heading(
+            commands[..., 8:10].detach(), endpoint_anchors.detach(), headings
+        )
     axes = orthonormal_axes(commands[..., 11:17])
     jaw = F.normalize(axes[..., 0, :2], dim=-1, eps=1e-6)
     active = (
-        (selected >= 0)
+        matched
         & reference.any(-1)
         & (axes[..., 2, 2] >= UP_ALIGNMENT)
         & (commands[..., PLACEMENT_YAW_GATE_INDEX] > 0)
@@ -44,16 +65,12 @@ def placement_yaw_losses(
     commands: Tensor, target: Tensor, anchors: Tensor, headings: Tensor
 ) -> tuple[Tensor, Tensor]:
     with torch.no_grad():
-        held_anchors = anchors[:, -headings.shape[1] :]
-        delta = target[..., 8:10, None] - held_anchors.transpose(1, 2)[:, None]
-        distances = delta.square().sum(-2).masked_fill(~headings.any(-1)[:, None], torch.inf)
-        distance, slot = distances.min(-1)
-        reference = _gather_headings(headings, slot)
+        reference, matched = _nearest_held_heading(target[..., 8:10], anchors, headings)
         axes = orthonormal_axes(target[..., 11:17])
         target_jaw = F.normalize(axes[..., 0, :2], dim=-1, eps=1e-6)
         supervised = (
             (target[..., PLACEMENT_YAW_GATE_INDEX] > 0)
-            & (distance <= (TEACHER_MATCH_DISTANCE_M / POSITION_SCALE_M) ** 2)
+            & matched
             & (axes[..., 2, 2] >= UP_ALIGNMENT)
         )
     weight = target[..., -1]

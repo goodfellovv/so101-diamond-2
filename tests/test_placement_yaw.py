@@ -40,6 +40,27 @@ class PlacementYawTest(TestCase):
         torch.testing.assert_close(actual[:, 1:], commands[:, 1:])
         torch.testing.assert_close(active, torch.tensor([[True, False, False, False]]))
 
+    def test_endpoint_reference_ignores_static_and_inconsistent_selector_slots(self):
+        commands = torch.zeros(1, 4, MOTION_OUTPUT_SIZE)
+        tilt = radians(12)
+        commands[..., 11:17] = frame(radians(37), tilt)
+        commands[..., 8] = torch.tensor([1.0, 1.0, 2.1, 1.0])
+        commands[..., PLACEMENT_YAW_GATE_INDEX] = torch.tensor([1.0, 1.0, 1.0, -1.0])
+        commands[..., PLACEMENT_YAW_RESIDUAL_INDEX] = radians(25)
+        headings = torch.tensor([[[-1.0, 0.0], [0.0, 0.0], [0.0, 1.0]]])
+        anchors = torch.tensor([[[1.0, 0.0], [1.15, 0.0], [1.0, 0.0], [1.7, 0.0]]])
+        scores = torch.zeros(1, 4, 4)
+        scores[0, 1, 3] = 2
+        previous, previous_active = apply_placement_yaw(commands, scores, headings)
+        self.assertFalse(previous_active[0, 0])
+        torch.testing.assert_close(previous[0, 1, 11:17], frame(radians(115), tilt))
+
+        actual, active = apply_placement_yaw(commands, scores, headings, endpoint_anchors=anchors)
+        torch.testing.assert_close(active, torch.tensor([[True, True, False, False]]))
+        torch.testing.assert_close(actual[0, :2, 11:17], frame(radians(205), tilt).expand(2, -1))
+        self.assertTrue(torch.equal(actual[:, 2:], commands[:, 2:]))
+        self.assertTrue(torch.equal(actual[..., :11], commands[..., :11]))
+
     def test_periodic_supervision_uses_nearest_valid_teacher_slot(self):
         commands = torch.zeros(1, 1, MOTION_OUTPUT_SIZE)
         commands[..., PLACEMENT_YAW_GATE_INDEX] = 4
