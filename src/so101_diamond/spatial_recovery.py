@@ -15,6 +15,7 @@ from .motion_context import MOTION_HISTORY
 from .partial_demo import staged_assignments
 from .recovery import (
     CANDIDATES_PER_ROLLOUT,
+    HELD_TURN_EVENT,
     STALL_DELAY,
     RecoveryStart,
     _collect_corrections,
@@ -73,6 +74,7 @@ def _failed_spatial_prefix(
     rejected: Counter[str],
     *,
     held_recovery: bool = False,
+    held_turn_recovery: bool = False,
 ) -> tuple[list[RecoveryStart], str]:
     sim = rollout.sim
     history = rollout.history
@@ -88,11 +90,18 @@ def _failed_spatial_prefix(
     while True:
         if rollout.steps:
             held_cube = None
-            if held_recovery:
+            allow_held_turn = False
+            if held_recovery or held_turn_recovery:
                 supported = np.flatnonzero(rollout.lift_score.held >= LIFT_HOLD_STEPS)
                 if len(supported) == 1:
-                    held_cube = int(supported[0])
-            if reason := _loose_rejection(sim, held_cube=held_cube):
+                    idx = int(supported[0])
+                    blue_up = sim.cube_rotations[idx].as_matrix()[2, 2] >= 0.96
+                    allow_held_turn = held_turn_recovery and not blue_up
+                    if held_recovery or allow_held_turn:
+                        held_cube = idx
+            if reason := _loose_rejection(
+                sim, held_cube=held_cube, allow_held_turn=allow_held_turn
+            ):
                 rejected[reason] += 1
             else:
                 occupied = tuple(sorted(staged_assignments(probe)))
@@ -102,7 +111,7 @@ def _failed_spatial_prefix(
                             sim,
                             history,
                             rollout.steps,
-                            "held_recovery",
+                            HELD_TURN_EVENT if allow_held_turn else "held_recovery",
                             len(occupied),
                             occupied_slots=occupied,
                             motion_prehistory=motion_history.observe(),
@@ -167,6 +176,7 @@ def collect_spatial_recovery(
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     held_recovery: bool = False,
+    held_turn_recovery: bool = False,
 ) -> None:
     import torch
 
@@ -207,7 +217,13 @@ def collect_spatial_recovery(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
         )
-        return _failed_spatial_prefix(rollout, predict, rejected, held_recovery=held_recovery)
+        return _failed_spatial_prefix(
+            rollout,
+            predict,
+            rejected,
+            held_recovery=held_recovery,
+            held_turn_recovery=held_turn_recovery,
+        )
 
     _collect_corrections(
         root,
@@ -225,6 +241,7 @@ def collect_spatial_recovery(
             **({"recover_upward_line": True} if recover_upward_line else {}),
             "learned_query_boundaries": learned_query_boundaries,
             **({"held_recovery": True} if held_recovery else {}),
+            **({"held_turn_recovery": True} if held_turn_recovery else {}),
         },
     )
 
@@ -244,6 +261,7 @@ def main() -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--held-recovery", action="store_true")
+    parser.add_argument("--held-turn-recovery", action="store_true")
     args = parser.parse_args()
     offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
@@ -259,6 +277,7 @@ def main() -> None:
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         held_recovery=args.held_recovery,
+        held_turn_recovery=args.held_turn_recovery,
     )
 
 

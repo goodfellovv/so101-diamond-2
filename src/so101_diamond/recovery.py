@@ -9,9 +9,10 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .compression_demo import CompressionExpert
-from .expert import CLOSED, Expert, ExpertFailure
+from .expert import CLEARANCE, CLOSED, UP, Expert, ExpertFailure, gripper_frame
 from .joint_history import JointHistory
 from .learning import (
     SPLIT_SIZE,
@@ -27,8 +28,8 @@ from .macro_labels import _encode as _encode_motions
 from .macro_labels import _save as _save_motions
 from .motion_trace import MotionSpan, MotionTracing
 from .partial_demo import PartialAssemblyExpert, staged_assignments
-from .scene import CUBE_COUNT, HALF_CUBE
-from .sim import FACE_NAMES, HEIGHT_TOLERANCE, PLACEMENT_DOMAINS, DiamondSim
+from .scene import CUBE_COUNT, HALF_CUBE, TURN_XY
+from .sim import FACE_NAMES, HEIGHT_TOLERANCE, PLACEMENT_DOMAINS, TURN_CLEARANCE, DiamondSim
 from .waypoint_labels import (
     TaskPhase,
     WaypointTracing,
@@ -41,6 +42,7 @@ STATE_SPEC = mujoco.mjtState.mjSTATE_INTEGRATION
 RECOVERY_SEED_OFFSETS = {"grid": 650_000, "continuous": 660_000}
 LIFT_HEIGHT = HALF_CUBE + 0.015
 HELD_RECOVERY_HEIGHT_M = 0.060
+HELD_TURN_EVENT = "held_turn_recovery"
 MISS_DELAY = 6
 STALL_DELAY = 120
 CANDIDATES_PER_ROLLOUT = 2
@@ -107,7 +109,12 @@ def _restore(sim: DiamondSim, start: RecoveryStart) -> None:
     sim._hold = start.goal_hold
 
 
-def _loose_rejection(sim: DiamondSim, *, held_cube: int | None = None) -> str | None:
+def _loose_rejection(
+    sim: DiamondSim,
+    *,
+    held_cube: int | None = None,
+    allow_held_turn: bool = False,
+) -> str | None:
     cubes = set(sim.cubes)
     table = sim.model.geom("table").id
     supported = set()
@@ -147,7 +154,7 @@ def _loose_rejection(sim: DiamondSim, *, held_cube: int | None = None) -> str | 
         return "arm_contact" if sim._arm_in_contact() else None
     if held_support != 3 or heights[held_cube] < HELD_RECOVERY_HEIGHT_M:
         return "held_cube_lacks_two_pad_support"
-    if sim.cube_rotations[held_cube].as_matrix()[2, 2] < 0.96:
+    if not allow_held_turn and sim.cube_rotations[held_cube].as_matrix()[2, 2] < 0.96:
         return "held_cube_not_blue_up"
     return None
 
@@ -233,14 +240,79 @@ def _stage_held_recovery(expert, idx: int) -> None:
         raise ExpertFailure("Held placement did not preserve the settled staging slots")
 
 
+def _turn_landing(vertical: np.ndarray) -> str | None:
+    if vertical[2] >= 0.96:
+        return "blue_up"
+    if abs(vertical[2]) <= 0.18 and np.abs(vertical[:2]).max() >= 0.96:
+        return "side"
+    return None
+
+
+def _turn_held_recovery(expert, idx: int) -> None:
+    sim = expert.sim
+    staged = staged_assignments(expert)
+    other_cubes = np.arange(CUBE_COUNT) != idx
+    if np.any(
+        np.linalg.norm(sim.cube_positions[other_cubes, :2] - TURN_XY, axis=1) < TURN_CLEARANCE
+    ):
+        raise ExpertFailure("Held turn recovery needs a clear turning area")
+
+    radial_xy = TURN_XY - sim.model.body("shoulder").pos[:2]
+    radial = np.r_[radial_xy / np.linalg.norm(radial_xy), 0]
+    tangent = np.cross(UP, radial)
+    offset, relative = expert._held_pose(idx)
+    initial = expert.target[:5]
+    options = []
+    for sign in (-1, 1):
+        upright = gripper_frame(sign * tangent)
+        horizontal = gripper_frame(sign * tangent, -radial)
+        landing = _turn_landing((horizontal * relative).as_matrix()[2])
+        if landing is None:
+            continue
+        intermediate = Rotation.from_rotvec(-np.pi / 4 * tangent) * upright
+        try:
+            carry = expert._solve(np.r_[TURN_XY, CLEARANCE], upright, initial)
+            middle = expert._solve(np.r_[TURN_XY, 0.079], intermediate, carry)
+            tilt = expert._solve(np.r_[TURN_XY, 0.070], horizontal, middle)
+            release_point = np.r_[TURN_XY, 0.018] - horizontal.apply(offset)
+            expert._solve(release_point, horizontal, tilt)
+        except ExpertFailure:
+            continue
+        cost = np.linalg.norm(carry - initial) + np.linalg.norm(tilt - carry)
+        options.append(((landing != "blue_up", cost), upright, horizontal))
+    if not options:
+        raise ExpertFailure("Held cube has no reachable face-aligned quarter-turn")
+
+    _, upright, horizontal = min(options, key=lambda option: option[0])
+
+    def turn_and_settle():
+        # Keep the commanded grip force from the restored, already-supported snapshot.
+        expert.target[-1] = sim.data.ctrl[sim.actions[-1]]
+        expert._quarter_turn_held(idx, radial, tangent, upright, horizontal)
+        for _ in range(8):
+            if _loose_rejection(sim) is None:
+                break
+            expert._step(expert.target)
+
+    expert._label_phase(TaskPhase.TURN, idx, turn_and_settle)
+    if (
+        _loose_rejection(sim) is not None
+        or np.linalg.norm(sim.cube_positions[idx, :2] - TURN_XY) > 0.018
+        or _turn_landing(sim.cube_rotations[idx].as_matrix()[2]) is None
+        or staged_assignments(expert) != staged
+    ):
+        raise ExpertFailure("Held turn did not release a settled cube in the turning area")
+
+
 def _plan_recovery(
     sim: DiamondSim, start: RecoveryStart, *, trace_motions: bool = False
 ) -> RecoveryPlan:
     _restore(sim, start)
-    if reason := _loose_rejection(sim, held_cube=start.held_cube):
+    held_turn = start.event == HELD_TURN_EVENT
+    if reason := _loose_rejection(sim, held_cube=start.held_cube, allow_held_turn=held_turn):
         description = "not loose and settled" if start.held_cube is None else "not safely held"
         raise ExpertFailure(f"Snapshot is {description}: {reason}")
-    staged_after_placement = start.staged_count + int(start.held_cube is not None)
+    staged_after_placement = start.staged_count + int(start.held_cube is not None and not held_turn)
     if staged_after_placement == CUBE_COUNT:
         base = CompressionExpert
     elif staged_after_placement:
@@ -260,7 +332,10 @@ def _plan_recovery(
     else:
         expert = TracedTeacher(sim)
     if start.held_cube is not None:
-        _stage_held_recovery(expert, start.held_cube)
+        if held_turn:
+            _turn_held_recovery(expert, start.held_cube)
+        else:
+            _stage_held_recovery(expert, start.held_cube)
     if not expert.run():
         raise ExpertFailure("Recovery outside final tolerances")
     actions, labels = traced_labels(expert, include_phases=True)
