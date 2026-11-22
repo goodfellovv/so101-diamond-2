@@ -523,18 +523,25 @@ def evaluate(args: argparse.Namespace) -> None:
     }
     for policy, _ in actors.values():
         _check_policy(policy, args.motions_per_query)
-    rows, seen = [], set()
+    rows, fixtures, seen = [], [], set()
     with DiamondSim() as sim, torch.inference_mode():
         for source in args.fixtures:
             manifest = source / "generation.json" if source.is_dir() else source
             data = json.loads(manifest.read_text())
+            requested, accepted = data["requested_episodes"], len(data["episodes"])
+            complete = accepted == requested
             if (
                 data.get("split") != "validation"
                 or data.get("objective") != EVENT
-                or not data.get("quota_complete")
-                or len(data["episodes"]) != data["requested_episodes"]
+                or type(requested) is not int
+                or not 0 < accepted <= requested
+                or data.get("quota_complete") is not complete
+                or not (complete or args.allow_incomplete_fixtures)
             ):
                 raise ValueError(f"Expected held-release validation fixtures in {manifest}")
+            fixtures.append(
+                {"manifest": str(manifest), "requested": requested, "accepted": accepted}
+            )
             for row in data["episodes"]:
                 key = row["domain"], row["seed"]
                 if row["seed"] not in seeds("validation", 0, SPLIT_SIZE):
@@ -582,6 +589,7 @@ def evaluate(args: argparse.Namespace) -> None:
             "overall": overall,
             "strata": {key: score(cases) for key, cases in strata.items()},
             "by_capture": {moment: score(cases) for moment, cases in by_capture.items()},
+            "fixtures": fixtures,
             "gains": gains,
             "losses": losses,
             "any_slot_gains": any_slot_gains,
@@ -653,6 +661,10 @@ def main() -> None:
     scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
+    scoring.add_argument(
+        "--allow-incomplete-fixtures", action="store_true",
+        help="score the accepted subset of a diagnostic collection",
+    )
     scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
     args = parser.parse_args()
     if args.command == "collect":
