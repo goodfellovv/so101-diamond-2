@@ -409,6 +409,7 @@ class AssemblyRecoveryRouting(_TimedRouting):
 class MidpointRecoveryRouting(_TimedRouting):
     name = "midpoint_recovery"
     tick_limit: int = MIDPOINT_RECOVERY_TICK_LIMIT
+    stall_ticks: int = ASSEMBLY_RECOVERY_STALL_TICKS
     confirm_gap_ticks: int = 0
     intercept_rejections: bool = False
     use_midpoint_exit_poses: bool = False
@@ -434,6 +435,8 @@ class MidpointRecoveryRouting(_TimedRouting):
     def __post_init__(self) -> None:
         if self.tick_limit < 1:
             raise ValueError("Midpoint recovery ticks must be positive")
+        if self.stall_ticks < 1:
+            raise ValueError("Midpoint stall ticks must be positive")
         if not 0 <= self.confirm_gap_ticks <= MIDPOINT_CONFIRM_MAX_GAP_TICKS:
             raise ValueError(
                 f"Midpoint confirmation gap must be 0–{MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks"
@@ -513,7 +516,7 @@ class MidpointRecoveryRouting(_TimedRouting):
             return False
         if trigger == "rejections":
             return self.intercept_rejections and self._confirmed_unique
-        return step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS
+        return step - self.last_progress_at >= self.stall_ticks
 
     def start(self, step: int, slots: frozenset[int], *, trigger: str = "stalled") -> None:
         self.started_at = step

@@ -32,6 +32,7 @@ from .motion_context import (
     MotionHistory,
 )
 from .placement_routing import (
+    ASSEMBLY_RECOVERY_STALL_TICKS,
     MIDPOINT_CONFIRM_MAX_GAP_TICKS,
     MIDPOINT_RECOVERY_TICK_LIMIT,
     STAGED_YAW_TOLERANCE_DEG,
@@ -1077,6 +1078,7 @@ def evaluate_macro(
     midpoint_confirm_gap_ticks: int = 0,
     midpoint_intercept_rejections: bool = False,
     midpoint_recovery_ticks: int = MIDPOINT_RECOVERY_TICK_LIMIT,
+    midpoint_stall_ticks: int = ASSEMBLY_RECOVERY_STALL_TICKS,
     midpoint_recovery_exit_poses: str = "primary",
     audit_midpoint_staging: bool = False,
     recover_gripper: bool = False,
@@ -1178,6 +1180,13 @@ def evaluate_macro(
         raise ValueError("Midpoint rejection interception requires both recovery checkpoints")
     if midpoint_recovery_ticks < 1:
         raise ValueError("Midpoint recovery ticks must be positive")
+    if midpoint_stall_ticks < 1:
+        raise ValueError("Midpoint stall ticks must be positive")
+    if (
+        midpoint_stall_ticks != ASSEMBLY_RECOVERY_STALL_TICKS
+        and midpoint_recovery_checkpoint is None
+    ):
+        raise ValueError("Changing midpoint stall ticks requires a midpoint recovery checkpoint")
     if midpoint_recovery_exit_poses not in ("primary", "midpoint"):
         raise ValueError("Midpoint recovery exit poses must be primary or midpoint")
     use_midpoint_exit_poses = midpoint_recovery_exit_poses == "midpoint"
@@ -1365,6 +1374,7 @@ def evaluate_macro(
         if midpoint_recovery is not None:
             rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
                 tick_limit=midpoint_recovery_ticks,
+                stall_ticks=midpoint_stall_ticks,
                 confirm_gap_ticks=midpoint_confirm_gap_ticks,
                 intercept_rejections=midpoint_intercept_rejections,
                 use_midpoint_exit_poses=use_midpoint_exit_poses,
@@ -1590,6 +1600,7 @@ def evaluate_macro(
                 "midpoint_recovery_motions_per_query": midpoint_recovery_motions_per_query,
                 "midpoint_confirm_gap_ticks": midpoint_confirm_gap_ticks,
                 "midpoint_recovery_ticks": midpoint_recovery_ticks,
+                "midpoint_stall_ticks": midpoint_stall_ticks,
             }
             if midpoint_recovery_checkpoint is not None
             else {}
@@ -1719,6 +1730,12 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help="maximum servo ticks for one midpoint ACT intervention",
     )
     parser.add_argument(
+        "--midpoint-stall-ticks",
+        type=int,
+        default=ASSEMBLY_RECOVERY_STALL_TICKS,
+        help="servo ticks without a confirmed new slot before midpoint ACT may enter",
+    )
+    parser.add_argument(
         "--midpoint-recovery-exit-poses",
         choices=("primary", "midpoint"),
         default="primary",
@@ -1802,6 +1819,7 @@ def run_cli(args: argparse.Namespace) -> None:
         midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,
         midpoint_intercept_rejections=args.midpoint_intercept_rejections,
         midpoint_recovery_ticks=args.midpoint_recovery_ticks,
+        midpoint_stall_ticks=args.midpoint_stall_ticks,
         midpoint_recovery_exit_poses=args.midpoint_recovery_exit_poses,
         audit_midpoint_staging=args.audit_midpoint_staging,
         recover_gripper=args.recover_gripper,

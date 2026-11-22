@@ -536,6 +536,18 @@ class PlacementRoutingTest(TestCase):
             ],
         )
 
+    def test_midpoint_stall_override_keeps_original_broad_stall_timer(self):
+        occupied = frozenset({0})
+        midpoint = MidpointRecoveryRouting(last_progress_at=10, stall_ticks=350)
+        default = MidpointRecoveryRouting(last_progress_at=10)
+        broad = AssemblyRecoveryRouting(last_progress_at=10)
+        self.assertFalse(midpoint.can_enter(359, occupied))
+        self.assertTrue(midpoint.can_enter(360, occupied))
+        self.assertFalse(midpoint.can_enter(360, None))
+        self.assertFalse(default.can_enter(360, occupied))
+        self.assertIsNone(broad.trigger(360))
+        self.assertEqual(broad.trigger(510), "stalled")
+
     def test_midpoint_duration_overrides_the_servo_deadline_without_changing_default(self):
         default = MidpointRecoveryRouting(started_at=5)
         extended = MidpointRecoveryRouting(started_at=5, tick_limit=800)
