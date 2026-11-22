@@ -40,6 +40,10 @@ OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
+HIGH_GRIPPER_CLEARANCE_M = 0.080
+HIGH_GRIPPER_XY_TOLERANCE_M = 0.005
+HIGH_GRIPPER_Z_TOLERANCE_M = 0.055
+HIGH_GRIPPER_OPEN_RAD = 0.38
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
 JOINT_TARGET_MAX_POSITION_ERROR_M = 0.015
@@ -167,6 +171,7 @@ class _MacroRollout(_Rollout):
         learned_query_boundaries: bool = False,
         recover_upward_line: bool = False,
         recover_joint_target: bool = False,
+        recover_high_gripper: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
     ) -> None:
         history = JointHistory() if use_history else None
@@ -176,7 +181,8 @@ class _MacroRollout(_Rollout):
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
         self.spatial = spatial
-        self.recover_gripper = recover_gripper
+        self.recover_gripper = recover_gripper or recover_high_gripper
+        self.recover_high_gripper = recover_high_gripper
         self.recover_upward_line = recover_upward_line
         self.recover_joint_target = recover_joint_target
         self.learned_query_boundaries = learned_query_boundaries
@@ -193,6 +199,7 @@ class _MacroRollout(_Rollout):
         self.macros = 0
         self.controller_failures = 0
         self.gripper_recoveries = 0
+        self.high_gripper_recoveries = 0
         self.line_recovery_attempts = 0
         self.joint_target_candidates = 0
         self.joint_target_recoveries = 0
@@ -275,8 +282,18 @@ class _MacroRollout(_Rollout):
 
     def _gripper_only(self, motion: PoseMove) -> PoseMove:
         position, frame, _ = self.controller.forward_pose(self.last_command)
-        if np.linalg.norm(motion.position - position) > NEARBY_GRIPPER_TARGET_M:
-            raise MotionFailure("Rejected pose is outside the gripper recovery range")
+        delta = motion.position - position
+        if np.linalg.norm(delta) > NEARBY_GRIPPER_TARGET_M:
+            if (
+                not self.recover_high_gripper
+                or motion.gripper < HIGH_GRIPPER_OPEN_RAD
+                or np.linalg.norm(delta[:2]) > HIGH_GRIPPER_XY_TOLERANCE_M
+                or not -HIGH_GRIPPER_Z_TOLERANCE_M <= delta[2] <= 0
+                or min(position[2], motion.position[2], self._read_pinch()[2])
+                < HIGH_GRIPPER_CLEARANCE_M
+            ):
+                raise MotionFailure("Rejected pose is outside the gripper recovery range")
+            self.high_gripper_recoveries += 1
         target = np.r_[self.last_command[:5], motion.gripper]
         recovery = self._bounded_joint_move(JointMove(target, motion.steps, motion.settle))
         self.gripper_recoveries += 1
@@ -400,6 +417,8 @@ class _MacroRollout(_Rollout):
             result.update(macros=self.macros, controller_failures=self.controller_failures)
             if self.recover_gripper:
                 result["gripper_recoveries"] = self.gripper_recoveries
+            if self.recover_high_gripper:
+                result["high_gripper_recoveries"] = self.high_gripper_recoveries
             if self.recover_upward_line:
                 result["line_recovery_attempts"] = self.line_recovery_attempts
             result.update(self.joint_target_report())
@@ -723,6 +742,7 @@ def evaluate_macro(
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
+    recover_high_gripper: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -778,7 +798,7 @@ def evaluate_macro(
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
-    if recover_gripper and not spatial:
+    if (recover_gripper or recover_high_gripper) and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
     if placement_checkpoint is not None or turn_checkpoint is not None:
         if not callable(getattr(policy, "predict_motion_chunk_with_routing", None)) or not getattr(
@@ -848,6 +868,7 @@ def evaluate_macro(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
             recover_joint_target=recover_joint_target,
+            recover_high_gripper=recover_high_gripper,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
         if placement is not None:
@@ -978,7 +999,8 @@ def evaluate_macro(
             if staged_yaw_tolerance_deg is not None
             else {}
         ),
-        "recover_gripper": recover_gripper,
+        "recover_gripper": recover_gripper or recover_high_gripper,
+        **({"recover_high_gripper": True} if recover_high_gripper else {}),
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
             {
@@ -1044,6 +1066,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument("--recover-high-gripper", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -1077,6 +1100,7 @@ def run_cli(args: argparse.Namespace) -> None:
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
+        recover_high_gripper=args.recover_high_gripper,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
