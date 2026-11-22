@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.joint_history import JOINT_HISTORY
@@ -14,20 +15,20 @@ from so101_diamond.macro_rollout import (
     _validate_staged_policy,
 )
 from so101_diamond.motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE
-from so101_diamond.scene import CUBE_COUNT, HALF_CUBE
+from so101_diamond.scene import CUBE_COUNT, GOAL_YAW, HALF_CUBE
 
 
 class StagedCheckpointTest(TestCase):
     def test_handoff_reuses_trigger_observation_and_keeps_specialist_latched(self):
         centers = np.column_stack((STAGING_CENTERS, np.full(CUBE_COUNT, HALF_CUBE)))
-        rotations = np.tile(np.eye(3), (CUBE_COUNT, 1, 1))
+        rotations = Rotation.from_rotvec(GOAL_YAW[:, None] * [0, 0, 1]).as_matrix()
         staged = torch.from_numpy(encode_cube_poses(centers, rotations)).reshape(1, CUBE_COUNT, -1)
-        loose = staged.clone()
-        loose[:, 0] = loose[:, 1]
+        reversed_cube = staged.clone()
+        reversed_cube[:, 0, 3:9] *= -1
         primary_commands = torch.ones(1, 1, MOTION_OUTPUT_SIZE)
         primary = SimpleNamespace(
             predict_motion_chunk_with_poses=Mock(
-                side_effect=[(primary_commands, loose), (primary_commands, staged)]
+                side_effect=[(primary_commands, reversed_cube), (primary_commands, staged)]
             )
         )
         specialist_commands = torch.full((1, 3, MOTION_OUTPUT_SIZE), 2.0)
@@ -39,6 +40,7 @@ class StagedCheckpointTest(TestCase):
         specialist_preprocess = Mock(side_effect=lambda batch: batch)
         rollout = _MacroRollout.__new__(_MacroRollout)
         rollout.staged_cadence_step = None
+        rollout.staged_yaw_tolerance_deg = 30
         rollout.learned_query_boundaries = True
         rollout.steps = 120
         observation = {
