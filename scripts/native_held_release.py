@@ -528,10 +528,11 @@ def _evaluate_fixture(
             else None
         )
         audit = None
-        if getattr(args, "audit_release_tracking", False):
+        settle = getattr(args, "pre_open_settle", False)
+        if getattr(args, "audit_release_tracking", False) or settle:
             from release_tracking import ReleaseTracking
 
-            audit = ReleaseTracking(sim, cube)
+            audit = ReleaseTracking(sim, cube, pre_open_settle=settle and role == "candidate")
         continuation = _run_case(
             policy,
             preprocess,
@@ -546,6 +547,12 @@ def _evaluate_fixture(
         )
         continuation["any_verified_release"] = continuation["success"]
         continuation["success"] &= continuation["released_slot"] == slot
+        if settle and role == "candidate":
+            from release_tracking import summarize_pre_open_settle
+
+            continuation["pre_open_settle"] = summarize_pre_open_settle(
+                continuation["release_tracking"]
+            )
         result[role] = continuation
     return result
 
@@ -694,11 +701,34 @@ def evaluate(args: argparse.Namespace) -> None:
                 **_slot_reroute_report(rows),
             }
     tracking_report = {}
-    if getattr(args, "audit_release_tracking", False):
+    settle = getattr(args, "pre_open_settle", False)
+    if getattr(args, "audit_release_tracking", False) or settle:
         from release_tracking import summarize_release_tracking
 
         tracking_report["release_tracking"] = {
             role: summarize_release_tracking([row[role] for row in rows]) for role in actors
+        }
+    if settle:
+        from release_tracking import (
+            SETTLE_FRAME_DEG,
+            SETTLE_POSITION_MM,
+            SETTLE_REFRESHES,
+            SETTLE_TICKS,
+            summarize_pre_open_settle,
+        )
+
+        candidates = [row["candidate"] for row in rows]
+        tracking_report["pre_open_settle"] = {
+            "position_mm": SETTLE_POSITION_MM,
+            "frame_deg": SETTLE_FRAME_DEG,
+            "max_extra_ticks_per_attempt": SETTLE_TICKS,
+            "max_refreshes_per_grasp": SETTLE_REFRESHES,
+            "episodes_with_attempt": sum(
+                case["pre_open_settle"]["attempted"] > 0 for case in candidates
+            ),
+            **summarize_pre_open_settle(
+                event for case in candidates for event in case["release_tracking"]
+            ),
         }
     write_json(
         args.report,
@@ -789,6 +819,11 @@ def main() -> None:
         "--audit-release-tracking",
         action="store_true",
         help="record measured, issued and ACT-requested poses at both policies' open commands",
+    )
+    scoring.add_argument(
+        "--pre-open-settle",
+        action="store_true",
+        help="settle the candidate's last actuator command before a decoded opening request",
     )
     scoring.add_argument("--carried-yaw-checkpoint", type=Path, help="apply yaw to candidate only")
     scoring.add_argument("--compensate-carried-center", action="store_true")

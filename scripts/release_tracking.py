@@ -1,5 +1,6 @@
-"""Read-only actuator tracking at ACT gripper-opening boundaries."""
+"""Measure actuator tracking and optionally settle before opening the ACT gripper."""
 
+import math
 from collections import Counter
 from contextlib import contextmanager
 
@@ -16,9 +17,72 @@ from so101_diamond.macro_rollout import (
 from so101_diamond.motion import CartesianLine, JointMove, MotionFailure, PoseMove
 from so101_diamond.motion_context import JOINT_TARGET_SIZE, MOTION_OUTPUT_SIZE
 
+SETTLE_POSITION_MM = 1.0
+SETTLE_FRAME_DEG = 1.0
+SETTLE_TICKS = 4
+SETTLE_REFRESHES = 2
+
+
+def _within_band(error):
+    return (
+        math.hypot(error["xy_mm"], error["z_mm"]) <= SETTLE_POSITION_MM
+        and error["frame_deg"] <= SETTLE_FRAME_DEG
+    )
+
+
+class _PreOpenSettle:
+    def __init__(self):
+        self.refreshes = 0
+
+    def apply(self, rollout, event, fk):
+        jaw_open = (
+            max(rollout.last_command[-1], rollout.sim.state[-1]) >= STAGED_RELEASE_MIN_JAW_RAD
+        )
+        if jaw_open:
+            self.refreshes = 0
+        if event is None:
+            return
+        trace = event["pre_open_settle"] = {
+            "attempted": False,
+            "extra_ticks": 0,
+            "status": "already_settled",
+        }
+        if jaw_open:
+            trace["status"] = "jaw_already_open"
+            return
+        if _within_band(event["measured_to_last_issued"]):
+            return
+        if self.refreshes >= SETTLE_REFRESHES:
+            trace["status"] = "refresh_limit"
+            return
+
+        before = rollout.steps
+        command = rollout.last_command.copy()
+        issued = fk(command)
+        trace.update(attempted=True, status="interrupted")
+        try:
+            for _ in range(SETTLE_TICKS):
+                rollout._send(command)
+                measured = fk(rollout.sim.state)
+                if measured[2] >= STAGED_RELEASE_MIN_JAW_RAD:
+                    self.refreshes = 0
+                    trace["status"] = "jaw_reopened"
+                    return
+                if _within_band(pose_metrics(measured, issued)):
+                    trace["status"] = "converged"
+                    return
+            self.refreshes += 1
+            trace["status"] = "refreshed"
+            raise _SpecialistRefresh
+        finally:
+            measured = fk(rollout.sim.state)
+            trace["extra_ticks"] = rollout.steps - before
+            trace["measured_after"] = pose_record(measured)
+            trace["measured_to_last_issued_after"] = pose_metrics(measured, issued)
+
 
 class ReleaseTracking:
-    def __init__(self, sim, cube):
+    def __init__(self, sim, cube, *, pre_open_settle=False):
         self.sim = sim
         self.cube = cube
         # Forward kinematics cannot alter either the simulator or the native IK workspace.
@@ -28,6 +92,7 @@ class ReleaseTracking:
         self.previous = None
         self.query = 0
         self.query_motion = 0
+        self.settle = _PreOpenSettle() if pre_open_settle else None
 
     def _fk(self, joints):
         self.data.qpos[self.sim.joint_addresses] = joints
@@ -88,7 +153,6 @@ class ReleaseTracking:
             motion = None
         self.query_motion = self.query_motion + 1 if rollout.queries == self.query else 0
         self.query = rollout.queries
-        step = rollout.steps
         event = None
         if (
             isinstance(motion, PoseMove)
@@ -98,7 +162,11 @@ class ReleaseTracking:
             self.events.append(event)
         recoveries = _recoveries(rollout)
         status = "interrupted"
+        start_step = None
         try:
+            if self.settle is not None:
+                self.settle.apply(rollout, event, self._fk)
+            start_step = rollout.steps
             yield
         except (MotionFailure, ValueError):
             status = "rejected"
@@ -115,10 +183,11 @@ class ReleaseTracking:
             metadata = {
                 "status": status,
                 "kind": type(motion).__name__ if motion is not None else None,
-                "start_step": step,
-                "control_ticks": rollout.steps - step,
+                "start_step": start_step,
+                "control_ticks": rollout.steps - start_step if start_step is not None else 0,
             }
-            self.previous = (motion, metadata)
+            if start_step is not None:
+                self.previous = (motion, metadata)
             if event is not None:
                 event["opening_execution"] = metadata.copy()
                 if status in ("completed", "recovered"):
@@ -134,6 +203,19 @@ def _recoveries(rollout):
         rollout.line_recovery_attempts,
         rollout.joint_target_recoveries,
     )
+
+
+def summarize_pre_open_settle(events):
+    traces = [event["pre_open_settle"] for event in events]
+    statuses = Counter(trace["status"] for trace in traces)
+    return {
+        "attempted": sum(trace["attempted"] for trace in traces),
+        "extra_ticks": sum(trace["extra_ticks"] for trace in traces),
+        "converged": statuses["converged"],
+        "refreshes": statuses["refreshed"],
+        "refresh_limit_bypasses": statuses["refresh_limit"],
+        "statuses": dict(statuses),
+    }
 
 
 def summarize_release_tracking(cases):
