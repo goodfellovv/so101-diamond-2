@@ -4,7 +4,7 @@ import argparse
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import cycle
 from pathlib import Path
 
@@ -64,6 +64,10 @@ TURN_ORIENTATION_THRESHOLD = 0.95
 STAGED_RELEASE_MIN_JAW_RAD = 0.28
 STAGED_RELEASE_MIN_PINCH_Z_M = 0.040
 STAGED_RELEASE_MODES = ("off", "audit", "required")
+PLACE_GATE_MODES = ("candidate", "gated-q")
+PLACE_GATE_CONFIDENCE = 0.90
+PLACE_GATE_CLOSED_JAW_RAD = 0.25
+PLACE_GATE_JAW_TOLERANCE_RAD = 0.001
 
 
 def decode_motion(
@@ -211,6 +215,7 @@ class _MacroRollout(_Rollout):
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
+        self.gated_place_macros = 0
         self.gripper_recoveries = 0
         self.line_recovery_attempts = 0
         self.joint_target_candidates = 0
@@ -790,6 +795,55 @@ def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=F
     return commands[:, :count]
 
 
+@dataclass(frozen=True)
+class _PlaceMacroGate:
+    candidate: tuple
+    mode: str
+    confidence: float
+
+    def _confident_place(self, logits: np.ndarray | None) -> bool:
+        if logits is None or not np.isfinite(scores := logits[0]).all():
+            return False
+        weights = np.exp(scores - scores.max())
+        return scores.argmax() == TaskPhase.PLACE and (
+            weights[TaskPhase.PLACE] / weights.sum() >= self.confidence
+        )
+
+    def select(self, rollout, observations, commands, phases) -> np.ndarray:
+        jaw = float(observations[0]["observation.state"][-1])
+        if not (jaw <= PLACE_GATE_CLOSED_JAW_RAD and self._confident_place(phases)):
+            return commands
+        # Cartesian lines keep the last commanded jaw angle as they move.
+        limit = min(PLACE_GATE_CLOSED_JAW_RAD, jaw + PLACE_GATE_JAW_TOLERANCE_RAD)
+        if not rollout.last_command[-1] <= limit:
+            return commands
+        candidate, _, candidate_phases = _predict_macro_outputs(
+            *self.candidate, observations, 1, with_phase=True
+        )
+        if not self._confident_place(candidate_phases):
+            return commands
+        moves = []
+        for values in (commands[0, 0], candidate[0, 0]):
+            if not np.isfinite(values).all():
+                return commands
+            try:
+                move = decode_motion(
+                    values[:MOTION_OUTPUT_SIZE],
+                    rollout.sim.limits,
+                    rollout.limit - rollout.steps,
+                    spatial=True,
+                )
+            except ValueError:
+                return commands
+            if isinstance(move, PoseMove) and move.gripper > limit:
+                return commands
+            moves.append(move)
+        if type(moves[0]) is not type(moves[1]):
+            return commands
+        rollout.gated_place_macros += 1
+        return candidate if self.mode == "candidate" else commands[:, :1]
+
+
 def _predict_assembly_handoff(
     rollout: _MacroRollout,
     observations: list[dict],
@@ -815,6 +869,7 @@ def _predict_assembly_handoff(
     midpoint_recovery_motions_per_query: int = 1,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
+    place_gate: _PlaceMacroGate | None = None,
 ) -> np.ndarray:
     if rollout.staged_cadence_step is not None:
         assert staged_motions_per_query is not None
@@ -910,7 +965,11 @@ def _predict_assembly_handoff(
     if staged is None and staged_motions_per_query is not None:
         count = max(count, staged_motions_per_query)
     commands, poses, phases = _predict_macro_outputs(
-        *primary, observations, count, with_poses=True, with_phase=bool(routes)
+        *primary,
+        observations,
+        count,
+        with_poses=True,
+        with_phase=bool(routes) or place_gate is not None,
     )
     estimate = poses[0]
     all_staged = recovery is not None and (
@@ -1032,6 +1091,8 @@ def _predict_assembly_handoff(
                 rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
             )
 
+    if place_gate is not None and not compression_ready:
+        commands = place_gate.select(rollout, observations, commands, phases)
     return _primary_chunk(
         rollout, primary, commands, estimate, motions_per_query, compressing=compression_ready
     )
@@ -1087,12 +1148,21 @@ def evaluate_macro(
     protect_staged_grasps: bool = False,
     audit_staged_grasps: bool = False,
     staged_release_gate: str = "off",
+    place_gate_checkpoint: str | None = None,
+    place_gate_mode: str = "candidate",
+    place_gate_confidence: float = PLACE_GATE_CONFIDENCE,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
 
     if limit < 1 or batch_size < 1 or motions_per_query < 1 or not candidates:
         raise ValueError("Episodes, step limit, batch size and motions per query must be positive")
+    if place_gate_mode not in PLACE_GATE_MODES or not 0.5 <= place_gate_confidence <= 1:
+        raise ValueError("Invalid PLACE gate mode or confidence outside [0.5, 1]")
+    if place_gate_checkpoint is None and place_gate_mode == "gated-q":
+        raise ValueError("Gated Q requires a candidate checkpoint for agreement checks")
+    if place_gate_checkpoint is not None and (objective != "assembly" or batch_size != 1):
+        raise ValueError("The single-macro PLACE gate requires assembly and batch size 1")
     if group not in ("mixed", *FACE_NAMES) or domain not in PLACEMENT_DOMAINS:
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
@@ -1313,6 +1383,23 @@ def evaluate_macro(
         if staged_motions_per_query > staged_policy.config.chunk_size:
             raise ValueError("Staged cadence exceeds the staged checkpoint's chunk length")
         specialist = staged_policy, staged_preprocess
+    place_gate = None
+    if place_gate_checkpoint is not None:
+        place_policy, place_preprocess, _ = _load_act(place_gate_checkpoint, device)
+        _validate_staged_policy(policy, place_policy, label="PLACE gate")
+        if not spatial or not all(
+            getattr(actor.config, "active_target_loss_weight", 0)
+            and callable(getattr(actor, "predict_motion_chunk_with_routing", None))
+            for actor in (policy, place_policy)
+        ):
+            raise ValueError("The PLACE gate needs spatial actors with learned phase logits")
+        if getattr(policy.config, "use_joint_target_head", False) != getattr(
+            place_policy.config, "use_joint_target_head", False
+        ):
+            raise ValueError("PLACE gate actors must share their joint fallback schema")
+        place_gate = _PlaceMacroGate(
+            (place_policy, place_preprocess), place_gate_mode, place_gate_confidence
+        )
     if recover_joint_target and not any(
         getattr(actor[0].config, "use_joint_target_head", False)
         for actor in (
@@ -1386,7 +1473,7 @@ def evaluate_macro(
     active = [start(first, next(pending))]
     active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
     max_motions = max(motions_per_query, staged_motions_per_query or motions_per_query)
-    routed = any(
+    routed = place_gate is not None or any(
         actor is not None
         for actor in (
             placement,
@@ -1429,6 +1516,7 @@ def evaluate_macro(
                     midpoint_recovery_motions_per_query=midpoint_recovery_motions_per_query,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
+                    place_gate=place_gate,
                 )
             elif specialist is not None:
                 chunks = _predict_handoff(
@@ -1484,6 +1572,8 @@ def evaluate_macro(
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 if rollout.midpoint_recovery_routing is not None:
                     result.update(rollout.midpoint_recovery_report())
+                if place_gate is not None:
+                    result["gated_place_macros"] = rollout.gated_place_macros
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -1623,6 +1713,16 @@ def evaluate_macro(
             else {}
         ),
         "recover_gripper": recover_gripper,
+        **(
+            {
+                "place_gate_checkpoint": place_gate_checkpoint,
+                "place_gate_mode": place_gate_mode,
+                "place_gate_confidence": place_gate_confidence,
+                "gated_place_macros": sum(ep["gated_place_macros"] for ep in episodes),
+            }
+            if place_gate is not None
+            else {}
+        ),
         **grasp_report,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
@@ -1770,6 +1870,9 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument("--place-gate-checkpoint", help="ACT for a single agreed PLACE macro")
+    parser.add_argument("--place-gate-mode", choices=PLACE_GATE_MODES, default="candidate")
+    parser.add_argument("--place-gate-confidence", type=float, default=PLACE_GATE_CONFIDENCE)
     parser.add_argument("--protect-staged-grasps", action="store_true")
     parser.add_argument("--audit-staged-grasps", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
@@ -1828,6 +1931,9 @@ def run_cli(args: argparse.Namespace) -> None:
         protect_staged_grasps=args.protect_staged_grasps,
         audit_staged_grasps=args.audit_staged_grasps,
         staged_release_gate=args.staged_release_gate,
+        place_gate_checkpoint=args.place_gate_checkpoint,
+        place_gate_mode=args.place_gate_mode,
+        place_gate_confidence=args.place_gate_confidence,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
