@@ -23,7 +23,7 @@ from .waypoint_labels import TaskPhase, WaypointTracing, traced_labels
 
 TRAIN_OFFSETS = {"grid": 930_000, "continuous": 940_000}
 STRATUM_SEED_COUNT = 1_000
-MAX_STEPS = 320
+MAX_STEPS = 480
 TURN_GROUPS = ("blue_side", "blue_down")
 
 type TurnFrames = tuple[np.ndarray, Rotation, Rotation, Rotation]
