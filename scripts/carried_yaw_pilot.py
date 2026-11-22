@@ -140,6 +140,16 @@ def load_adjustment(
     ), metadata
 
 
+def load_kept_slot_detector(path, device):
+    model, geometry = _load_carried(path, device)
+    if not geometry:
+        raise ValueError("Use the geometric carried head from the native rigid reroute")
+    return partial(
+        _new_adjustment, model, device, False, None, None,
+        reroute_only=True, slot_branch=lambda *_: None,
+    )
+
+
 def _new_adjustment(
     model, device, compensate, scorer, staged, *, reroute_only=False, slot_branch=None
 ):
@@ -218,6 +228,8 @@ def _new_adjustment(
             scored = True
             if slot_branch is not None:
                 locked_slot = slot_branch(q_slot, observation, prediction, remaining)
+                if locked_slot is None:
+                    trace["kept_slot_gate"] = True
             else:
                 features = feasibility_features(joints, rgb, carried=model, staged=staged)
                 probabilities = scorer(features)[0].sigmoid().cpu().numpy()

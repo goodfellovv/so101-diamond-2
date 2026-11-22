@@ -30,6 +30,7 @@ from .sim import FACE_NAMES, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 SEED_OFFSETS = {"grid": 92_000, "continuous": 94_000}
 STRATUM_SEED_COUNT = 500
 MAX_STEPS = 160
+KEPT_SLOT_MIN_ARM_MOTION_RAD = 0.005
 
 
 class _PickedForPlacement(Exception):
@@ -155,16 +156,27 @@ class _PlacementScore:
 class _PlacementRollout(_MacroRollout):
     command_adjustment = None
     refresh_after_redirect = False
+    refresh_at_kept_slot = False
     redirect_refreshes = 0
+    kept_slot_gate_step = None
+    kept_slot_refreshes = 0
+    kept_slot_discarded_macros = 0
+    _monitor_kept_grasp = False
+    _kept_grasp_opened = False
     _last_queued_macro = 0
 
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
-        if self.refresh_after_redirect:
+        if self.refresh_after_redirect or self.refresh_at_kept_slot:
             self._last_queued_macro = self.macros + len(predictions)
         return super().run_predictions(predictions)
 
     def _jaw_closed(self) -> bool:
         return max(self.last_command[-1], self.sim.state[-1]) < STAGED_RELEASE_MIN_JAW_RAD
+
+    def _send(self, command: np.ndarray) -> None:
+        super()._send(command)
+        if self._monitor_kept_grasp and not self._jaw_closed():
+            self._kept_grasp_opened = True
 
     def _recovery_counts(self) -> tuple[int, int, int]:
         return (
@@ -175,6 +187,7 @@ class _PlacementRollout(_MacroRollout):
 
     def _execute(self, prediction: np.ndarray) -> None:
         refresh = False
+        kept_slot = False
         original = prediction
         if self.command_adjustment is not None:
             prediction, reason, observation = self.command_adjustment(
@@ -186,9 +199,15 @@ class _PlacementRollout(_MacroRollout):
                 self.adjustment_observations.append({
                     "step": self.steps, "decision": reason, **observation,
                 })
+                if (
+                    self.refresh_at_kept_slot
+                    and self.kept_slot_gate_step is None
+                    and observation.get("kept_slot_gate", False)
+                ):
+                    self.kept_slot_gate_step = self.steps
+                    kept_slot = np.array_equal(prediction, original, equal_nan=True)
                 refresh = (
-                    self.refresh_after_redirect
-                    and observation.get("rerouted", False)
+                    (kept_slot or (self.refresh_after_redirect and observation.get("rerouted")))
                     and self.macros < self._last_queued_macro
                     and self._jaw_closed()
                     and not (
@@ -197,14 +216,34 @@ class _PlacementRollout(_MacroRollout):
                 )
         if refresh:
             steps, recoveries = self.steps, self._recovery_counts()
-        super()._execute(prediction)
+        if refresh and kept_slot:
+            arm_before = self.sim.state[:-1].copy()
+            command_before = self.last_command[:-1].copy()
+            self._kept_grasp_opened = False
+            self._monitor_kept_grasp = True
+        try:
+            super()._execute(prediction)
+        finally:
+            self._monitor_kept_grasp = False
         if (
             refresh
             and self.steps > steps
             and self._recovery_counts() == recoveries
             and self._jaw_closed()
         ):
-            self.redirect_refreshes += 1
+            if kept_slot:
+                if (
+                    self._kept_grasp_opened
+                    or np.max(np.abs(self.sim.state[:-1] - arm_before))
+                    < KEPT_SLOT_MIN_ARM_MOTION_RAD
+                    or np.max(np.abs(self.last_command[:-1] - command_before))
+                    < KEPT_SLOT_MIN_ARM_MOTION_RAD
+                ):
+                    return
+                self.kept_slot_refreshes += 1
+                self.kept_slot_discarded_macros += self._last_queued_macro - self.macros
+            else:
+                self.redirect_refreshes += 1
             raise _SpecialistRefresh
 
     def _step_success(self, _assembly_succeeded: bool) -> bool:
@@ -235,6 +274,7 @@ def _run_case(
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
     rollout.refresh_after_redirect = getattr(args, "refresh_after_redirect", False)
+    rollout.refresh_at_kept_slot = getattr(args, "refresh_at_kept_slot", False)
     if command_adjustment is not None:
         rollout.command_adjustment = command_adjustment
         rollout.adjustment_counts = Counter()
@@ -271,6 +311,13 @@ def _run_case(
             if rollout.refresh_after_redirect:
                 summary.update(
                     redirect_refreshes=rollout.redirect_refreshes, queries=rollout.queries
+                )
+            if rollout.refresh_at_kept_slot:
+                summary.update(
+                    kept_slot_gate_step=rollout.kept_slot_gate_step,
+                    kept_slot_refreshes=rollout.kept_slot_refreshes,
+                    kept_slot_discarded_macros=rollout.kept_slot_discarded_macros,
+                    queries=rollout.queries,
                 )
             return summary
 

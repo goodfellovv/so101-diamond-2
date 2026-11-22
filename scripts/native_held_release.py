@@ -15,7 +15,13 @@ from collect_native_midpoint import CADENCE, NEAR_SLOT_M, PREFIX_STEPS
 
 from so101_diamond.expert import Expert, ExpertFailure
 from so101_diamond.held_placement_demo import _plan_held_release
-from so101_diamond.held_placement_eval import MAX_STEPS, _cube_contacts, _rate, _run_case
+from so101_diamond.held_placement_eval import (
+    KEPT_SLOT_MIN_ARM_MOTION_RAD,
+    MAX_STEPS,
+    _cube_contacts,
+    _rate,
+    _run_case,
+)
 from so101_diamond.joint_history import HISTORY_AGES, JointHistory
 from so101_diamond.learning import (
     SPLIT_SIZE,
@@ -587,7 +593,12 @@ def evaluate(args: argparse.Namespace) -> None:
     import torch
 
     adjustment_factory = None
-    if args.carried_yaw_checkpoint is not None:
+    kept_slot = getattr(args, "refresh_at_kept_slot", False)
+    if kept_slot:
+        from carried_yaw_pilot import load_kept_slot_detector
+
+        adjustment_factory = load_kept_slot_detector(args.carried_yaw_checkpoint, args.device)
+    elif args.carried_yaw_checkpoint is not None:
         from carried_yaw_pilot import load_adjustment
 
         adjustment_factory, carried_metadata = load_adjustment(
@@ -672,7 +683,21 @@ def evaluate(args: argparse.Namespace) -> None:
         yaw_report["redirect_refreshes"] = {
             role: sum(row[role]["redirect_refreshes"] for row in rows) for role in actors
         }
-    if adjustment_factory is not None:
+    if kept_slot:
+        candidates = [row["candidate"] for row in rows]
+        yaw_report["official_score_eligible"] = False
+        yaw_report["kept_slot_refresh"] = {
+            "checkpoint": str(args.carried_yaw_checkpoint),
+            "minimum_arm_motion_rad": KEPT_SLOT_MIN_ARM_MOTION_RAD,
+            "episodes_with_gate": sum(
+                case["kept_slot_gate_step"] is not None for case in candidates
+            ),
+            "refreshes": sum(case["kept_slot_refreshes"] for case in candidates),
+            "discarded_queued_macros": sum(
+                case["kept_slot_discarded_macros"] for case in candidates
+            ),
+        }
+    elif adjustment_factory is not None:
         cases = [row["candidate"]["carried_yaw"] for row in rows]
         decisions = sum((Counter(case["decisions"]) for case in cases), Counter())
         slot_settings = carried_metadata.pop("slot_feasibility", None)
@@ -774,10 +799,16 @@ def main() -> None:
     scoring.add_argument("fixtures", type=Path, nargs="+")
     scoring.add_argument("--max-steps", type=int, default=MAX_STEPS)
     scoring.add_argument("--motions-per-query", type=int, default=CADENCE["primary"])
-    scoring.add_argument(
+    refresh = scoring.add_mutually_exclusive_group()
+    refresh.add_argument(
         "--refresh-after-redirect",
         action="store_true",
         help="query fresh RGB and joints after a redirected candidate motion while still closed",
+    )
+    refresh.add_argument(
+        "--refresh-at-kept-slot",
+        action="store_true",
+        help="keep Q unchanged and refresh after its first eligible held transfer",
     )
     scoring.add_argument("--device", default="cuda")
     scoring.add_argument("--report", type=Path, required=True)
@@ -815,6 +846,13 @@ def main() -> None:
             parser.error("--slot-feasibility-checkpoint requires --carried-yaw-checkpoint")
         if args.staged_slots_checkpoint is not None and args.slot_feasibility_checkpoint is None:
             parser.error("--staged-slots-checkpoint requires --slot-feasibility-checkpoint")
+        if args.refresh_at_kept_slot and (
+            args.baseline != args.candidate
+            or args.carried_yaw_checkpoint is None
+            or args.slot_feasibility_checkpoint is not None
+            or args.compensate_carried_center
+        ):
+            parser.error("Kept-slot refresh requires matched Q and the carried gate alone")
         evaluate(args)
 
 
