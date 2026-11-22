@@ -10,8 +10,8 @@ import numpy as np
 from .expert import CLOSED, Expert
 from .joint_history import JOINT_HISTORY
 from .learning import _load_act, seeds
-from .macro_rollout import _MacroRollout, _predict_macros
-from .motion_context import MOTION_HISTORY
+from .macro_rollout import _macro_inputs, _MacroRollout, _predict_macros
+from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE
 from .partial_demo import staged_assignments
 from .recovery import (
     CANDIDATES_PER_ROLLOUT,
@@ -24,6 +24,8 @@ from .recovery import (
 from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
 SEED_OFFSETS = {"grid": 670_000, "continuous": 680_000}
+EARLY_SEED_OFFSETS = {"grid": 770_000, "continuous": 780_000}
+EARLY_SEED_BLOCK = 10_000
 EVENT_PRIORITY = {
     "stall": 0,
     "post_displacement": 1,
@@ -130,6 +132,54 @@ def _failed_spatial_prefix(
     return selected, "prefix_limit"
 
 
+class _EarlyStallRollout(_MacroRollout):
+    def _step_success(self, assembly_succeeded: bool) -> bool:
+        if not self.peak_staging_cubes and not self.peak_goal_cubes:
+            self._sample_progress()
+        return super()._step_success(assembly_succeeded)
+
+
+def _early_stalled_prefix(
+    rollout: _MacroRollout,
+    predict: Callable[[dict], np.ndarray],
+    rejected: Counter[str],
+    after: int,
+) -> tuple[list[RecoveryStart], str]:
+    sim, history, motions = rollout.sim, rollout.history, rollout.motion_history
+    assert history is not None and motions is not None
+    probe = Expert(sim)
+    start = None
+
+    while True:
+        if start is None and rollout.steps >= after:
+            if reason := _loose_rejection(sim):
+                rejected[reason] += 1
+            elif staged_assignments(probe):
+                rejected["already_staged"] += 1
+            else:
+                event = (
+                    "early_stall_after_lift" if rollout.first_physics_lift_step else "early_stall"
+                )
+                start = _snapshot(
+                    sim,
+                    history,
+                    rollout.steps,
+                    event,
+                    0,
+                    motion_prehistory=motions.observe(),
+                )
+        result = rollout.run_predictions(predict(rollout.observe()))
+        if result is None:
+            continue
+        if result["success"]:
+            return [], "completed"
+        if result["peak_cubes_in_staging_tolerance"] or result["peak_cubes_in_goal_tolerance"]:
+            return [], "assembly_progress"
+        if start is None:
+            return [], "no_early_stall_boundary"
+        return [start], "early_stall_with_lift" if result["cubes_lifted"] else "early_stall"
+
+
 def collect_spatial_recovery(
     checkpoint: str,
     root: Path,
@@ -143,11 +193,14 @@ def collect_spatial_recovery(
     motions_per_query: int = 1,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
+    early_stall_after: int | None = None,
 ) -> None:
     import torch
 
     if motions_per_query < 1:
         raise ValueError("Motions per query must be positive")
+    if early_stall_after is not None and not 0 < early_stall_after < prefix_steps:
+        raise ValueError("The early-stall threshold must be positive and precede the prefix limit")
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
     policy, preprocess, _ = _load_act(checkpoint, device)
@@ -166,11 +219,23 @@ def collect_spatial_recovery(
             observation.pop(JOINT_HISTORY)
         if not use_motion_history:
             observation.pop(MOTION_HISTORY)
+        if early_stall_after is not None:
+            inputs = _macro_inputs(preprocess, [observation])
+            commands = policy.predict_motion_chunk(inputs)
+            if (
+                commands.ndim != 3
+                or commands.shape[0] != 1
+                or commands.shape[1] < motions_per_query
+                or commands.shape[2] != MOTION_OUTPUT_SIZE
+            ):
+                raise ValueError("Expected a single chunk of 20-value spatial motions")
+            return commands[0, :motions_per_query].float().cpu().numpy()
         return _predict_macros(policy, preprocess, [observation], motions_per_query)[0]
 
     def sample(sim: DiamondSim, seed: int, name: str, rejected: Counter[str]):
         policy.reset()
-        rollout = _MacroRollout(
+        rollout_type = _MacroRollout if early_stall_after is None else _EarlyStallRollout
+        rollout = rollout_type(
             sim,
             seed,
             name,
@@ -183,8 +248,23 @@ def collect_spatial_recovery(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
         )
+        if early_stall_after is not None:
+            return _early_stalled_prefix(rollout, predict, rejected, early_stall_after)
         return _failed_spatial_prefix(rollout, predict, rejected)
 
+    options = {
+        "motions_per_query": motions_per_query,
+        "recover_gripper": recover_gripper,
+        **({"recover_upward_line": True} if recover_upward_line else {}),
+        "learned_query_boundaries": learned_query_boundaries,
+    }
+    if early_stall_after is not None:
+        options.update(
+            early_stall_after=early_stall_after,
+            prefix_steps=prefix_steps,
+            max_staged_cubes=0,
+            recover_joint_target=False,
+        )
     _collect_corrections(
         root,
         f"local/diamond-spatial-dagger-{domain}",
@@ -195,12 +275,7 @@ def collect_spatial_recovery(
         prefix_steps,
         sample,
         domain=domain,
-        motion_options={
-            "motions_per_query": motions_per_query,
-            "recover_gripper": recover_gripper,
-            **({"recover_upward_line": True} if recover_upward_line else {}),
-            "learned_query_boundaries": learned_query_boundaries,
-        },
+        motion_options=options,
     )
 
 
@@ -218,8 +293,20 @@ def main() -> None:
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    parser.add_argument(
+        "--early-stall-after",
+        type=int,
+        help="earliest loose zero-staged boundary for a prefix with no staging or goal progress",
+    )
     args = parser.parse_args()
-    offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
+    offsets = SEED_OFFSETS if args.early_stall_after is None else EARLY_SEED_OFFSETS
+    if (
+        args.early_stall_after is not None
+        and args.seed_offset is None
+        and args.max_attempts > EARLY_SEED_BLOCK
+    ):
+        parser.error("Use an explicit --seed-offset for more than 10000 attempts")
+    offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
         args.checkpoint,
         args.root,
@@ -232,6 +319,7 @@ def main() -> None:
         motions_per_query=args.motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
+        early_stall_after=args.early_stall_after,
     )
 
 
