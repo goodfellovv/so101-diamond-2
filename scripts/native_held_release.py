@@ -643,9 +643,9 @@ def main() -> None:
     )
     collection.add_argument(
         "--slot-strategy",
-        choices=("nearest", "feasible-slot"),
+        choices=("nearest", "feasible-slot", CANONICAL_SLOT_ORDER),
         default="nearest",
-        help="try each vacant slot in distance order for first-held captures",
+        help="try each vacant slot by distance or slot index for first-held captures",
     )
     collection.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     collection.add_argument(
@@ -683,8 +683,8 @@ def main() -> None:
     scoring.set_defaults(recover_gripper=True, recover_upward_line=True, recover_joint_target=False)
     args = parser.parse_args()
     if args.command == "collect":
-        if args.slot_strategy == "feasible-slot" and args.capture != "first-held":
-            parser.error("--slot-strategy feasible-slot requires --capture first-held")
+        if args.slot_strategy != "nearest" and args.capture != "first-held":
+            parser.error("Alternative slot strategies require --capture first-held")
         if not 0 < args.episodes <= args.max_attempts or args.max_prefix_steps < 1:
             parser.error("Require positive episodes, attempts and prefix steps")
         if not 0 < args.near_slot_m < float("inf"):
