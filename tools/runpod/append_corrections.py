@@ -108,7 +108,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path, help="prepared data directory")
     parser.add_argument("out", type=Path, help="new or empty output directory")
-    parser.add_argument("corrections", type=Path, nargs="+", help="raw training dataset directories")
+    parser.add_argument("corrections", type=Path, nargs="+", help="raw training datasets")
     args = parser.parse_args()
     append_corrections(args.base, args.out, args.corrections)
 
