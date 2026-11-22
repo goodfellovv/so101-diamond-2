@@ -133,9 +133,6 @@ class MacroTargets:
             roles = active_phases[self.start]
         self.command_multipliers = None
         if motion_phase_weights is not None:
-            phase_changes = np.flatnonzero(np.diff(active_phases[:, 1])) + 1
-            if not np.isin(phase_changes, self.start).all():
-                raise ValueError("Active phase changes must align with macro boundaries")
             self.command_multipliers = np.asarray(motion_phase_weights, dtype=np.float32)[
                 roles[:, 1]
             ]

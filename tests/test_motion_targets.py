@@ -22,6 +22,7 @@ class MotionTargetTest(TestCase):
             root = Path(directory)
             phases = [TaskPhase.PICK, TaskPhase.PLACE, TaskPhase.COMPRESS, TaskPhase.IDLE]
             labels = np.column_stack((np.zeros(6), np.repeat(phases, [2, 1, 2, 1]))).astype(np.int8)
+            labels[1, 1] = TaskPhase.PLACE  # The first command keeps its starting phase.
             np.save(root / "phases.npy", labels)
             np.savez(
                 root / "macros.npz",
@@ -59,10 +60,6 @@ class MotionTargetTest(TestCase):
 
             np.save(config.active_phase_labels_path, labels[:-1])
             with self.assertRaisesRegex(ValueError, "one active cube/phase pair per frame"):
-                _use_training_labels(preprocessor, config)
-            labels[1, 1] = TaskPhase.PLACE
-            np.save(config.active_phase_labels_path, labels)
-            with self.assertRaisesRegex(ValueError, "align with macro boundaries"):
                 _use_training_labels(preprocessor, config)
             config.active_phase_labels_path = None
             with self.assertRaisesRegex(ValueError, "require motion and active phase label files"):
