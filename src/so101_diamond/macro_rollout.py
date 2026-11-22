@@ -79,6 +79,7 @@ class _LiftScore:
         }
         self.cubes = {body: index for index, body in enumerate(sim.cubes)}
         self.held = np.zeros(len(self.cubes), dtype=int)
+        self.lifted = np.zeros(len(self.cubes), dtype=bool)
         self.peak_height_mm = 0.0
 
     def observe(self, sim: DiamondSim) -> bool:
@@ -94,7 +95,8 @@ class _LiftScore:
         self.peak_height_mm = max(self.peak_height_mm, 1000 * float(heights.max()))
         eligible = (support == 3) & (heights >= LIFT_Z_M)
         self.held = (self.held + 1) * eligible
-        return bool(np.any(self.held >= LIFT_HOLD_STEPS))
+        self.lifted |= self.held >= LIFT_HOLD_STEPS
+        return bool(self.lifted.any())
 
 
 class _MacroRollout(_Rollout):
@@ -116,7 +118,8 @@ class _MacroRollout(_Rollout):
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
         self.spatial = spatial
-        self.lift_score = _LiftScore(sim) if objective == "first-lift" else None
+        self.first_lift_only = objective == "first-lift"
+        self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
@@ -150,13 +153,14 @@ class _MacroRollout(_Rollout):
         self.steps += 1
         if self.history is not None:
             self.history.advance(self.sim.state)
-        if self.lift_score is not None:
-            success = self.lift_score.observe(self.sim)
+        lifted = self.lift_score.observe(self.sim)
+        if self.first_lift_only:
+            success = lifted
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
 
     def _sample_progress(self) -> None:
-        if self.lift_score is not None:
+        if self.first_lift_only:
             return
         goal = self.sim.goal_pose_metrics()["cubes_within_pose_tolerance"]
         self.peak_goal_cubes = max(self.peak_goal_cubes, goal)
@@ -203,13 +207,14 @@ class _MacroRollout(_Rollout):
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
             result.update(macros=self.macros, controller_failures=self.controller_failures)
-            if self.lift_score is not None:
+            if self.first_lift_only:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
                     peak_height_mm=self.lift_score.peak_height_mm,
                 )
             else:
                 result.update(
+                    cubes_lifted=int(self.lift_score.lifted.sum()),
                     peak_cubes_in_staging_tolerance=self.peak_staging_cubes,
                     peak_cubes_in_goal_tolerance=self.peak_goal_cubes,
                 )
