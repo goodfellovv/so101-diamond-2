@@ -10,6 +10,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from .compression_demo import StagedSim
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
@@ -26,7 +27,7 @@ from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_I
 from .scene import GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
-OBJECTIVES = ("assembly", "first-lift")
+OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
 LIFT_Z_M = 0.060
 LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
@@ -341,8 +342,14 @@ def evaluate_macro(
         raise ValueError("Episodes, step limit, batch size and motions per query must be positive")
     if group not in ("mixed", *FACE_NAMES) or domain not in PLACEMENT_DOMAINS:
         raise ValueError("Unknown layout group or domain")
-    if objective not in OBJECTIVES:
+    if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    simulation = DiamondSim
+    if objective == "compression":
+        if group not in ("mixed", "blue_up"):
+            raise ValueError("Compression starts require the blue_up group")
+        simulation = StagedSim
+        group = "blue_up"
     policy, preprocess, _ = _load_act(checkpoint, device)
     if not callable(getattr(policy, "predict_motion_chunk", None)):
         raise ValueError("Expected an ACT checkpoint with a motion head")
@@ -357,7 +364,7 @@ def evaluate_macro(
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
-    first = DiamondSim()
+    first = simulation()
     size = min(batch_size, len(candidates))
     by_seed = {}
 
@@ -379,7 +386,7 @@ def evaluate_macro(
         )
 
     active = [start(first, next(pending))]
-    active.extend(start(DiamondSim(model=first.model), next(pending)) for _ in range(size - 1))
+    active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
     with (
         mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
         ThreadPoolExecutor(max_workers=size) as pool,
@@ -432,7 +439,12 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("checkpoint")
     parser.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     parser.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
-    parser.add_argument("--objective", choices=OBJECTIVES, default="assembly")
+    parser.add_argument(
+        "--objective",
+        choices=OBJECTIVE_STEP_LIMITS,
+        default="assembly",
+        help="compression starts with four randomly staged blue-up cubes",
+    )
     parser.add_argument("--split", choices=("validation", "test"))
     parser.add_argument("--seed-offset", type=int)
     parser.add_argument("--episodes", type=int, default=30)
@@ -449,7 +461,9 @@ def run_cli(args: argparse.Namespace) -> None:
     first_lift = args.objective == "first-lift"
     split = args.split or ("validation" if first_lift else "test")
     offset = args.seed_offset if args.seed_offset is not None else (300 if first_lift else 0)
-    max_steps = args.max_steps if args.max_steps is not None else (600 if first_lift else 2400)
+    max_steps = args.max_steps
+    if max_steps is None:
+        max_steps = OBJECTIVE_STEP_LIMITS[args.objective]
     report = evaluate_macro(
         args.checkpoint,
         args.device,
