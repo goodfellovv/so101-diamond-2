@@ -1,0 +1,60 @@
+"""Record native LeRobot metrics and completed checkpoints without an external tracker."""
+
+import json
+import logging
+import math
+import sys
+from pathlib import Path
+
+
+def write_json(path: Path, value: object) -> None:
+    pending = path.with_name(f".{path.name}.partial")
+    pending.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    pending.replace(path)
+
+
+def main(output: Path) -> None:
+    from lerobot.scripts import lerobot_train
+    from lerobot.utils.logging_utils import MetricsTracker
+
+    from so101_diamond import configuration_diamond_act  # noqa: F401
+
+    log_factory = logging.getLogRecordFactory()
+    update_last = lerobot_train.update_last_checkpoint
+    samples = []
+    checkpoints = []
+
+    def record(*args, **kwargs):
+        entry = log_factory(*args, **kwargs)
+        if isinstance(entry.msg, MetricsTracker):
+            metrics = entry.msg.to_dict()
+            if "loss" in metrics and (not samples or metrics["steps"] > samples[-1]["steps"]):
+                samples.append({
+                    key: value if math.isfinite(value) else None
+                    for key, value in metrics.items()
+                })
+                write_json(output / "loss.json", samples)
+        return entry
+
+    def checkpoint_ready(path: Path) -> None:
+        update_last(path)
+        weights = path / "pretrained_model" / "model.safetensors"
+        metadata = path / "training_state" / "training_step.json"
+        if weights.stat().st_size == 0 or json.loads(metadata.read_text())["step"] != int(path.name):
+            raise RuntimeError(f"Incomplete training checkpoint {path}")
+        checkpoints.append(str(path.relative_to(output)))
+        write_json(output / "checkpoints.json", checkpoints)
+
+    write_json(output / "loss.json", samples)
+    write_json(output / "checkpoints.json", checkpoints)
+    logging.setLogRecordFactory(record)
+    lerobot_train.update_last_checkpoint = checkpoint_ready
+    try:
+        lerobot_train.main()
+    finally:
+        logging.setLogRecordFactory(log_factory)
+        lerobot_train.update_last_checkpoint = update_last
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv.pop(1)))
