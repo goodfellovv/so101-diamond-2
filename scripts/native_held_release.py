@@ -423,7 +423,10 @@ def _evaluate_fixture(sim, manifest, row, actors, args) -> dict:
         for state in start.joint_history:
             history.advance(state)
         prefix = SimpleNamespace(
-            sim=sim, history=history, motion_prehistory=lambda _: start.motion_prehistory
+            sim=sim,
+            history=history,
+            motion_prehistory=lambda _: start.motion_prehistory,
+            _staged=probe._staged,
         )
         continuation = _run_case(
             policy, preprocess, prefix, cube, occupied, row["seed"], row["group"], args
