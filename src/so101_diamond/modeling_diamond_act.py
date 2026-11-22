@@ -41,7 +41,12 @@ from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
-from .turn_frame import TURN_FRAME_CLASSES, TurnFrameAnchor
+from .turn_frame import (
+    TURN_FRAME_CLASSES,
+    TURN_FRAME_RESIDUAL_SIZE,
+    TurnFrameAnchor,
+    split_turn_outputs,
+)
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 
@@ -191,6 +196,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size = MOTION_ROLE_COUNT * (output_size + 1)
             if config.use_turn_frame_anchor:
                 output_size += TURN_FRAME_CLASSES
+            if config.use_turn_frame_residual:
+                output_size += TURN_FRAME_RESIDUAL_SIZE
             self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
@@ -433,14 +440,16 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        turn_residual = None
         if self.turn_frame is not None:
-            command, turn_logits = (
-                command[..., :-TURN_FRAME_CLASSES],
-                command[..., -TURN_FRAME_CLASSES:],
+            command, turn_logits, turn_residual = split_turn_outputs(
+                command, with_residual=self.config.use_turn_frame_residual
             )
+            turn = target[..., MOTION_ROLE_INDEX].long() == TURN_MOTION_ROLE
         if self.config.use_phase_motion_heads:
             roles = target[..., MOTION_ROLE_INDEX].long()
             command, role_logits = _select_phase_motion(command, roles)
+        raw_orientation = command[..., 11:17]
         anchor_loss = command.new_zeros(())
         placement_active = None
         if self.motion_anchors is not None:
@@ -465,12 +474,15 @@ class DiamondACTPolicy(ACTPolicy):
             command, grasp_frame_target = self.grasp_frame(
                 command, poses, target, suppress=placement_active
             )
-        if self.turn_frame is not None:
+        if self.turn_frame is not None and turn_residual is None:
             command = self.turn_frame(command, turn_logits)
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
         center = errors[..., 8:11].mean(-1) * 2
         orientation = errors[..., 11:17].mean(-1)
+        if turn_residual is not None:
+            raw_error = (raw_orientation - target[..., 11:17]).abs().mean(-1)
+            orientation = torch.where(turn, raw_error, orientation)
         pose_error = center + orientation
         if self.motion_anchors is not None:
             joint_motion = pose_error + 2 * errors[..., 2]
@@ -509,7 +521,6 @@ class DiamondACTPolicy(ACTPolicy):
                 ((role_logits.argmax(-1) == roles) * weight).sum() / count
             ).item()
         if self.turn_frame is not None:
-            turn = target[..., MOTION_ROLE_INDEX].long() == TURN_MOTION_ROLE
             turn_target = self.turn_frame.labels(target, turn)
             turn_errors = F.cross_entropy(
                 turn_logits.transpose(1, 2), turn_target, reduction="none"
@@ -517,6 +528,17 @@ class DiamondACTPolicy(ACTPolicy):
             turn_loss = (turn_errors * weight).sum() / count
             loss = loss + 0.25 * turn_loss
             stats["motion_turn_frame_loss"] = turn_loss.detach().item()
+            if turn_residual is not None:
+                residual_target = self.turn_frame.residual_targets(target, turn_target)
+                residual_error = F.smooth_l1_loss(
+                    turn_residual, residual_target, beta=0.035, reduction="none"
+                ).mean(-1)
+                residual_weight = weight * (turn_target != 0)
+                turn_residual_loss = (
+                    residual_error * residual_weight
+                ).sum() / residual_weight.sum().clamp_min(1)
+                loss = loss + turn_residual_loss
+                stats["motion_turn_frame_residual_loss"] = turn_residual_loss.detach().item()
         if self.config.use_held_placement_yaw_anchor:
             loss = loss + 0.25 * (gate_loss + residual_loss)
             stats["motion_placement_yaw_gate_loss"] = gate_loss.detach().item()
@@ -568,9 +590,8 @@ class DiamondACTPolicy(ACTPolicy):
             }
         )
         if self.turn_frame is not None:
-            output, turn_logits = (
-                output[..., :-TURN_FRAME_CLASSES],
-                output[..., -TURN_FRAME_CLASSES:],
+            output, turn_logits, turn_residual = split_turn_outputs(
+                output, with_residual=self.config.use_turn_frame_residual
             )
         if self.config.use_phase_motion_heads:
             output, _ = _select_phase_motion(output)
@@ -593,7 +614,7 @@ class DiamondACTPolicy(ACTPolicy):
             output, _ = self.grasp_frame(output, poses, suppress=placement_active)
         if self.turn_frame is not None:
             # The station frame takes precedence over grasp and placement corrections.
-            output = self.turn_frame(output, turn_logits)
+            output = self.turn_frame(output, turn_logits, turn_residual)
         return output, poses, None if target_logits is None else target_logits[1]
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:

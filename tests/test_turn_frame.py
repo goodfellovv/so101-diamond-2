@@ -1,11 +1,14 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 import numpy as np
 import torch
+from safetensors.torch import load_file, save_file
 from scipy.spatial.transform import Rotation
 
+from scripts.init_turn_head import extend_head
 from so101_diamond.expert import gripper_frame
 from so101_diamond.macro_targets import TURN_MOTION_ROLE, MacroTargets
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE, MOTION_ROLE_INDEX
@@ -63,6 +66,74 @@ class TurnFrameTest(TestCase):
         self.assertTrue(torch.equal(output[..., :11], commands[..., :11]))
         self.assertTrue(torch.equal(output[..., 17:], commands[..., 17:]))
         torch.testing.assert_close(output[0, 0, 11:17], model.frames[0, :2].flatten())
+
+    def test_residual_recovers_exact_fk_frame_in_the_world_rotation_convention(self):
+        model = TurnFrameAnchor(SHOULDER_XY)
+        rotvec = np.array([0.073, -0.065, 0.104])
+        delta = Rotation.from_rotvec(rotvec).as_matrix()
+        target_frame = delta @ model.frames[4].numpy().T
+        target = torch.zeros(1, 1, MOTION_OUTPUT_SIZE)
+        target[..., 8:10] = model.center
+        target[..., 11:17] = torch.tensor(target_frame.T[:2].flatten())
+        classes = model.labels(target, torch.ones(1, 1, dtype=torch.bool))
+        self.assertEqual(classes.item(), 5)
+        residual = model.residual_targets(target, classes)
+        expected = rotvec * np.sin(np.linalg.norm(rotvec)) / np.linalg.norm(rotvec)
+        torch.testing.assert_close(residual[0, 0], torch.tensor(expected, dtype=torch.float32))
+
+        commands = target.clone()
+        commands[..., 11:17] = 0
+        logits = torch.nn.functional.one_hot(classes, TURN_FRAME_CLASSES).float()
+        result = model(commands, logits, residual)
+        torch.testing.assert_close(result, target, atol=1e-6, rtol=1e-6)
+
+    def test_residual_caps_rotation_and_preserves_free_and_away_outputs(self):
+        model = TurnFrameAnchor(SHOULDER_XY)
+        commands = torch.arange(3 * MOTION_OUTPUT_SIZE, dtype=torch.float32).reshape(1, 3, -1)
+        commands[0, :2, 8:10] = model.center
+        logits = torch.zeros(1, 3, TURN_FRAME_CLASSES)
+        logits[0, [0, 2], 1] = 1
+        residual = torch.zeros(1, 3, 3)
+        zero_residual = model(commands, logits, residual)
+        torch.testing.assert_close(zero_residual, model(commands, logits))
+        residual[..., 1] = -999
+        bounded = model(commands, logits, residual)
+        expected = (
+            Rotation.from_euler("y", -25, degrees=True).as_matrix() @ model.frames[0].numpy().T
+        )
+        torch.testing.assert_close(
+            bounded[0, 0, 11:17], torch.tensor(expected.T[:2].flatten(), dtype=torch.float32)
+        )
+        self.assertTrue(torch.equal(bounded[:, 1:], commands[:, 1:]))
+
+    def test_warmstart_copies_existing_rows_and_initializes_the_missing_outputs(self):
+        with TemporaryDirectory() as directory:
+            for has_turn, width in ((False, 35), (True, 187)):
+                with self.subTest(has_turn=has_turn):
+                    source = Path(directory) / f"source-{width}"
+                    destination = Path(directory) / f"target-{width}"
+                    source.mkdir()
+                    config = {"use_spatial_motions": True, "use_turn_frame_anchor": has_turn}
+                    (source / "config.json").write_text(json.dumps(config))
+                    weight = torch.arange(width * 4, dtype=torch.float32).reshape(width, 4)
+                    bias = torch.arange(width, dtype=torch.float32)
+                    save_file(
+                        {"model.action_head.weight": weight, "model.action_head.bias": bias},
+                        source / "model.safetensors",
+                    )
+                    extend_head(source, destination, residual=True)
+
+                    updated = load_file(destination / "model.safetensors")
+                    out_w = updated["model.action_head.weight"]
+                    out_b = updated["model.action_head.bias"]
+                    torch.testing.assert_close(out_w[:width], weight)
+                    torch.testing.assert_close(out_b[:width], bias)
+                    extra = [0.0] * 3 if has_turn else [0.0] + [-4.0] * 6 + [0.0] * 3
+                    torch.testing.assert_close(out_w[width:], torch.zeros(len(extra), 4))
+                    torch.testing.assert_close(out_b[width:], torch.tensor(extra))
+                    settings = json.loads((destination / "config.json").read_text())
+                    self.assertTrue(settings["use_turn_frame_anchor"])
+                    self.assertTrue(settings["use_turn_frame_residual"])
 
     def test_macro_start_turn_label_excludes_nested_pick_and_stays_out_of_history(self):
         model = TurnFrameAnchor(SHOULDER_XY)
