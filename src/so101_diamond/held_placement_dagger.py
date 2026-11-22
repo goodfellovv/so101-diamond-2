@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .expert import RELEASE, ExpertFailure
-from .held_placement_demo import collect
+from .held_placement_demo import _held_snapshot, collect
 from .held_placement_eval import MAX_STEPS, _cube_contacts, _PlacementRollout, _PlacementScore
 from .joint_history import JOINT_HISTORY
 from .learning import _load_act
@@ -26,6 +26,10 @@ class _DaggerRollout(_PlacementRollout):
     def _step_success(self, assembly_succeeded):
         self.lift_score.observe(self.sim)
         return super()._step_success(assembly_succeeded)
+
+
+def _vacant_distances(probe, position, vacant):
+    return sorted((np.linalg.norm(position[:2] - probe._staging_xy(slot)), slot) for slot in vacant)
 
 
 def _held_candidate(rollout, initial_position, initial_rotation):
@@ -51,9 +55,7 @@ def _held_candidate(rollout, initial_position, initial_rotation):
         return None
     if staged_assignments(probe) != score.occupied:
         return None
-    distances = sorted(
-        (np.linalg.norm(position[:2] - probe._staging_xy(slot)), slot) for slot in score.vacant
-    )
+    distances = _vacant_distances(probe, position, score.vacant)
     near = distances[0][0] <= NEAR_SLOT_M
     key = (*np.rint(position / 0.005), *np.rint(rotation.as_rotvec() / MIN_ROTATION_RAD))
     return key, bool(near), tuple(slot for _, slot in distances)
@@ -93,6 +95,11 @@ def _sampler(args):
         rollout.motion_history.records[:] = prefix.motion_prehistory(rollout.controller)
         position = sim.cube_positions[cube].copy()
         rotation = sim.cube_rotations[cube]
+        hard_start = None
+        if args.include_hard_start:
+            start = _held_snapshot(prefix, "held_dagger_hard_start", occupied)
+            distances = _vacant_distances(prefix, position, rollout.placement_score.vacant)
+            hard_start = start, tuple(slot for _, slot in distances)
         policy.reset()
         candidates = {}
 
@@ -120,10 +127,13 @@ def _sampler(args):
             if (result := rollout.run_predictions(actions[0])) is not None:
                 if result["success"]:
                     raise ExpertFailure("policy_completed")
-                if not candidates:
-                    raise ExpertFailure("no_meaningful_held_query_boundary")
                 ranked = sorted(candidates.values(), key=lambda row: row[0], reverse=True)
-                return [(start, slots) for _, start, slots in ranked[:CANDIDATES_PER_ROLLOUT]]
+                starts = [(start, slots) for _, start, slots in ranked[:CANDIDATES_PER_ROLLOUT]]
+                if hard_start is not None:
+                    starts.append(hard_start)
+                if not starts:
+                    raise ExpertFailure("no_meaningful_held_query_boundary")
+                return starts
 
     return sample
 
@@ -137,6 +147,11 @@ def main() -> None:
     parser.add_argument("--attempts-per-stratum", type=int, default=500)
     parser.add_argument("--prefix-steps", type=int, default=MAX_STEPS)
     parser.add_argument("--motions-per-query", type=int, default=3)
+    parser.add_argument(
+        "--include-hard-start",
+        action="store_true",
+        help="Try the original held start last after a failed ACT rollout",
+    )
     parser.add_argument("--recover-gripper", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
         "--recover-upward-line", action=argparse.BooleanOptionalAction, default=True
