@@ -174,6 +174,7 @@ class _MacroRollout(_Rollout):
         protect_staged_grasps: bool = False,
         audit_staged_grasps: bool = False,
         staged_release_gate: str = "off",
+        record_executed_motion_duration: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -209,6 +210,9 @@ class _MacroRollout(_Rollout):
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
+        self.record_executed_motion_duration = record_executed_motion_duration
+        self.motion_history_duration_updates = 0
+        self.motion_history_added_ticks = 0
         self.macros = 0
         self.controller_failures = 0
         self.gripper_recoveries = 0
@@ -518,6 +522,13 @@ class _MacroRollout(_Rollout):
                 raise
         self._sample_progress()
         if self.motion_history is not None:
+            if self.record_executed_motion_duration and isinstance(motion, PoseMove):
+                # PoseMove execution can extend interpolation to enforce joint speed.
+                steps = self.steps - before - motion.settle
+                if steps != motion.steps:
+                    self.motion_history_duration_updates += 1
+                    self.motion_history_added_ticks += steps - motion.steps
+                    motion = replace(motion, steps=steps)
             self.motion_history.append(motion)
 
     def _record_recovery_motion(self, *, rejected: bool) -> None:
@@ -550,6 +561,11 @@ class _MacroRollout(_Rollout):
                 result["first_staged_grasp_candidate_step"] = self.first_staged_grasp_candidate
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
+            if self.record_executed_motion_duration:
+                result.update(
+                    motion_history_duration_updates=self.motion_history_duration_updates,
+                    motion_history_added_ticks=self.motion_history_added_ticks,
+                )
             if self.first_lift_only:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
@@ -1087,6 +1103,7 @@ def evaluate_macro(
     protect_staged_grasps: bool = False,
     audit_staged_grasps: bool = False,
     staged_release_gate: str = "off",
+    record_executed_motion_duration: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -1214,6 +1231,8 @@ def evaluate_macro(
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
+    if record_executed_motion_duration and not (spatial and use_motion_history):
+        raise ValueError("Executed motion duration requires spatial motion history")
     if staged_grasp_diagnostics and not spatial:
         raise ValueError("Staged grasp protection and audit require a spatial motion policy")
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
@@ -1356,6 +1375,7 @@ def evaluate_macro(
             protect_staged_grasps=protect_staged_grasps,
             audit_staged_grasps=audit_staged_grasps,
             staged_release_gate=staged_release_gate,
+            record_executed_motion_duration=record_executed_motion_duration,
         )
         if placement is not None:
             rollout.placement_routing = PlacementRouting()
@@ -1623,6 +1643,19 @@ def evaluate_macro(
             else {}
         ),
         "recover_gripper": recover_gripper,
+        **(
+            {
+                "record_executed_motion_duration": True,
+                "motion_history_duration_updates": sum(
+                    ep["motion_history_duration_updates"] for ep in episodes
+                ),
+                "motion_history_added_ticks": sum(
+                    ep["motion_history_added_ticks"] for ep in episodes
+                ),
+            }
+            if record_executed_motion_duration
+            else {}
+        ),
         **grasp_report,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
@@ -1770,6 +1803,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument(
+        "--record-executed-motion-duration",
+        action="store_true",
+        help="encode executed interpolation ticks in spatial motion history",
+    )
     parser.add_argument("--protect-staged-grasps", action="store_true")
     parser.add_argument("--audit-staged-grasps", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
@@ -1828,6 +1866,7 @@ def run_cli(args: argparse.Namespace) -> None:
         protect_staged_grasps=args.protect_staged_grasps,
         audit_staged_grasps=args.audit_staged_grasps,
         staged_release_gate=args.staged_release_gate,
+        record_executed_motion_duration=args.record_executed_motion_duration,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
