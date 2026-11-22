@@ -204,11 +204,13 @@ class _MacroRollout(_Rollout):
         self.steps += 1
         if self.history is not None:
             self.history.advance(self.sim.state)
-        lifted = self.lift_score.observe(self.sim)
-        if self.first_lift_only:
-            success = lifted
+        success = self._step_success(success)
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
+
+    def _step_success(self, assembly_succeeded: bool) -> bool:
+        lifted = self.lift_score.observe(self.sim)
+        return lifted if self.first_lift_only else assembly_succeeded
 
     def _sample_progress(self) -> None:
         if self.first_lift_only:
