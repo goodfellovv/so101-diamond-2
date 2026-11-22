@@ -57,7 +57,7 @@ def load_data(path: Path, split: str, device: str, carried, staged):
             or seeds.dtype.kind not in "iu"
             or status.shape != (len(seeds), CUBE_COUNT)
             or not np.isin(status, (-1, 0, 1)).all()
-            or not np.all((status == 1).any(axis=1))
+            or (split == "validation" and not np.all((status == 1).any(axis=1)))
             or joints.shape != (len(seeds), len(JOINTS))
             or joints.dtype != np.float32
             or not np.isfinite(joints).all()
