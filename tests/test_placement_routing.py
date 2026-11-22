@@ -11,6 +11,7 @@ from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
     _load_lift_observer,
+    _load_turn_classifier,
     _MacroRollout,
     _PlacementTimeout,
     _predict_assembly_handoff,
@@ -330,6 +331,57 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(query(0.33), 1)
         self.assertIsNone(route.started_at)
         observer.assert_called_once()
+        second[0].predict_motion_chunk.assert_not_called()
+
+    def test_turn_classifier_is_thresholded_and_replaces_only_eligible_entry(self):
+        rollout = self._rollout()
+        route = rollout.turn_routing = TurnRouting(second_turn_enabled=True)
+        primary = self._primary(_poses(held=True, blue_up=False))
+        primary[0].phase = TaskPhase.PICK
+        first, second = (self._specialist(value) for value in (2, 3))
+        scores = Mock(side_effect=[np.array([0.06, 0, 0, 0.94]), np.array([0.05, 0, 0, 0.95])])
+        with patch("so101_diamond.held_orientation.load_held_orientation", return_value=scores):
+            classifier = _load_turn_classifier("held.safetensors", "cpu", 0.95)
+        observer = Mock(return_value=primary[0].poses)
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+
+        def query(jaw):
+            observation = {
+                "observation.images.overhead": frame,
+                "observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32),
+            }
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                turn=first,
+                second_turn=second,
+                turn_observer=observer,
+                turn_classifier=classifier,
+            )[0, 0, 0]
+
+        self.assertEqual(query(0.20), 1)
+        primary[0].phase = TaskPhase.TURN
+        self.assertEqual(query(0.33), 1)
+        rollout._read_pinch.return_value = np.array([0.23, 0, 0.034])
+        self.assertEqual(query(0.20), 1)
+        rollout._read_pinch.return_value = PINCH
+        route.retry_at = 10
+        self.assertEqual(query(0.20), 1)
+        scores.assert_not_called()
+
+        rollout.steps = 10
+        self.assertEqual(query(0.20), 1)
+        primary[0].poses = _poses(held=True, at_turn=True, blue_up=False)
+        self.assertEqual(query(0.20), 2)
+        self.assertEqual(route.started_at, 10)
+        self.assertEqual(query(0.20), 2)
+        self.assertEqual(scores.call_count, 2)
+        self.assertIs(scores.call_args.args[0]["observation.images.overhead"], frame)
+        observer.assert_not_called()
         second[0].predict_motion_chunk.assert_not_called()
 
     def test_late_assembly_requires_three_staged_cubes_and_clearance(self):

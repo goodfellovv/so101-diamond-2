@@ -45,6 +45,7 @@ LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
+TURN_ORIENTATION_THRESHOLD = 0.95
 
 
 def decode_motion(
@@ -468,6 +469,20 @@ def _load_pose_observer(
 _load_lift_observer = _load_pose_observer
 
 
+def _load_turn_classifier(
+    checkpoint: str, device: str, threshold: float
+) -> Callable[[dict[str, np.ndarray]], bool]:
+    from .held_orientation import HeldFace, load_held_orientation
+
+    classify = load_held_orientation(checkpoint, device)
+
+    def accepts(observation: dict[str, np.ndarray]) -> bool:
+        probability = float(classify(observation)[HeldFace.DOWN])
+        return threshold <= probability <= 1
+
+    return accepts
+
+
 def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> None:
     if not callable(getattr(specialist, "predict_motion_chunk", None)) or not all(
         getattr(policy.config, "use_motion_macros", False) for policy in (primary, specialist)
@@ -533,6 +548,7 @@ def _predict_assembly_handoff(
     turn: tuple | None = None,
     second_turn: tuple | None = None,
     turn_observer: Callable[[list[dict]], np.ndarray] | None = None,
+    turn_classifier: Callable[[dict[str, np.ndarray]], bool] | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -667,12 +683,20 @@ def _predict_assembly_handoff(
     elif phases is not None and np.isfinite(phases[0]).all():
         phase = int(phases[0].argmax())
         for route, actor, cadence in routes:
-            entry_estimate = estimate
-            if turn_observer is not None and isinstance(route, TurnRouting):
+            if isinstance(route, TurnRouting) and (
+                turn_classifier is not None or turn_observer is not None
+            ):
                 if not route.can_observe_entry(rollout.steps, phase, pinch, jaw):
                     continue
-                entry_estimate = turn_observer(observations)
-            if route.can_enter(rollout.steps, phase, entry_estimate, pinch, jaw):
+                if turn_classifier is not None:
+                    eligible = turn_classifier(observations[0])
+                else:
+                    eligible = route.can_enter(
+                        rollout.steps, phase, turn_observer(observations), pinch, jaw
+                    )
+            else:
+                eligible = route.can_enter(rollout.steps, phase, estimate, pinch, jaw)
+            if eligible:
                 route.started_at = rollout.steps
                 return _predict_specialist(rollout, observations, actor, cadence)
     if lift is not None and rollout.staged_cadence_step is None and lift.can_enter(rollout.steps):
@@ -715,6 +739,8 @@ def evaluate_macro(
     turn_checkpoint: str | None = None,
     second_turn_checkpoint: str | None = None,
     turn_observer_checkpoint: str | None = None,
+    turn_orientation_classifier: str | None = None,
+    turn_orientation_threshold: float = TURN_ORIENTATION_THRESHOLD,
     turn_motions_per_query: int = 3,
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -768,6 +794,13 @@ def evaluate_macro(
         turn_checkpoint is None or second_turn_checkpoint is None or batch_size != 1
     ):
         raise ValueError("A turn observer requires both turn checkpoints and batch size 1")
+    if turn_orientation_classifier is not None:
+        if turn_checkpoint is None or second_turn_checkpoint is None or batch_size != 1:
+            raise ValueError(
+                "A turn orientation classifier requires both turn actors and batch size 1"
+            )
+        if not 0 < turn_orientation_threshold <= 1:
+            raise ValueError("Turn orientation threshold must be in (0, 1]")
     if lift_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or lift_recovery_motions_per_query < 1
     ):
@@ -809,13 +842,18 @@ def evaluate_macro(
     if lift_observer_checkpoint is not None:
         lift_observer = _load_lift_observer(lift_observer_checkpoint, device, policy)
     turn_observer = None
-    if turn_observer_checkpoint is not None:
+    if turn_observer_checkpoint is not None and turn_orientation_classifier is None:
         if turn_observer_checkpoint == lift_observer_checkpoint:
             turn_observer = lift_observer
         else:
             turn_observer = _load_pose_observer(
                 turn_observer_checkpoint, device, policy, label="turn"
             )
+    turn_classifier = None
+    if turn_orientation_classifier is not None:
+        turn_classifier = _load_turn_classifier(
+            turn_orientation_classifier, device, turn_orientation_threshold
+        )
     placement = None
     if placement_checkpoint is not None:
         placement_policy, placement_preprocess, _ = _load_act(placement_checkpoint, device)
@@ -933,6 +971,7 @@ def evaluate_macro(
                     turn=turn,
                     second_turn=second_turn,
                     turn_observer=turn_observer,
+                    turn_classifier=turn_classifier,
                     turn_motions_per_query=turn_motions_per_query,
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
@@ -1031,7 +1070,15 @@ def evaluate_macro(
         ),
         **(
             {"turn_observer_checkpoint": turn_observer_checkpoint}
-            if turn_observer_checkpoint is not None
+            if turn_observer is not None
+            else {}
+        ),
+        **(
+            {
+                "turn_orientation_classifier": turn_orientation_classifier,
+                "turn_orientation_threshold": turn_orientation_threshold,
+            }
+            if turn_orientation_classifier is not None
             else {}
         ),
         **(
@@ -1117,6 +1164,13 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--second-turn-checkpoint", help="ACT checkpoint after RGB observes a side release"
     )
     parser.add_argument("--turn-observer-checkpoint", help="RGB pose encoder for first turn entry")
+    parser.add_argument(
+        "--turn-orientation-classifier",
+        help="Held orientation safetensors for first turn entry in place of the pose observer",
+    )
+    parser.add_argument(
+        "--turn-orientation-threshold", type=float, default=TURN_ORIENTATION_THRESHOLD
+    )
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
     parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
@@ -1164,6 +1218,8 @@ def run_cli(args: argparse.Namespace) -> None:
         turn_checkpoint=args.turn_checkpoint,
         second_turn_checkpoint=args.second_turn_checkpoint,
         turn_observer_checkpoint=args.turn_observer_checkpoint,
+        turn_orientation_classifier=args.turn_orientation_classifier,
+        turn_orientation_threshold=args.turn_orientation_threshold,
         turn_motions_per_query=args.turn_motions_per_query,
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,
