@@ -111,6 +111,9 @@ def load_adjustment(
             raise ValueError("Expected an RGB+q cubic24 carried-pose checkpoint")
         if int(meta.get("render_size", IMAGE_SIZE)) != IMAGE_SIZE:
             raise ValueError("The pilot requires the native 144-pixel observation size")
+        temperature = float(meta.get("orientation_temperature", "1"))
+        if not 0 < temperature < np.inf:
+            raise ValueError("Carried orientation temperature must be positive and finite")
         geometry_scorer = json.loads(meta.get("geometry_scorer", "false"))
         options = {"geometry_scorer": True} if geometry_scorer else {}
         model = carried_pose.CarriedPose(rotation_classes=True, **options)
@@ -118,6 +121,8 @@ def load_adjustment(
     model.to(device).eval()
     scorer, staged = None, None
     metadata = {"geometry_scorer": geometry_scorer, "render_size": IMAGE_SIZE}
+    if temperature != 1:
+        metadata["orientation_temperature"] = temperature
     if feasibility_path is not None:
         if not geometry_scorer:
             raise ValueError("Slot feasibility requires the geometric 144-pixel carried head")
@@ -132,11 +137,14 @@ def load_adjustment(
             "minimum_transfer_height_m": _MIN_TRANSFER_HEIGHT_M,
         }
     return partial(
-        _new_adjustment, model, device, compensate, scorer, staged, reroute_only=reroute_only
+        _new_adjustment, model, device, compensate, scorer, staged,
+        reroute_only=reroute_only, temperature=temperature,
     ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False):
+def _new_adjustment(
+    model, device, compensate, scorer, staged, *, reroute_only=False, temperature=1.0
+):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -173,7 +181,7 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
         pinch, pinch_frame = model.pinch(joints)
         held, offset, classes = model.heads(model.crop(rgb, pinch), joints)
         held_confidence = held.sigmoid().item()
-        confidence, selected = classes.float().softmax(-1).max(-1)
+        confidence, selected = (classes.float() / temperature).softmax(-1).max(-1)
         class_confidence = confidence.item()
         trace = {
             "held_confidence": held_confidence if np.isfinite(held_confidence) else None,
