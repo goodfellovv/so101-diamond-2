@@ -13,21 +13,22 @@ if [[ -n ${RUNPOD_API_KEY:-} && -n ${RUNPOD_POD_ID:-} ]] && command -v runpodctl
     else
         stop=(runpodctl stop pod "$RUNPOD_POD_ID")
     fi
-    (
-        delay=$(( deadline - $(date +%s) ))
+    setsid /bin/bash -c '
+        delay=$(( $1 - $(date +%s) ))
+        shift
         if (( delay > 0 )); then sleep "$delay"; fi
         for attempt in {1..8}; do
-            if timeout 30s "${stop[@]}" >/dev/null 2>&1; then
-                echo 'stop accepted'
+            if timeout 30s "$@" >/dev/null 2>&1; then
+                echo "stop accepted"
                 exit 0
             fi
-            printf 'stop attempt %s failed\n' "$attempt"
+            printf "stop attempt %s failed\n" "$attempt"
             sleep 15
         done
-    ) </dev/null >>/tmp/so101-guard/stop.log 2>&1 &
+    ' cutoff "$deadline" "${stop[@]}" </dev/null >>/tmp/so101-guard/stop.log 2>&1 &
     printf '%s %s\n' "$deadline" "$!" > /tmp/so101-guard/armed
 else
     echo 'Pod-scoped stop credential or runpodctl unavailable' > /tmp/so101-guard/error
 fi
 
-exec /start.sh
+if [[ ${SO101_ONLY_ARM:-0} != 1 ]]; then exec /start.sh; fi
