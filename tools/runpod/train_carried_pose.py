@@ -174,7 +174,7 @@ def _validation_seeds(seeds, fraction, seed):
     return set(rank[:count])
 
 
-def _load(model, args):
+def _load(model, args, *, expected_validation_split=None):
     with np.load(args.labels, allow_pickle=False) as labels:
         records, offset = _reference_records(args.roots, labels)
         bits = labels["contact_bits"]
@@ -191,13 +191,24 @@ def _load(model, args):
         or not np.isfinite(poses).all()
     ):
         raise ValueError("Malformed frame-aligned contact data")
-    chunks = [[], []]
     split = {"train_seeds": [], "validation_seeds": []}
-    for root, offset, stops, seeds in records:
-        states = _reference_states(root, stops)
+    holdouts = []
+    for _, _, _, seeds in records:
         held_out = _validation_seeds(seeds, args.validation_fraction, args.seed)
+        holdouts.append(held_out)
+        for seed in seeds:
+            split["validation_seeds" if seed in held_out else "train_seeds"].append(seed)
+    validation_only = expected_validation_split is not None
+    if validation_only and split != expected_validation_split:
+        raise ValueError("Reconstructed episode split differs from the source model report")
+
+    chunks = {1: []} if validation_only else {0: [], 1: []}
+    for (root, offset, stops, seeds), held_out in zip(records, holdouts, strict=True):
+        states = _reference_states(root, stops)
         indices, carried_all, validation = [], [], []
         for seed, start, stop in zip(seeds, np.r_[0, stops[:-1]], stops, strict=True):
+            if validation_only and seed not in held_out:
+                continue
             sl = slice(offset + start, offset + stop)
             carried = carried_frames(bits[sl], grasped[sl])
             rng = np.random.default_rng([args.seed, seed])
@@ -207,18 +218,23 @@ def _load(model, args):
             indices.extend(start + rows)
             carried_all.extend(carried[rows])
             validation.extend([seed in held_out] * len(rows))
-            split["validation_seeds" if seed in held_out else "train_seeds"].append(seed)
         ids = np.asarray(indices)
         crops, joints = _inputs(root, model, args, ids, states, stops)
         targets = torch.from_numpy(poses[offset + ids])
         carried = torch.from_numpy(np.asarray(carried_all))
         validation = torch.as_tensor(validation)
-        for group, select in enumerate((~validation, validation)):
-            chunks[group].append((crops[select], joints[select], carried[select], targets[select]))
-    datasets = [
-        TensorDataset(*(torch.cat(parts) for parts in zip(*data, strict=True))) for data in chunks
-    ]
-    return *datasets, split
+        for group, data in chunks.items():
+            select = validation if group else ~validation
+            data.append((crops[select], joints[select], carried[select], targets[select]))
+    datasets = {
+        group: TensorDataset(*(torch.cat(parts) for parts in zip(*data, strict=True)))
+        for group, data in chunks.items()
+    }
+    return datasets.get(0), datasets[1], split
+
+
+def _cubic_targets(frames, orientations):
+    return torch.einsum("bij,kij->bk", frames, orientations).argmax(dim=-1)
 
 
 def _loss(model, features, carried, expected):
@@ -231,7 +247,7 @@ def _loss(model, features, carried, expected):
         ).mean(-1)
     else:
         frames = orthonormal_axes(expected[:, 3:]).transpose(-1, -2)
-        closest = torch.einsum("bij,kij->bk", frames, model.orientations).argmax(dim=-1)
+        closest = _cubic_targets(frames, model.orientations)
         orientation_loss = F.cross_entropy(orientation, closest, reduction="none")
         center_loss = F.smooth_l1_loss(
             center_error, torch.zeros_like(center_error), reduction="none"
