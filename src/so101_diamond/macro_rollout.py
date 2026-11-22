@@ -948,19 +948,25 @@ def _predict_assembly_handoff(
         return _predict_specialist(
             rollout, observations, lift_recovery, lift_recovery_motions_per_query
         )
-    if recovery is not None and not (compression_ready or all_staged):
-        if (trigger := recovery.trigger(rollout.steps)) is not None:
+    if not (compression_ready or all_staged):
+        trigger = recovery.trigger(rollout.steps) if recovery is not None else None
+        if midpoint is not None and (
+            trigger is None or (trigger == "rejections" and midpoint.intercept_rejections)
+        ):
+            slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
+            midpoint_trigger = trigger or "stalled"
+            midpoint.rejection_triggers += int(trigger == "rejections")
+            if midpoint.can_enter(rollout.steps, slots, trigger=midpoint_trigger):
+                if recovery is not None and trigger == "rejections":
+                    recovery.rejection_streak = 0
+                midpoint.start(rollout.steps, slots, trigger=midpoint_trigger)
+                return _predict_specialist(
+                    rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
+                )
+        if recovery is not None and trigger is not None:
             recovery.start(rollout.steps, trigger)
             return _predict_specialist(
                 rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
-            )
-
-    if midpoint is not None and not (compression_ready or all_staged):
-        slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
-        if midpoint.can_enter(rollout.steps, slots):
-            midpoint.start(rollout.steps, slots)
-            return _predict_specialist(
-                rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
             )
 
     return _primary_chunk(
@@ -1007,6 +1013,7 @@ def evaluate_macro(
     midpoint_recovery_checkpoint: str | None = None,
     midpoint_recovery_motions_per_query: int = 1,
     midpoint_confirm_gap_ticks: int = 0,
+    midpoint_intercept_rejections: bool = False,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
@@ -1100,6 +1107,10 @@ def evaluate_macro(
         )
     if midpoint_confirm_gap_ticks and midpoint_recovery_checkpoint is None:
         raise ValueError("A midpoint confirmation gap requires a midpoint recovery checkpoint")
+    if midpoint_intercept_rejections and (
+        midpoint_recovery_checkpoint is None or assembly_recovery_checkpoint is None
+    ):
+        raise ValueError("Midpoint rejection interception requires both recovery checkpoints")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -1273,7 +1284,8 @@ def evaluate_macro(
             )
         if midpoint_recovery is not None:
             rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
-                confirm_gap_ticks=midpoint_confirm_gap_ticks
+                confirm_gap_ticks=midpoint_confirm_gap_ticks,
+                intercept_rejections=midpoint_intercept_rejections,
             )
         return rollout
 
@@ -1497,6 +1509,7 @@ def evaluate_macro(
             if midpoint_recovery_checkpoint is not None
             else {}
         ),
+        **({"midpoint_intercept_rejections": True} if midpoint_intercept_rejections else {}),
         **(
             {"assembly_recovery_before_first_stage": True}
             if assembly_recovery_before_first_stage
@@ -1615,6 +1628,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"allow clear RGB confirmations within {MIDPOINT_CONFIRM_MAX_GAP_TICKS} ticks",
     )
     parser.add_argument(
+        "--midpoint-intercept-rejections",
+        action="store_true",
+        help="route new broad recovery rejections to midpoint ACT with clear partial staging",
+    )
+    parser.add_argument(
         "--assembly-recovery-before-first-stage",
         action="store_true",
         help="Route stalls to recovery only until RGB observes the first staged cube",
@@ -1674,6 +1692,7 @@ def run_cli(args: argparse.Namespace) -> None:
         midpoint_recovery_checkpoint=args.midpoint_recovery_checkpoint,
         midpoint_recovery_motions_per_query=args.midpoint_recovery_motions_per_query,
         midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,
+        midpoint_intercept_rejections=args.midpoint_intercept_rejections,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,

@@ -410,6 +410,7 @@ class MidpointRecoveryRouting(_TimedRouting):
     name = "midpoint_recovery"
     tick_limit = MIDPOINT_RECOVERY_TICK_LIMIT
     confirm_gap_ticks: int = 0
+    intercept_rejections: bool = False
     previous_slots: frozenset[int] | None = None
     previous_step: int = -1
     confirmed_slots: frozenset[int] = frozenset()
@@ -420,6 +421,11 @@ class MidpointRecoveryRouting(_TimedRouting):
     specialist_vetoes: int = 0
     gap_confirmations: int = 0
     gap_handoffs: int = 0
+    rejection_triggers: int = 0
+    rejection_entries: int = 0
+    _entry_trigger: str = "stalled"
+    _previous_unique: bool = False
+    _confirmed_unique: bool = False
     _recent_clear: tuple[int, frozenset[int]] | None = None
     _confirmed_by_gap: bool = False
 
@@ -432,6 +438,8 @@ class MidpointRecoveryRouting(_TimedRouting):
     def veto_specialist(self) -> None:
         self.previous_slots = None
         self._recent_clear = None
+        self._previous_unique = False
+        self._confirmed_unique = False
         self.specialist_vetoes += 1
 
     def _matches_recent_clear(
@@ -475,6 +483,10 @@ class MidpointRecoveryRouting(_TimedRouting):
             step, visible if unique else None, released
         )
         self._confirmed_by_gap = bool(gap_match and not consecutive)
+        self._confirmed_unique = self._confirmed_by_gap or bool(
+            consecutive and unique and self._previous_unique
+        )
+        self._previous_unique = slots is not None and unique
         self.gap_confirmations += int(self._confirmed_by_gap)
         if slots is None or not (consecutive or self._confirmed_by_gap):
             return None
@@ -483,19 +495,26 @@ class MidpointRecoveryRouting(_TimedRouting):
         self.confirmed_slots = slots
         return slots
 
-    def can_enter(self, step: int, slots: frozenset[int] | None) -> bool:
-        return (
-            self.started_at is None
-            and slots is not None
-            and len(slots) in (1, 2)
-            and step >= self.retry_at
-            and step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS
-        )
+    def can_enter(
+        self, step: int, slots: frozenset[int] | None, *, trigger: str = "stalled"
+    ) -> bool:
+        if (
+            self.started_at is not None
+            or slots is None
+            or len(slots) not in (1, 2)
+            or step < self.retry_at
+        ):
+            return False
+        if trigger == "rejections":
+            return self.intercept_rejections and self._confirmed_unique
+        return step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS
 
-    def start(self, step: int, slots: frozenset[int]) -> None:
+    def start(self, step: int, slots: frozenset[int], *, trigger: str = "stalled") -> None:
         self.started_at = step
         self.entry_slots = slots
+        self._entry_trigger = trigger
         self.gap_handoffs += int(self._confirmed_by_gap)
+        self.rejection_entries += int(trigger == "rejections")
 
     def finish(self, step: int, reason: str) -> None:
         super().finish(step, reason)
@@ -503,11 +522,21 @@ class MidpointRecoveryRouting(_TimedRouting):
             entry_slots=sorted(self.entry_slots),
             last_confirmed_slots=sorted(self.confirmed_slots),
         )
+        if self.intercept_rejections:
+            self.intervals[-1]["trigger"] = self._entry_trigger
         self.last_progress_at = step
 
     def report(self, step: int) -> dict:
         return {
             **super().report(step),
+            **(
+                {
+                    "midpoint_recovery_rejection_triggers": self.rejection_triggers,
+                    "midpoint_recovery_rejection_entries": self.rejection_entries,
+                }
+                if self.intercept_rejections
+                else {}
+            ),
             "midpoint_recovery_confirmation": {
                 "clear_reads": self.clear_reads,
                 "blocked_reads": self.blocked_reads,

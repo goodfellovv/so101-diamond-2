@@ -608,6 +608,99 @@ class PlacementRoutingTest(TestCase):
             )
         load.assert_not_called()
 
+    def test_midpoint_intercepts_pending_rejections_and_consumes_the_broad_streak(self):
+        rollout = self._rollout()
+        midpoint_route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+            intercept_rejections=True
+        )
+        broad = rollout.assembly_recovery_routing = AssemblyRecoveryRouting()
+        primary = self._primary(_late_poses((0, 0, 90, 90)))
+        midpoint, broad_actor = (self._specialist(value, count=1) for value in (2, 3))
+        observation = {"observation.state": np.array([0, 0, 0, 0, 0, 0.33], dtype=np.float32)}
+
+        def predict(step):
+            rollout.steps = step
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                assembly_recovery=broad_actor,
+                assembly_recovery_motions_per_query=1,
+                midpoint_recovery=midpoint,
+            )[0, 0, 0]
+
+        self.assertEqual(predict(10), 1)
+        broad.rejection_streak = ASSEMBLY_RECOVERY_REJECTIONS
+        self.assertEqual(predict(11), 2)
+        self.assertEqual(midpoint_route.started_at, 11)
+        self.assertEqual(midpoint_route.entry_slots, frozenset({0, 1}))
+        self.assertEqual(broad.rejection_streak, 0)
+        self.assertIsNone(broad.started_at)
+
+        primary[0].poses = _late_poses((0, 0, 0, 90))
+        self.assertEqual(predict(12), 2)
+        self.assertEqual(predict(13), 1)
+        self.assertEqual(predict(14), 1)
+        report = midpoint_route.report(14)
+        self.assertEqual(report["midpoint_recovery_rejection_triggers"], 1)
+        self.assertEqual(report["midpoint_recovery_rejection_entries"], 1)
+        self.assertEqual(report["midpoint_recovery_intervals"][0]["trigger"], "rejections")
+        self.assertEqual(report["midpoint_recovery_intervals"][0]["reason"], "slot_gain")
+        broad_actor[0].predict_motion_chunk.assert_not_called()
+
+    def test_midpoint_intercept_preserves_broad_for_unconfirmed_or_disabled_entries(self):
+        clear = _late_poses((0, 90, 90, 90))
+        ambiguous = clear.copy()
+        ambiguous[1, :3] = clear[0, :3]
+        held = clear.copy()
+        held[1, :3] = _poses(held=True)[0, :3]
+        tests = (
+            ("disabled", False, clear, clear, 21),
+            ("same-tick", True, clear, clear, 20),
+            ("ambiguous-first", True, ambiguous, clear, 21),
+            ("ambiguous-current", True, clear, ambiguous, 21),
+            ("held-current", True, clear, held, 21),
+        )
+        observation = {"observation.state": np.array([0, 0, 0, 0, 0, 0.33], dtype=np.float32)}
+
+        def predict(step, rollout, primary, midpoint, broad_actor):
+            rollout.steps = step
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                assembly_recovery=broad_actor,
+                assembly_recovery_motions_per_query=1,
+                midpoint_recovery=midpoint,
+            )[0, 0, 0]
+
+        for name, enabled, first, current, next_step in tests:
+            with self.subTest(name=name):
+                rollout = self._rollout()
+                route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+                    intercept_rejections=enabled
+                )
+                broad = rollout.assembly_recovery_routing = AssemblyRecoveryRouting()
+                primary = self._primary(first)
+                midpoint, broad_actor = (self._specialist(value, count=1) for value in (2, 3))
+
+                routing = rollout, primary, midpoint, broad_actor
+                self.assertEqual(predict(20, *routing), 1)
+                primary[0].poses = current
+                broad.rejection_streak = ASSEMBLY_RECOVERY_REJECTIONS
+                self.assertEqual(predict(next_step, *routing), 3)
+                self.assertEqual(broad.started_at, next_step)
+                self.assertIsNone(route.started_at)
+                self.assertEqual(route.rejection_triggers, int(enabled))
+                self.assertEqual(route.rejection_entries, 0)
+                midpoint[0].predict_motion_chunk.assert_not_called()
+
     def test_midpoint_yields_to_compression_on_first_clear_staged_query(self):
         rollout = self._rollout()
         route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
@@ -647,7 +740,10 @@ class PlacementRoutingTest(TestCase):
     def test_midpoint_recovery_is_lower_priority_and_times_out_at_a_servo_tick(self):
         rollout = self._rollout()
         route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
-            previous_slots=frozenset({0}), previous_step=499, confirmed_slots=frozenset({0})
+            intercept_rejections=True,
+            previous_slots=frozenset({0}),
+            previous_step=499,
+            confirmed_slots=frozenset({0}),
         )
         earlier = rollout.assembly_recovery_routing = AssemblyRecoveryRouting(started_at=400)
         rollout.steps = 510
