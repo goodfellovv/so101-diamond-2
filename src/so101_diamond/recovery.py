@@ -226,6 +226,7 @@ def _write_recovery(
     plan: RecoveryPlan,
     *,
     verify: Callable[[DiamondSim], bool] | None = None,
+    use_videos: bool = False,
 ) -> tuple[str, np.ndarray]:
     _restore(sim, start)
     history = JointHistory()
@@ -246,7 +247,11 @@ def _write_recovery(
     if start.motion_prehistory is not None:
         snapshot["motion_prehistory"] = start.motion_prehistory
     np.savez_compressed(root / path, **snapshot)
-    dataset.save_episode()
+    if use_videos:
+        # Encode every staged PNG in order, without the streaming frame-drop queue or a fork.
+        dataset.save_episode(parallel_encoding=False)
+    else:
+        dataset.save_episode()
     return path.as_posix(), contexts
 
 
@@ -286,6 +291,7 @@ def _collect_corrections(
     domain: str,
     motion_options: dict | None = None,
     collection_outcome: str | None = None,
+    use_videos: bool = False,
 ) -> None:
     if (
         not candidates
@@ -330,9 +336,9 @@ def _collect_corrections(
                             "Accepted motion recovery is missing its temporal context"
                         )
                     if dataset is None:
-                        dataset = _create_dataset(root, repo_id)
+                        dataset = _create_dataset(root, repo_id, use_videos=use_videos)
                     snapshot, course = _write_recovery(
-                        sim, dataset, root, len(accepted), start, plan
+                        sim, dataset, root, len(accepted), start, plan, use_videos=use_videos
                     )
                     accepted.append(
                         {

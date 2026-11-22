@@ -78,9 +78,12 @@ def append_corrections(base: Path, output: Path, corrections: list[Path]) -> Non
         raise ValueError("At least one correction dataset is required")
     if any(output.resolve().is_relative_to(source) for source in (base, *corrections)):
         raise ValueError("Output must be outside every source dataset")
-    base_source = source_info(base / "dataset", base / "labels", "motions.npz")
-    provenance = base / TRAINING_SEEDS
-    seeds = set(json.loads(provenance.read_text())) if provenance.is_file() else set()
+    if (base / "meta/info.json").is_file():
+        base_source, seeds = correction_source(base)
+    else:
+        base_source = source_info(base / "dataset", base / "labels", "motions.npz")
+        provenance = base / TRAINING_SEEDS
+        seeds = set(json.loads(provenance.read_text())) if provenance.is_file() else set()
     fixtures = base / "fixtures"
     held_out = {
         episode["seed"]
@@ -106,7 +109,7 @@ def append_corrections(base: Path, output: Path, corrections: list[Path]) -> Non
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", type=Path, help="prepared data directory")
+    parser.add_argument("base", type=Path, help="prepared data or first raw training root")
     parser.add_argument("out", type=Path, help="new or empty output directory")
     parser.add_argument("corrections", type=Path, nargs="+", help="raw training datasets")
     args = parser.parse_args()

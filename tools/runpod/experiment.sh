@@ -34,6 +34,7 @@ SO101_EVAL_WORKERS=2 (concurrent domains, 1 or 2), SO101_CPU_THREADS=1,
 SO101_EVAL_SHARDS_PER_DOMAIN=1 (1 to 3), and SO101_PYTHON=python3.
 Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
 SO101_HELD_POSE_LOSS_WEIGHT and SO101_SINGLE_HELD_PEAK override held-cube perception.
+SO101_VIDEO_BACKEND=pyav selects the decoder for video-backed datasets.
 SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
 SO101_MIDPOINT_TICKS=800, SO101_MIDPOINT_EXIT_POSES=primary,
@@ -84,10 +85,14 @@ train() {
     if [[ -n ${SO101_SINGLE_HELD_PEAK:-} ]]; then
         perception+=(--policy.dense_single_held_peak="$SO101_SINGLE_HELD_PEAK")
     fi
+    local -a video=()
+    if [[ -n ${SO101_VIDEO_BACKEND:-} ]]; then
+        video+=(--dataset.video_backend="$SO101_VIDEO_BACKEND")
+    fi
     cd -- "$checkout"
     "$python" "$here/record_training.py" "$run" \
         --config_path=configs/pose_act_waypoint.json \
-        --dataset.root="$data" --policy.path="$warm" \
+        --dataset.root="$data" "${video[@]}" --policy.path="$warm" \
         --policy.motion_labels_path="$labels/motions.npz" \
         --policy.joint_history_path="$labels/joint-history.npy" \
         --policy.active_phase_labels_path="$labels/active-phases.npy" \
