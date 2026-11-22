@@ -213,18 +213,22 @@ def _plan_recovery(
 
 
 def _write_recovery(
-    sim: DiamondSim, dataset, root: Path, episode: int, start: RecoveryStart, plan: RecoveryPlan
+    sim: DiamondSim,
+    dataset,
+    root: Path,
+    episode: int,
+    start: RecoveryStart,
+    plan: RecoveryPlan,
+    *,
+    verify: Callable[[DiamondSim], bool] | None = None,
 ) -> tuple[str, np.ndarray]:
     _restore(sim, start)
     history = JointHistory()
     for state in start.joint_history:
         history.advance(state)
     contexts = _add_replay_frames(sim, dataset, plan.actions, joint_history=history)
-    if (
-        contexts is None
-        or not sim.succeeded
-        or not np.array_equal(_integration(sim), plan.terminal)
-    ):
+    succeeded = sim.succeeded if verify is None else verify(sim)
+    if contexts is None or not succeeded or not np.array_equal(_integration(sim), plan.terminal):
         raise RuntimeError("Recovery replay diverged from the accepted simulation")
     path = Path("snapshots") / f"episode-{episode:06d}.npz"
     (root / path.parent).mkdir(exist_ok=True)
@@ -239,6 +243,26 @@ def _write_recovery(
     np.savez_compressed(root / path, **snapshot)
     dataset.save_episode()
     return path.as_posix(), contexts
+
+
+def _write_recovery_sidecars(
+    root: Path,
+    episodes: list[dict],
+    plans: list[RecoveryPlan],
+    contexts: list[np.ndarray],
+    motion_prehistory: list[np.ndarray] | None,
+) -> None:
+    recorded = _recorded_actions(root, episodes)
+    if not np.array_equal(recorded, np.concatenate([plan.actions for plan in plans])):
+        raise RuntimeError("Recovery labels disagree with the recorded actuator commands")
+    traced = np.concatenate([plan.labels for plan in plans])
+    _write_labels(root / "waypoints.npy", traced[:, :-2])
+    _write_labels(root / "active-phases.npy", traced[:, -2:].astype(np.int8))
+    _write_labels(root / "joint-history.npy", np.concatenate(contexts))
+    if motion_prehistory is not None:
+        typed = _encode_motions(episodes, recorded, ((plan.actions, plan.spans) for plan in plans))
+        typed["prehistory"] = np.stack(motion_prehistory)
+        _save_motions(root / "macros.npz", typed)
 
 
 type PrefixSampler = Callable[[DiamondSim, int, str, Counter[str]], tuple[list[RecoveryStart], str]]
@@ -275,10 +299,8 @@ def _collect_corrections(
     attempted: Counter[str] = Counter()
     failures: Counter[str] = Counter()
     accepted = []
-    actions = []
-    labels = []
+    plans = []
     contexts = []
-    spans = []
     motion_prehistory = []
     dataset = None
 
@@ -322,10 +344,8 @@ def _collect_corrections(
                     )
                     if trace_motions:
                         accepted[-1]["occupied_slots"] = start.occupied_slots
-                        spans.append(plan.spans)
                         motion_prehistory.append(start.motion_prehistory)
-                    actions.append(plan.actions)
-                    labels.append(plan.labels)
+                    plans.append(plan)
                     contexts.append(course)
                     remaining[name] -= 1
                     print(
@@ -359,19 +379,9 @@ def _collect_corrections(
                 report["motion_rollout"] = motion_options
             (root / "generation.json").write_text(json.dumps(report, indent=2) + "\n")
             if accepted:
-                recorded = _recorded_actions(root, accepted)
-                if not np.array_equal(recorded, np.concatenate(actions)):
-                    raise RuntimeError(
-                        "Recovery labels disagree with the recorded actuator commands"
-                    )
-                traced = np.concatenate(labels)
-                _write_labels(root / "waypoints.npy", traced[:, :-2])
-                _write_labels(root / "active-phases.npy", traced[:, -2:].astype(np.int8))
-                _write_labels(root / "joint-history.npy", np.concatenate(contexts))
-                if trace_motions:
-                    typed = _encode_motions(accepted, recorded, zip(actions, spans, strict=True))
-                    typed["prehistory"] = np.stack(motion_prehistory)
-                    _save_motions(root / "macros.npz", typed)
+                _write_recovery_sidecars(
+                    root, accepted, plans, contexts, motion_prehistory if trace_motions else None
+                )
 
     print(f"{len(accepted)}/{episodes} requested recoveries recorded from {trials} trials")
     if not accepted:

@@ -206,6 +206,9 @@ class Expert:
                     raise
             else:
                 break
+        self._place_held(idx, slot, offset, rotation)
+
+    def _place_held(self, idx: int, slot: int, offset: np.ndarray, rotation: Rotation) -> None:
         desired = self.sim.goal_rotations[slot] * rotation.inv()
         orient = gripper_frame(desired.as_matrix()[:, 0])
         xy = self._staging_xy(slot)

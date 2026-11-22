@@ -12,8 +12,8 @@ from .expert import PICK_ORDER_DIRECTION, Expert, ExpertFailure
 from .joint_history import JointHistory
 from .learning import _load_act, _summary, seeds
 from .macro_rollout import LIFT_HOLD_STEPS, _EpisodeDone, _LiftScore, _MacroRollout, _predict_macros
-from .motion import JointMove, PoseMove
-from .motion_context import HISTORY_COUNT
+from .motion import JointMove, MotionController, PoseMove
+from .motion_context import HISTORY_COUNT, MotionHistory
 from .motion_trace import MotionTracing
 from .partial_demo import staged_assignments
 from .scene import CUBE_COUNT
@@ -95,6 +95,19 @@ class _PlacementPrefix(MotionTracing, Expert):
             raise ExpertFailure("initial_other_cubes_not_free_on_table")
         return cube, target_slot, occupied
 
+    def motion_prehistory(self, controller: MotionController) -> np.ndarray:
+        history = MotionHistory()
+        completed = [
+            span for span in self.spans if span.stop - span.start == span.steps + span.motion.settle
+        ]
+        for span in completed[-HISTORY_COUNT:]:
+            motion = span.motion
+            if isinstance(motion, JointMove):
+                position, frame, gripper = controller.forward_pose(motion.target)
+                motion = PoseMove(position, frame, gripper, motion.steps, motion.settle)
+            history.append(motion)
+        return history.observe()
+
 
 class _PlacementScore:
     def __init__(self, probe: Expert, cube: int, occupied: dict[int, int]) -> None:
@@ -154,17 +167,7 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
     if rollout.history is not None:
         rollout.history = prefix.history
     if rollout.motion_history is not None:
-        completed = [
-            span
-            for span in prefix.spans
-            if span.stop - span.start == span.steps + span.motion.settle
-        ]
-        for span in completed[-HISTORY_COUNT:]:
-            motion = span.motion
-            if isinstance(motion, JointMove):
-                position, frame, gripper = rollout.controller.forward_pose(motion.target)
-                motion = PoseMove(position, frame, gripper, motion.steps, motion.settle)
-            rollout.motion_history.append(motion)
+        rollout.motion_history.records[:] = prefix.motion_prehistory(rollout.controller)
 
     policy.reset()
     while True:
