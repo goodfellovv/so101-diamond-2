@@ -536,6 +536,42 @@ class PlacementRoutingTest(TestCase):
             ],
         )
 
+    def test_midpoint_yields_to_compression_on_first_clear_staged_query(self):
+        rollout = self._rollout()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
+        route.start(500, frozenset({0, 1}))
+        rollout.staged_handoff = {}
+        rollout._check_staged_release = Mock(side_effect=[False, True])
+        rollout.use_staged_cadence = Mock(wraps=rollout.use_staged_cadence)
+        primary = self._primary(_late_poses((0, 0, 0, 0)))
+        midpoint, compression = self._specialist(2, count=1), self._specialist(3)
+
+        def predict(step, jaw):
+            rollout.steps = step
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                midpoint_recovery=midpoint,
+                staged=compression,
+                staged_motions_per_query=3,
+            )[0, 0, 0]
+
+        self.assertEqual(predict(520, 0.20), 2)
+        self.assertIsNone(rollout.staged_cadence_step)
+        self.assertEqual(rollout.use_staged_cadence.call_count, 1)
+        self.assertEqual(predict(530, 0.33), 3)
+        self.assertEqual(rollout.staged_cadence_step, 530)
+        self.assertEqual(rollout.use_staged_cadence.call_count, 2)
+        self.assertIsNone(route.started_at)
+        self.assertEqual(route.intervals[-1]["reason"], "staged")
+        midpoint[0].predict_motion_chunk.assert_called_once()
+        compression[0].predict_motion_chunk.assert_called_once()
+
     def test_midpoint_recovery_is_lower_priority_and_times_out_at_a_servo_tick(self):
         rollout = self._rollout()
         route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(

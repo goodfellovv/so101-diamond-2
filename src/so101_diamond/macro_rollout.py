@@ -887,18 +887,20 @@ def _predict_assembly_handoff(
             )
         route.finish(rollout.steps, "released")
 
-    if midpoint is not None and midpoint.started_at is not None:
-        slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
-        if slots is not None and midpoint.entry_slots < slots:
-            midpoint.finish(rollout.steps, "slot_gain")
-            return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
-        return _predict_specialist(
-            rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
-        )
-
     compression_ready = staged_motions_per_query is not None and rollout.use_staged_cadence(
         estimate
     )
+    if midpoint is not None and midpoint.started_at is not None:
+        if compression_ready:
+            midpoint.finish(rollout.steps, "staged")
+        else:
+            slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
+            if slots is not None and midpoint.entry_slots < slots:
+                midpoint.finish(rollout.steps, "slot_gain")
+                return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
+            return _predict_specialist(
+                rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
+            )
     if recovery is not None and recovery.started_at is not None:
         if compression_ready or all_staged:
             recovery.finish(rollout.steps, "staged")
