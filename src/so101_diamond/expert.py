@@ -359,6 +359,16 @@ class Expert:
         _, grasp, upright, horizontal = min(options, key=lambda item: item[0])
 
         self._pick(idx, pickup, grasp)
+        self._quarter_turn_held(idx, radial, tangent, upright, horizontal)
+
+    def _quarter_turn_held(
+        self,
+        idx: int,
+        radial: np.ndarray,
+        tangent: np.ndarray,
+        upright: Rotation,
+        horizontal: Rotation,
+    ) -> None:
         self._pose(np.r_[TURN_XY, CLEARANCE], upright)
         intermediate = Rotation.from_rotvec(-np.pi / 4 * tangent) * upright
         self._pose(np.r_[TURN_XY, 0.079], intermediate)
