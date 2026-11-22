@@ -23,6 +23,7 @@ from .scene import (
 
 HELD_CUBE_DISTANCE_M = 0.026
 HELD_CUBE_MIN_Z_M = 0.030
+MIN_YAW_JAW_PROJECTION = 0.25
 
 
 class MotionAnchors(nn.Module):
@@ -87,7 +88,7 @@ class MotionAnchors(nn.Module):
 
     def _held_placement_xy(
         self, poses: Tensor, pinch: Tensor, pinch_frame: Tensor
-    ) -> tuple[Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor, Tensor]:
         centers = poses[..., :3].float() * POSITION_SCALE_M + self.pose_origin
         delta = centers - pinch[:, None]
         lifted = (centers[..., 2] >= HELD_CUBE_MIN_Z_M) & torch.isfinite(poses).all(-1)
@@ -105,11 +106,14 @@ class MotionAnchors(nn.Module):
         desired = self.staging_frames @ relative.transpose(-1, -2)[:, None]
         jaw = desired[..., :2, 0]
         valid_frame = cube_axes[..., 2, :].square().sum(-1) > 0.99
-        available = (held & valid_frame)[:, None] & (jaw.square().sum(-1) > 1e-12)
+        jaw_projection = jaw.square().sum(-1)
+        available = (held & valid_frame)[:, None] & (jaw_projection > 1e-12)
         x = F.normalize(jaw, dim=-1, eps=1e-6)
         y = torch.stack((-x[..., 1], x[..., 0]), dim=-1)
         shift = offset[:, None, :1] * x + offset[:, None, 1:2] * y
-        return self.staging_centers - shift, available
+        yaw_valid = available & (jaw_projection >= MIN_YAW_JAW_PROJECTION**2)
+        headings = torch.where(yaw_valid[..., None], x, 0)
+        return self.staging_centers - shift, available, headings
 
     def nearest(self, xy: Tensor, anchors: Tensor, scores: Tensor) -> Tensor:
         distances = torch.cdist(xy.float(), anchors.detach())
@@ -120,6 +124,12 @@ class MotionAnchors(nn.Module):
     def forward(
         self, output: Tensor, poses: Tensor, pinch: Tensor, *, pinch_frame: Tensor | None = None
     ) -> tuple[Tensor, Tensor, Tensor]:
+        command, scores, anchors, _ = self.resolve(output, poses, pinch, pinch_frame=pinch_frame)
+        return command, scores, anchors
+
+    def resolve(
+        self, output: Tensor, poses: Tensor, pinch: Tensor, *, pinch_frame: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor | None]:
         palm = ((pinch[..., :2] - self.origin) / POSITION_SCALE_M).unsqueeze(1)
         cubes = poses[..., :2].float()
         anchors = torch.cat((cubes, palm, self.table.expand(len(poses), -1, -1)), dim=1)
@@ -127,11 +137,12 @@ class MotionAnchors(nn.Module):
             points = self._compression_xy(cubes * POSITION_SCALE_M + self.origin)
             normalized = (points - self.origin) / POSITION_SCALE_M
             anchors = torch.cat((anchors, normalized), dim=1)
+        headings = None
         if self.use_held_placement_anchors:
             if pinch_frame is None:
                 raise ValueError("Held placement anchors require a measured pinch frame")
             with torch.autocast(pinch.device.type, enabled=False):
-                points, available = self._held_placement_xy(
+                points, available, headings = self._held_placement_xy(
                     poses, pinch.float(), pinch_frame.float()
                 )
             anchors = torch.cat((anchors, (points - self.origin) / POSITION_SCALE_M), dim=1)
@@ -146,4 +157,4 @@ class MotionAnchors(nn.Module):
         choice = probabilities + (picked - probabilities).detach()
         xy = (choice[..., None] * anchors[:, None]).sum(-2) + raw[..., 8:10]
         commands = torch.cat((raw[..., :8], xy, raw[..., 10:]), dim=-1)
-        return commands, scores, anchors
+        return commands, scores, anchors, headings

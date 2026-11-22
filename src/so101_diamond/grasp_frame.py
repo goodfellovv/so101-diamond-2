@@ -25,6 +25,16 @@ def orthonormal_axes(frame: Tensor) -> Tensor:
     return torch.stack((x, y, torch.linalg.cross(x, y)), dim=-2)
 
 
+def rotate_frame_yaw(axes: Tensor, jaw: Tensor, heading: Tensor) -> Tensor:
+    """Rotate the first two frame axes around world up."""
+    cosine = (jaw * heading).sum(-1)[..., None, None]
+    sine = (jaw[..., 0] * heading[..., 1] - jaw[..., 1] * heading[..., 0])[..., None, None]
+    xy = axes[..., :2, :2]
+    perpendicular = torch.stack((-xy[..., 1], xy[..., 0]), dim=-1)
+    rotated = cosine * xy + sine * perpendicular
+    return torch.cat((rotated, axes[..., :2, 2:]), dim=-1).flatten(-2)
+
+
 class GraspFrameAnchor(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -58,7 +68,12 @@ class GraspFrameAnchor(nn.Module):
         return axes, candidates, eligible
 
     def forward(
-        self, commands: Tensor, poses: Tensor, target: Tensor | None = None
+        self,
+        commands: Tensor,
+        poses: Tensor,
+        target: Tensor | None = None,
+        *,
+        suppress: Tensor | None = None,
     ) -> tuple[Tensor, Tensor | None]:
         centers = poses[..., :3].float() * POSITION_SCALE_M + self.origin
         cube_axes = orthonormal_axes(poses[..., 3:])
@@ -72,15 +87,12 @@ class GraspFrameAnchor(nn.Module):
         signed = torch.where(match.gather(-1, closest) >= 0, direction, -direction)
 
         # Rotate about world up so the chosen jaw yaw does not change the predicted tilt.
-        cosine = (jaw * signed).sum(-1)[..., None, None]
-        sine = (jaw[..., 0] * signed[..., 1] - jaw[..., 1] * signed[..., 0])[..., None, None]
-        xy = axes[..., :2, :2]
-        perpendicular = torch.stack((-xy[..., 1], xy[..., 0]), dim=-1)
-        rotated = cosine * xy + sine * perpendicular
-        snapped = torch.cat((rotated, axes[..., :2, 2:]), dim=-1).flatten(-2)
+        snapped = rotate_frame_yaw(axes, jaw, signed)
         yaw = commands[..., 11:17]
         corrected = yaw + (snapped - yaw).detach()
         use_anchor = eligible & (commands[..., GRASP_FRAME_INDEX] > 0)
+        if suppress is not None:
+            use_anchor = use_anchor & ~suppress
         frame = torch.where(use_anchor[..., None], corrected, yaw)
         output = torch.cat((commands[..., :11], frame, commands[..., 17:]), dim=-1)
 

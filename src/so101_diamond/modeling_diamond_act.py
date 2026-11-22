@@ -28,9 +28,12 @@ from .motion_context import (
     MOTION_HISTORY,
     MOTION_OUTPUT_SIZE,
     MOTION_ROLE_INDEX,
+    PLACEMENT_YAW_GATE_INDEX,
+    PLACEMENT_YAW_RESIDUAL_INDEX,
     QUERY_BOUNDARY_INDEX,
 )
 from .pinch_kinematics import PinchKinematics
+from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
@@ -267,6 +270,8 @@ class DiamondACTPolicy(ACTPolicy):
                     values[..., GRASP_FRAME_INDEX - 2] = 0
                 if self.config.use_phase_motion_heads:
                     values[..., MOTION_ROLE_INDEX - 2] = 0
+                if self.config.use_held_placement_yaw_anchor:
+                    values[..., PLACEMENT_YAW_GATE_INDEX - 2 : PLACEMENT_YAW_RESIDUAL_INDEX - 1] = 0
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
         target_logits = None
@@ -400,14 +405,22 @@ class DiamondACTPolicy(ACTPolicy):
             roles = target[..., MOTION_ROLE_INDEX].long()
             command, role_logits = _select_phase_motion(command, roles)
         anchor_loss = command.new_zeros(())
+        placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
-            command, scores, anchors = self.motion_anchors(command, poses, pinch, pinch_frame=frame)
+            command, scores, anchors, headings = self.motion_anchors.resolve(
+                command, poses, pinch, pinch_frame=frame
+            )
             nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
             anchor_loss = (ref * weight).sum() / count
+            if self.config.use_held_placement_yaw_anchor:
+                gate_loss, residual_loss = placement_yaw_losses(command, target, anchors, headings)
+                command, placement_active = apply_placement_yaw(command, scores, headings)
         if self.grasp_frame is not None:
-            command, grasp_frame_target = self.grasp_frame(command, poses, target)
+            command, grasp_frame_target = self.grasp_frame(
+                command, poses, target, suppress=placement_active
+            )
         classification = F.cross_entropy(command[..., :2].transpose(1, 2), kind, reduction="none")
         errors = (command - target[..., :-1]).abs()
         center = errors[..., 8:11].mean(-1) * 2
@@ -449,6 +462,10 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_role_accuracy"] = (
                 ((role_logits.argmax(-1) == roles) * weight).sum() / count
             ).item()
+        if self.config.use_held_placement_yaw_anchor:
+            loss = loss + 0.25 * (gate_loss + residual_loss)
+            stats["motion_placement_yaw_gate_loss"] = gate_loss.detach().item()
+            stats["motion_placement_yaw_residual_loss"] = residual_loss.detach().item()
         if self.config.use_learned_query_boundaries:
             query_errors = F.binary_cross_entropy_with_logits(
                 command[..., QUERY_BOUNDARY_INDEX],
@@ -490,11 +507,16 @@ class DiamondACTPolicy(ACTPolicy):
         )
         if self.config.use_phase_motion_heads:
             output, _ = _select_phase_motion(output)
+        placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
-            output, _, _ = self.motion_anchors(output, poses, pinch, pinch_frame=frame)
+            output, scores, _, headings = self.motion_anchors.resolve(
+                output, poses, pinch, pinch_frame=frame
+            )
+            if self.config.use_held_placement_yaw_anchor:
+                output, placement_active = apply_placement_yaw(output, scores, headings)
         if self.grasp_frame is not None:
-            output, _ = self.grasp_frame(output, poses)
+            output, _ = self.grasp_frame(output, poses, suppress=placement_active)
         return output, poses
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
