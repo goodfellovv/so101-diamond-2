@@ -21,7 +21,7 @@ from .motion import (
     MotionFailure,
     PoseMove,
 )
-from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, MotionHistory
+from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
 from .scene import GOAL_XY, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 
@@ -112,6 +112,8 @@ class _MacroRollout(_Rollout):
         use_motion_history: bool,
         spatial: bool = False,
         recover_gripper: bool = False,
+        *,
+        learned_query_boundaries: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -121,6 +123,9 @@ class _MacroRollout(_Rollout):
         self.limit = limit
         self.spatial = spatial
         self.recover_gripper = recover_gripper
+        self.learned_query_boundaries = learned_query_boundaries
+        self.queries = 0
+        self.boundary_refreshes = 0
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -232,6 +237,8 @@ class _MacroRollout(_Rollout):
             result.update(macros=self.macros, controller_failures=self.controller_failures)
             if self.recover_gripper:
                 result["gripper_recoveries"] = self.gripper_recoveries
+            if self.learned_query_boundaries:
+                result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
@@ -247,7 +254,8 @@ class _MacroRollout(_Rollout):
         return None
 
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
-        for prediction in predictions:
+        self.queries += 1
+        for index, prediction in enumerate(predictions):
             failures = self.controller_failures
             recoveries = self.gripper_recoveries
             result = self.run_motion(prediction)
@@ -258,6 +266,13 @@ class _MacroRollout(_Rollout):
             ):
                 # Reobserve whenever the commanded motion could not be executed as predicted.
                 return result
+            if (
+                self.learned_query_boundaries
+                and index + 1 < len(predictions)
+                and prediction[QUERY_BOUNDARY_INDEX] > 0
+            ):
+                self.boundary_refreshes += 1
+                return None
         return None
 
 
@@ -310,6 +325,7 @@ def evaluate_macro(
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
+    learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if recover_gripper and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
 
@@ -332,6 +348,7 @@ def evaluate_macro(
             use_motion_history,
             spatial,
             recover_gripper,
+            learned_query_boundaries=learned_query_boundaries,
         )
 
     active = [start(first, next(pending))]

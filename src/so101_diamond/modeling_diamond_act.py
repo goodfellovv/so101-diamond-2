@@ -19,7 +19,13 @@ from .dense_pose import DenseCubePoseEncoder
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET
 from .motion_anchors import MotionAnchors
-from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_HISTORY, MOTION_OUTPUT_SIZE
+from .motion_context import (
+    HISTORY_COUNT,
+    HISTORY_WIDTH,
+    MOTION_HISTORY,
+    MOTION_OUTPUT_SIZE,
+    QUERY_BOUNDARY_INDEX,
+)
 from .pinch_kinematics import PinchKinematics
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
@@ -388,12 +394,22 @@ class DiamondACTPolicy(ACTPolicy):
                 command[..., 2:8], target[..., 2:8], joint & (weight > 0)
             )
             loss = command_loss + 0.25 * pinch_loss
-        return loss, {
+        stats = {
             "motion_loss": command_loss.detach().item(),
             "motion_kind_accuracy": (
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
             ).item(),
         }
+        if self.config.use_learned_query_boundaries:
+            query_errors = F.binary_cross_entropy_with_logits(
+                command[..., QUERY_BOUNDARY_INDEX],
+                target[..., QUERY_BOUNDARY_INDEX],
+                reduction="none",
+            )
+            boundary_loss = (query_errors * weight).sum() / count
+            loss = loss + 0.25 * boundary_loss
+            stats["motion_query_boundary_loss"] = boundary_loss.detach().item()
+        return loss, stats
 
     @torch.no_grad()
     def predict_motion_chunk(self, batch: dict[str, Tensor]) -> Tensor:

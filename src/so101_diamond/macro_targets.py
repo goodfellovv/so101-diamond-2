@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_OUTPUT_SIZE
+from .motion_context import HISTORY_COUNT, HISTORY_WIDTH, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX
 from .pinch_kinematics import PinchKinematics
 
 MACRO_TARGET = "diamond.motion_macros"
@@ -20,6 +20,7 @@ class MacroTargets:
         *,
         boundary_priority: bool = False,
         spatial: bool = False,
+        active_phases: np.ndarray | None = None,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -76,6 +77,16 @@ class MacroTargets:
         self.targets[joint, 17] = np.log1p(steps[joint])
         self.targets[:, 18] = np.log1p(settle)
         self.targets[cartesian, 19] = np.log(params[cartesian, 12])
+        self.learned_query_boundaries = active_phases is not None
+        if active_phases is not None:
+            if not spatial or active_phases.shape != (len(self), 2):
+                raise ValueError("Query boundaries require one active cube/phase pair per frame")
+            roles = active_phases[self.start]
+            boundaries = np.ones(n, dtype=np.float32)
+            boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
+                roles[:-1] != roles[1:]
+            ).any(axis=1)
+            self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
         self.steps, self.settle = steps, settle
         self.boundary_priority = boundary_priority
         self.offsets = np.arange(chunk_size)
@@ -115,4 +126,6 @@ class MacroTargets:
             positions = (before_episode + HISTORY_COUNT).clip(0, HISTORY_COUNT - 1)
             prior = self.prehistory[episodes[:, None], positions]
             records = np.where(valid[..., None], records, prior)
+        if self.learned_query_boundaries:
+            records[..., QUERY_BOUNDARY_INDEX] = 0
         return torch.from_numpy(records)

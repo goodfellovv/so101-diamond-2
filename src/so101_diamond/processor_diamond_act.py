@@ -116,11 +116,17 @@ def _use_training_labels(preprocessor, config):
             raise ValueError("Pose memory must cover the same dataset as other sidecars")
     motion_targets = None
     if config.motion_labels_path is not None:
+        boundary_phases = None
+        if getattr(config, "use_learned_query_boundaries", False):
+            if active_phases is None:
+                raise ValueError("Learned query boundaries require aligned active phase labels")
+            boundary_phases = active_phases.numpy()
         motion_targets = MacroTargets(
             config.motion_labels_path,
             config.chunk_size,
             boundary_priority=config.use_motion_history,
             spatial=config.use_spatial_motions,
+            active_phases=boundary_phases,
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

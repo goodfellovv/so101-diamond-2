@@ -150,6 +150,7 @@ def collect_spatial_recovery(
         raise ValueError("Expected a spatial motion ACT checkpoint")
     use_history = getattr(config, "use_joint_history", False)
     use_motion_history = getattr(config, "use_motion_history", False)
+    learned_query_boundaries = getattr(config, "use_learned_query_boundaries", False)
 
     @torch.inference_mode()
     def predict(observation: dict) -> np.ndarray:
@@ -171,6 +172,7 @@ def collect_spatial_recovery(
             True,
             spatial=True,
             recover_gripper=recover_gripper,
+            learned_query_boundaries=learned_query_boundaries,
         )
         return _failed_spatial_prefix(rollout, predict, rejected)
 
@@ -187,6 +189,7 @@ def collect_spatial_recovery(
         motion_options={
             "motions_per_query": motions_per_query,
             "recover_gripper": recover_gripper,
+            "learned_query_boundaries": learned_query_boundaries,
         },
     )
 
