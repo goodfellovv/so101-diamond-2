@@ -10,7 +10,7 @@ import numpy as np
 from .expert import CLOSED, Expert
 from .joint_history import JOINT_HISTORY
 from .learning import _load_act, seeds
-from .macro_rollout import _MacroRollout, _predict_macros
+from .macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macros
 from .motion_context import MOTION_HISTORY
 from .partial_demo import staged_assignments
 from .recovery import (
@@ -71,6 +71,8 @@ def _failed_spatial_prefix(
     rollout: _MacroRollout,
     predict: Callable[[dict], np.ndarray],
     rejected: Counter[str],
+    *,
+    held_recovery: bool = False,
 ) -> tuple[list[RecoveryStart], str]:
     sim = rollout.sim
     history = rollout.history
@@ -80,30 +82,49 @@ def _failed_spatial_prefix(
     initial_arm = sim.state
     probe = Expert(sim)
     starts: dict[tuple[int, ...], RecoveryStart] = {}
+    held_start: RecoveryStart | None = None
     prior_faults = (0, 0, 0)
 
     while True:
         if rollout.steps:
-            if reason := _loose_rejection(sim):
+            held_cube = None
+            if held_recovery:
+                supported = np.flatnonzero(rollout.lift_score.held >= LIFT_HOLD_STEPS)
+                if len(supported) == 1:
+                    held_cube = int(supported[0])
+            if reason := _loose_rejection(sim, held_cube=held_cube):
                 rejected[reason] += 1
             else:
                 occupied = tuple(sorted(staged_assignments(probe)))
-                event = _intervention_event(
-                    rollout, occupied, initial_xy, initial_arm, prior_faults
-                )
-                previous = starts.get(occupied)
-                if event is not None and (
-                    previous is None or EVENT_PRIORITY[event] > EVENT_PRIORITY[previous.event]
-                ):
-                    starts[occupied] = _snapshot(
-                        sim,
-                        history,
-                        rollout.steps,
-                        event,
-                        len(occupied),
-                        occupied_slots=occupied,
-                        motion_prehistory=motion_history.observe(),
+                if held_cube is not None:
+                    if held_start is None or len(occupied) > held_start.staged_count:
+                        held_start = _snapshot(
+                            sim,
+                            history,
+                            rollout.steps,
+                            "held_recovery",
+                            len(occupied),
+                            occupied_slots=occupied,
+                            motion_prehistory=motion_history.observe(),
+                            held_cube=held_cube,
+                        )
+                else:
+                    event = _intervention_event(
+                        rollout, occupied, initial_xy, initial_arm, prior_faults
                     )
+                    previous = starts.get(occupied)
+                    if event is not None and (
+                        previous is None or EVENT_PRIORITY[event] > EVENT_PRIORITY[previous.event]
+                    ):
+                        starts[occupied] = _snapshot(
+                            sim,
+                            history,
+                            rollout.steps,
+                            event,
+                            len(occupied),
+                            occupied_slots=occupied,
+                            motion_prehistory=motion_history.observe(),
+                        )
 
         prior_faults = (
             rollout.controller_failures,
@@ -121,6 +142,8 @@ def _failed_spatial_prefix(
         key=lambda start: (start.staged_count, EVENT_PRIORITY[start.event]),
         reverse=True,
     )
+    if held_start is not None:
+        return [held_start, *ranked[: CANDIDATES_PER_ROLLOUT - 1]], "prefix_limit"
     if not ranked:
         return [], "no_loose_state"
     selected = ranked[:CANDIDATES_PER_ROLLOUT]
@@ -143,6 +166,7 @@ def collect_spatial_recovery(
     motions_per_query: int = 1,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
+    held_recovery: bool = False,
 ) -> None:
     import torch
 
@@ -183,7 +207,7 @@ def collect_spatial_recovery(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
         )
-        return _failed_spatial_prefix(rollout, predict, rejected)
+        return _failed_spatial_prefix(rollout, predict, rejected, held_recovery=held_recovery)
 
     _collect_corrections(
         root,
@@ -200,6 +224,7 @@ def collect_spatial_recovery(
             "recover_gripper": recover_gripper,
             **({"recover_upward_line": True} if recover_upward_line else {}),
             "learned_query_boundaries": learned_query_boundaries,
+            **({"held_recovery": True} if held_recovery else {}),
         },
     )
 
@@ -218,6 +243,7 @@ def main() -> None:
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    parser.add_argument("--held-recovery", action="store_true")
     args = parser.parse_args()
     offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
@@ -232,6 +258,7 @@ def main() -> None:
         motions_per_query=args.motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
+        held_recovery=args.held_recovery,
     )
 
 
