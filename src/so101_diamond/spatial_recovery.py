@@ -21,11 +21,13 @@ from .recovery import (
     _loose_rejection,
     _snapshot,
 )
+from .scene import CUBE_COUNT
 from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
 
 SEED_OFFSETS = {"grid": 670_000, "continuous": 680_000}
 EARLY_SEED_OFFSETS = {"grid": 770_000, "continuous": 780_000}
-EARLY_SEED_BLOCK = 10_000
+BOUNDED_SEED_OFFSETS = {"grid": 810_000, "continuous": 820_000}
+TARGETED_SEED_BLOCK = 10_000
 EVENT_PRIORITY = {
     "stall": 0,
     "post_displacement": 1,
@@ -73,6 +75,9 @@ def _failed_spatial_prefix(
     rollout: _MacroRollout,
     predict: Callable[[dict], np.ndarray],
     rejected: Counter[str],
+    *,
+    min_staged_cubes: int = 0,
+    max_staged_cubes: int = CUBE_COUNT,
 ) -> tuple[list[RecoveryStart], str]:
     sim = rollout.sim
     history = rollout.history
@@ -90,22 +95,25 @@ def _failed_spatial_prefix(
                 rejected[reason] += 1
             else:
                 occupied = tuple(sorted(staged_assignments(probe)))
-                event = _intervention_event(
-                    rollout, occupied, initial_xy, initial_arm, prior_faults
-                )
-                previous = starts.get(occupied)
-                if event is not None and (
-                    previous is None or EVENT_PRIORITY[event] > EVENT_PRIORITY[previous.event]
-                ):
-                    starts[occupied] = _snapshot(
-                        sim,
-                        history,
-                        rollout.steps,
-                        event,
-                        len(occupied),
-                        occupied_slots=occupied,
-                        motion_prehistory=motion_history.observe(),
+                if not min_staged_cubes <= len(occupied) <= max_staged_cubes:
+                    rejected["outside_staged_bounds"] += 1
+                else:
+                    event = _intervention_event(
+                        rollout, occupied, initial_xy, initial_arm, prior_faults
                     )
+                    previous = starts.get(occupied)
+                    if event is not None and (
+                        previous is None or EVENT_PRIORITY[event] > EVENT_PRIORITY[previous.event]
+                    ):
+                        starts[occupied] = _snapshot(
+                            sim,
+                            history,
+                            rollout.steps,
+                            event,
+                            len(occupied),
+                            occupied_slots=occupied,
+                            motion_prehistory=motion_history.observe(),
+                        )
 
         prior_faults = (
             rollout.controller_failures,
@@ -194,6 +202,8 @@ def collect_spatial_recovery(
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     early_stall_after: int | None = None,
+    min_staged_cubes: int = 0,
+    max_staged_cubes: int = CUBE_COUNT,
 ) -> None:
     import torch
 
@@ -201,6 +211,10 @@ def collect_spatial_recovery(
         raise ValueError("Motions per query must be positive")
     if early_stall_after is not None and not 0 < early_stall_after < prefix_steps:
         raise ValueError("The early-stall threshold must be positive and precede the prefix limit")
+    if not 0 <= min_staged_cubes <= max_staged_cubes <= CUBE_COUNT:
+        raise ValueError(f"Require 0 ≤ min staged cubes ≤ max staged cubes ≤ {CUBE_COUNT}")
+    if early_stall_after is not None and min_staged_cubes:
+        raise ValueError("Early-stall recovery requires a zero minimum staged count")
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
     policy, preprocess, _ = _load_act(checkpoint, device)
@@ -212,6 +226,7 @@ def collect_spatial_recovery(
     use_history = getattr(config, "use_joint_history", False)
     use_motion_history = getattr(config, "use_motion_history", False)
     learned_query_boundaries = getattr(config, "use_learned_query_boundaries", False)
+    bounded = min_staged_cubes > 0 or max_staged_cubes < CUBE_COUNT
 
     @torch.inference_mode()
     def predict(observation: dict) -> np.ndarray:
@@ -219,7 +234,7 @@ def collect_spatial_recovery(
             observation.pop(JOINT_HISTORY)
         if not use_motion_history:
             observation.pop(MOTION_HISTORY)
-        if early_stall_after is not None:
+        if early_stall_after is not None or bounded:
             inputs = _macro_inputs(preprocess, [observation])
             commands = policy.predict_motion_chunk(inputs)
             if (
@@ -250,7 +265,13 @@ def collect_spatial_recovery(
         )
         if early_stall_after is not None:
             return _early_stalled_prefix(rollout, predict, rejected, early_stall_after)
-        return _failed_spatial_prefix(rollout, predict, rejected)
+        return _failed_spatial_prefix(
+            rollout,
+            predict,
+            rejected,
+            min_staged_cubes=min_staged_cubes,
+            max_staged_cubes=max_staged_cubes,
+        )
 
     options = {
         "motions_per_query": motions_per_query,
@@ -263,6 +284,13 @@ def collect_spatial_recovery(
             early_stall_after=early_stall_after,
             prefix_steps=prefix_steps,
             max_staged_cubes=0,
+            recover_joint_target=False,
+        )
+    elif bounded:
+        options.update(
+            min_staged_cubes=min_staged_cubes,
+            max_staged_cubes=max_staged_cubes,
+            prefix_steps=prefix_steps,
             recover_joint_target=False,
         )
     _collect_corrections(
@@ -293,17 +321,23 @@ def main() -> None:
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    parser.add_argument("--min-staged-cubes", type=int, default=0)
+    parser.add_argument("--max-staged-cubes", type=int, default=CUBE_COUNT)
     parser.add_argument(
         "--early-stall-after",
         type=int,
         help="earliest loose zero-staged boundary for a prefix with no staging or goal progress",
     )
     args = parser.parse_args()
-    offsets = SEED_OFFSETS if args.early_stall_after is None else EARLY_SEED_OFFSETS
+    offsets = SEED_OFFSETS
+    if args.early_stall_after is not None:
+        offsets = EARLY_SEED_OFFSETS
+    elif args.min_staged_cubes > 0 or args.max_staged_cubes < CUBE_COUNT:
+        offsets = BOUNDED_SEED_OFFSETS
     if (
-        args.early_stall_after is not None
+        offsets is not SEED_OFFSETS
         and args.seed_offset is None
-        and args.max_attempts > EARLY_SEED_BLOCK
+        and args.max_attempts > TARGETED_SEED_BLOCK
     ):
         parser.error("Use an explicit --seed-offset for more than 10000 attempts")
     offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
@@ -320,6 +354,8 @@ def main() -> None:
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         early_stall_after=args.early_stall_after,
+        min_staged_cubes=args.min_staged_cubes,
+        max_staged_cubes=args.max_staged_cubes,
     )
 
 
