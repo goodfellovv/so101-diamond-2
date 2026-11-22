@@ -16,11 +16,15 @@ LIFT_RECOVERY_REJECTIONS = 4
 LIFT_RECOVERY_HEIGHT_M = 0.055
 LIFT_RECOVERY_RADIUS_M = 0.026
 LATE_ASSEMBLY_TICK_LIMIT = 480
-LATE_ASSEMBLY_STAGE_YAW_DEG = 18.0
+ASSEMBLY_RECOVERY_TICK_LIMIT = 800
+ASSEMBLY_RECOVERY_STALL_TICKS = 500
+ASSEMBLY_RECOVERY_REJECTIONS = 4
 SPECIALIST_RETRY_DELAY = 40
 PLACEMENT_RETRY_DELAY = SPECIALIST_RETRY_DELAY
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 STAGED_XY_TOLERANCE_M = 0.011
+STAGED_HEIGHT_TOLERANCE_M = 0.007
+STAGED_YAW_TOLERANCE_DEG = 18.0
 
 
 def _centers(poses: np.ndarray) -> np.ndarray:
@@ -46,24 +50,31 @@ def _blue_status(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return valid, z >= 0.90 * norm
 
 
+def _staging_slot_errors(
+    poses: np.ndarray, centers: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
+    slots = distances.argmin(axis=-1)
+    x_axes = poses[:, 3:5].astype(np.float64)
+    yaw = np.arctan2(x_axes[:, 1], x_axes[:, 0])
+    error = (yaw - GOAL_YAW[slots] + np.pi) % (2 * np.pi) - np.pi
+    return slots, distances[np.arange(len(poses)), slots], np.abs(error)
+
+
 def _staging_alignment(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     if poses.shape != (CUBE_COUNT, POSE_SIZE) or not np.isfinite(poses).all():
         return None
     centers = _centers(poses)
-    if np.any(np.abs(centers[:, 2] - HALF_CUBE) > 0.007):
+    if np.any(np.abs(centers[:, 2] - HALF_CUBE) > STAGED_HEIGHT_TOLERANCE_M):
         return None
     normals = np.cross(poses[:, 3:6], poses[:, 6:9])
     magnitude = np.linalg.norm(normals, axis=-1)
     if np.any((magnitude < 1e-6) | (normals[:, 2] < 0.90 * magnitude)):
         return None
-    distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
-    slots = distances.argmin(axis=-1)
+    slots, distances, yaw_error = _staging_slot_errors(poses, centers)
     if len(np.unique(slots)) != CUBE_COUNT:
         return None
-    x_axes = poses[:, 3:5].astype(np.float64)
-    yaw = np.arctan2(x_axes[:, 1], x_axes[:, 0])
-    error = (yaw - GOAL_YAW[slots] + np.pi) % (2 * np.pi) - np.pi
-    return distances[np.arange(CUBE_COUNT), slots], np.abs(error)
+    return distances, yaw_error
 
 
 def estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None = None) -> bool:
@@ -74,6 +85,24 @@ def estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None
     return not np.any(distances > STAGED_XY_TOLERANCE_M) and (
         yaw_tolerance_deg is None or bool(np.all(yaw_error <= np.deg2rad(yaw_tolerance_deg)))
     )
+
+
+def estimated_staged_count(poses: np.ndarray) -> int:
+    valid_poses = poses[np.isfinite(poses).all(axis=-1)]
+    if not len(valid_poses):
+        return 0
+    centers = _centers(valid_poses)
+    valid, blue_up = _blue_status(valid_poses)
+    resting = np.abs(centers[:, 2] - HALF_CUBE) <= STAGED_HEIGHT_TOLERANCE_M
+    slots, distances, yaw_error = _staging_slot_errors(valid_poses, centers)
+    staged = (
+        valid
+        & blue_up
+        & resting
+        & (distances <= STAGED_XY_TOLERANCE_M)
+        & (yaw_error <= np.deg2rad(STAGED_YAW_TOLERANCE_DEG))
+    )
+    return int(len(np.unique(slots[staged])))
 
 
 @dataclass
@@ -199,7 +228,7 @@ class LateAssemblyRouting(_TimedRouting):
             return False
         distances, yaw_error = alignment
         staged = (distances <= STAGED_XY_TOLERANCE_M) & (
-            yaw_error <= np.deg2rad(LATE_ASSEMBLY_STAGE_YAW_DEG)
+            yaw_error <= np.deg2rad(STAGED_YAW_TOLERANCE_DEG)
         )
         needs_rotation = (distances <= 0.020) & (yaw_error >= np.deg2rad(20))
         return bool(staged.sum() == CUBE_COUNT - 1 and np.all(staged | needs_rotation))
@@ -256,3 +285,46 @@ class LiftRecoveryRouting(_TimedRouting):
             "first_rgb_lift_step": self.first_rgb_lift_step,
             "lift_recovery_height_refreshes": self.height_refreshes,
         }
+
+
+@dataclass
+class AssemblyRecoveryRouting(_TimedRouting):
+    name = "assembly_recovery"
+    tick_limit = ASSEMBLY_RECOVERY_TICK_LIMIT
+    peak_staged: int = 0
+    last_progress_at: int = 0
+    rejection_streak: int = 0
+    started_for: str | None = None
+
+    def observe_progress(self, step: int, poses: np.ndarray) -> int:
+        count = estimated_staged_count(poses)
+        if count > self.peak_staged:
+            self.peak_staged = count
+            self.last_progress_at = step
+        return count
+
+    def record_motion(self, *, rejected: bool) -> None:
+        if self.started_at is None:
+            self.rejection_streak = self.rejection_streak + 1 if rejected else 0
+
+    def trigger(self, step: int) -> str | None:
+        if self.started_at is not None or step < self.retry_at:
+            return None
+        if self.rejection_streak >= ASSEMBLY_RECOVERY_REJECTIONS:
+            return "rejections"
+        if step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS:
+            return "stalled"
+        return None
+
+    def start(self, step: int, trigger: str) -> None:
+        self.started_at = self.last_progress_at = step
+        self.rejection_streak = 0
+        self.started_for = trigger
+
+    def finish(self, step: int, reason: str) -> None:
+        super().finish(step, reason)
+        self.intervals[-1]["trigger"] = self.started_for
+        self.last_progress_at = step
+        self.rejection_streak = 0
+        self.retry_at = step + SPECIALIST_RETRY_DELAY
+        self.started_for = None

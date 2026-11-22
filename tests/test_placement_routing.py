@@ -20,16 +20,20 @@ from so101_diamond.macro_rollout import (
 from so101_diamond.motion import MotionFailure
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import (
+    ASSEMBLY_RECOVERY_STALL_TICKS,
+    ASSEMBLY_RECOVERY_TICK_LIMIT,
     LATE_ASSEMBLY_TICK_LIMIT,
     LIFT_RECOVERY_TICK_LIMIT,
     PLACEMENT_RETRY_DELAY,
     PLACEMENT_TICK_LIMIT,
     SPECIALIST_RETRY_DELAY,
     TURN_TICK_LIMIT,
+    AssemblyRecoveryRouting,
     LateAssemblyRouting,
     LiftRecoveryRouting,
     PlacementRouting,
     TurnRouting,
+    estimated_staged_count,
 )
 from so101_diamond.scene import CUBE_COUNT, GOAL_YAW, HALF_CUBE, TURN_XY
 from so101_diamond.waypoint_labels import TaskPhase
@@ -331,6 +335,78 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(route.retry_at, rollout.steps + SPECIALIST_RETRY_DELAY)
         self.assertEqual(route.report(rollout.steps)["late_assembly_timeouts"], 1)
 
+    def test_general_recovery_counts_distinct_rgb_slots_and_resets_stall_clock(self):
+        poses = _late_poses((0, 0, 0, 90))
+        poses[2] = poses[1]
+        poses[3, 2] += 0.5
+        self.assertEqual(estimated_staged_count(poses), 2)
+        poses[3] = np.nan
+        self.assertEqual(estimated_staged_count(poses), 2)
+
+        route = AssemblyRecoveryRouting()
+        self.assertEqual(route.observe_progress(100, poses), 2)
+        self.assertEqual(route.observe_progress(200, poses), 2)
+        stalled = 100 + ASSEMBLY_RECOVERY_STALL_TICKS
+        self.assertIsNone(route.trigger(stalled - 1))
+        self.assertEqual(route.trigger(stalled), "stalled")
+        route.start(stalled, "stalled")
+        timeout = stalled + ASSEMBLY_RECOVERY_TICK_LIMIT
+        self.assertFalse(route.timed_out(timeout - 1))
+        self.assertTrue(route.timed_out(timeout))
+        route.finish(timeout, "timeout")
+        self.assertIsNone(route.trigger(timeout + ASSEMBLY_RECOVERY_STALL_TICKS - 1))
+        for _ in range(3):
+            route.record_motion(rejected=True)
+        retry_at = timeout + SPECIALIST_RETRY_DELAY
+        self.assertIsNone(route.trigger(retry_at))
+        route.record_motion(rejected=True)
+        self.assertIsNone(route.trigger(retry_at - 1))
+        self.assertEqual(route.trigger(retry_at), "rejections")
+        route.record_motion(rejected=False)
+        self.assertIsNone(route.trigger(retry_at))
+
+    def test_general_recovery_defers_to_first_lift_and_exits_to_compression(self):
+        rollout = self._rollout()
+        route = rollout.assembly_recovery_routing = AssemblyRecoveryRouting(rejection_streak=4)
+        lift_route = rollout.lift_recovery_routing = LiftRecoveryRouting(rejection_streak=4)
+        rollout.staged_yaw_tolerance_deg = 18
+        primary = self._primary(_late_poses((0, 0, 0, 90)))
+        lift, recovery, compression = (self._specialist(value) for value in (2, 3, 4))
+        observation = {"observation.state": np.array([0, 0, 0, 0, 0, 0.33], dtype=np.float32)}
+
+        def query():
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                lift_recovery=lift,
+                lift_recovery_motions_per_query=3,
+                assembly_recovery=recovery,
+                staged=compression,
+                staged_motions_per_query=3,
+            )[0, 0, 0]
+
+        self.assertEqual(query(), 2)
+        self.assertIsNone(route.started_at)
+        rollout.steps = 120
+        lift_route.first_rgb_lift_step = rollout.steps
+        lift_route.finish(rollout.steps, "lifted")
+        self.assertEqual(query(), 3)
+        self.assertEqual(route.started_at, 120)
+        rollout.steps = 180
+        primary[0].poses = _poses(held=True)
+        self.assertEqual(query(), 3)
+        rollout.steps = 280
+        primary[0].poses = _late_poses((0, 0, 0, 0))
+        self.assertEqual(query(), 4)
+        self.assertEqual(
+            route.report(rollout.steps)["assembly_recovery_intervals"],
+            [{"start_step": 120, "end_step": 280, "reason": "staged", "trigger": "rejections"}],
+        )
+
     def test_first_lift_recovery_requires_consecutive_rejections_and_exits_once(self):
         rollout = self._rollout()
         route = rollout.lift_recovery_routing = LiftRecoveryRouting()
@@ -481,6 +557,7 @@ class PlacementRoutingTest(TestCase):
         rollout.turn_routing = None
         rollout.lift_recovery_routing = None
         rollout.late_assembly_routing = None
+        rollout.assembly_recovery_routing = None
         rollout.staged_cadence_step = None
         rollout.staged_yaw_tolerance_deg = None
         rollout.steps = 0

@@ -26,8 +26,9 @@ from .motion import (
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
 from .placement_routing import (
-    LATE_ASSEMBLY_STAGE_YAW_DEG,
+    STAGED_YAW_TOLERANCE_DEG,
     STAGING_CENTERS,
+    AssemblyRecoveryRouting,
     LateAssemblyRouting,
     LiftRecoveryRouting,
     PlacementRouting,
@@ -160,6 +161,7 @@ class _MacroRollout(_Rollout):
         self.turn_routing: TurnRouting | None = None
         self.lift_recovery_routing: LiftRecoveryRouting | None = None
         self.late_assembly_routing: LateAssemblyRouting | None = None
+        self.assembly_recovery_routing: AssemblyRecoveryRouting | None = None
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -207,7 +209,12 @@ class _MacroRollout(_Rollout):
         success = self._step_success(success)
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
-        routes = (self.placement_routing, self.turn_routing, self.late_assembly_routing)
+        routes = (
+            self.placement_routing,
+            self.turn_routing,
+            self.late_assembly_routing,
+            self.assembly_recovery_routing,
+        )
         if any(route is not None and route.timed_out(self.steps) for route in routes):
             raise _SpecialistTimeout
         lift = self.lift_recovery_routing
@@ -293,6 +300,11 @@ class _MacroRollout(_Rollout):
         if self.motion_history is not None:
             self.motion_history.append(motion)
 
+    def _record_recovery_motion(self, *, rejected: bool) -> None:
+        for route in (self.lift_recovery_routing, self.assembly_recovery_routing):
+            if route is not None:
+                route.record_motion(rejected=rejected)
+
     def run_motion(self, prediction: np.ndarray) -> dict | None:
         self.macros += 1
         try:
@@ -300,12 +312,10 @@ class _MacroRollout(_Rollout):
                 self._execute(prediction)
             except (ValueError, MotionFailure):
                 self.controller_failures += 1
-                if self.lift_recovery_routing is not None:
-                    self.lift_recovery_routing.record_motion(rejected=True)
+                self._record_recovery_motion(rejected=True)
                 self._send(self.last_command)
             else:
-                if self.lift_recovery_routing is not None:
-                    self.lift_recovery_routing.record_motion(rejected=False)
+                self._record_recovery_motion(rejected=False)
         except _EpisodeDone as done:
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
@@ -523,6 +533,8 @@ def _predict_assembly_handoff(
     lift_observer: Callable[[list[dict]], np.ndarray] | None = None,
     late_assembly: tuple | None = None,
     late_assembly_motions_per_query: int = 3,
+    assembly_recovery: tuple | None = None,
+    assembly_recovery_motions_per_query: int = 3,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
@@ -534,6 +546,12 @@ def _predict_assembly_handoff(
 
     pinch = rollout._read_pinch()
     jaw = float(observations[0]["observation.state"][-1])
+    recovery = None
+    if assembly_recovery is not None:
+        recovery = rollout.assembly_recovery_routing
+        assert recovery is not None
+        if recovery.timed_out(rollout.steps):
+            recovery.finish(rollout.steps, "timeout")
     late = None
     if late_assembly is not None:
         late = rollout.late_assembly_routing
@@ -596,6 +614,9 @@ def _predict_assembly_handoff(
         *primary, observations, count, with_poses=True, with_phase=bool(routes)
     )
     estimate = poses[0]
+    all_staged = recovery is not None and (
+        recovery.observe_progress(rollout.steps, estimate) == CUBE_COUNT
+    )
     if lift is not None:
         lifted = lift.observe_lift(rollout.steps, estimate, pinch, jaw)
         if lift.started_at is not None:
@@ -612,7 +633,18 @@ def _predict_assembly_handoff(
             )
         route.finish(rollout.steps, "released")
 
-    if staged_motions_per_query is not None and rollout.use_staged_cadence(estimate):
+    compression_ready = staged_motions_per_query is not None and rollout.use_staged_cadence(
+        estimate
+    )
+    if recovery is not None and recovery.started_at is not None:
+        if compression_ready or all_staged:
+            recovery.finish(rollout.steps, "staged")
+        else:
+            return _predict_specialist(
+                rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
+            )
+
+    if compression_ready:
         if late is not None and late.started_at is not None:
             late.finish(rollout.steps, "staged")
         if staged is not None:
@@ -637,6 +669,12 @@ def _predict_assembly_handoff(
         return _predict_specialist(
             rollout, observations, lift_recovery, lift_recovery_motions_per_query
         )
+    if recovery is not None and not (compression_ready or all_staged):
+        if (trigger := recovery.trigger(rollout.steps)) is not None:
+            recovery.start(rollout.steps, trigger)
+            return _predict_specialist(
+                rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
+            )
 
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
@@ -671,6 +709,8 @@ def evaluate_macro(
     lift_observer_checkpoint: str | None = None,
     late_assembly_checkpoint: str | None = None,
     late_assembly_motions_per_query: int = 3,
+    assembly_recovery_checkpoint: str | None = None,
+    assembly_recovery_motions_per_query: int = 3,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -689,7 +729,7 @@ def evaluate_macro(
         if staged_motions_per_query is None:
             staged_motions_per_query = motions_per_query
         if staged_yaw_tolerance_deg is None:
-            staged_yaw_tolerance_deg = LATE_ASSEMBLY_STAGE_YAW_DEG
+            staged_yaw_tolerance_deg = STAGED_YAW_TOLERANCE_DEG
     if staged_motions_per_query is not None and (
         objective != "assembly" or staged_motions_per_query < 1
     ):
@@ -718,6 +758,10 @@ def evaluate_macro(
         raise ValueError("Lift recovery requires assembly, batch size 1 and positive cadence")
     if lift_observer_checkpoint is not None and lift_recovery_checkpoint is None:
         raise ValueError("A lift observer requires a lift-recovery checkpoint")
+    if assembly_recovery_checkpoint is not None and (
+        objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
+    ):
+        raise ValueError("Assembly recovery requires assembly, batch size 1 and positive cadence")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -788,6 +832,15 @@ def evaluate_macro(
         if late_assembly_motions_per_query > late_policy.config.chunk_size:
             raise ValueError("Late assembly cadence exceeds the checkpoint's chunk length")
         late_assembly = late_policy, late_preprocess
+    assembly_recovery = None
+    if assembly_recovery_checkpoint is not None:
+        if not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
+            raise ValueError("Assembly recovery requires RGB pose estimates from the primary ACT")
+        recovery_policy, recovery_preprocess, _ = _load_act(assembly_recovery_checkpoint, device)
+        _validate_staged_policy(policy, recovery_policy, label="assembly recovery")
+        if assembly_recovery_motions_per_query > recovery_policy.config.chunk_size:
+            raise ValueError("Assembly recovery cadence exceeds the checkpoint's chunk length")
+        assembly_recovery = recovery_policy, recovery_preprocess
     specialist = None
     if staged_checkpoint is not None:
         staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
@@ -827,11 +880,17 @@ def evaluate_macro(
             rollout.lift_recovery_routing = LiftRecoveryRouting()
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
+        if assembly_recovery is not None:
+            rollout.assembly_recovery_routing = AssemblyRecoveryRouting()
         return rollout
 
     active = [start(first, next(pending))]
     active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
     max_motions = max(motions_per_query, staged_motions_per_query or motions_per_query)
+    routed = any(
+        actor is not None
+        for actor in (placement, turn, lift_recovery, late_assembly, assembly_recovery)
+    )
     with (
         mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
         ThreadPoolExecutor(max_workers=size) as pool,
@@ -839,7 +898,7 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            if any(actor is not None for actor in (placement, turn, lift_recovery, late_assembly)):
+            if routed:
                 chunks = _predict_assembly_handoff(
                     active[0],
                     observations,
@@ -855,6 +914,8 @@ def evaluate_macro(
                     lift_observer=lift_observer,
                     late_assembly=late_assembly,
                     late_assembly_motions_per_query=late_assembly_motions_per_query,
+                    assembly_recovery=assembly_recovery,
+                    assembly_recovery_motions_per_query=assembly_recovery_motions_per_query,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
                 )
@@ -900,6 +961,8 @@ def evaluate_macro(
                     result.update(rollout.lift_recovery_routing.report(rollout.steps))
                 if rollout.late_assembly_routing is not None:
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
+                if rollout.assembly_recovery_routing is not None:
+                    result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -960,6 +1023,14 @@ def evaluate_macro(
                 "late_assembly_motions_per_query": late_assembly_motions_per_query,
             }
             if late_assembly_checkpoint is not None
+            else {}
+        ),
+        **(
+            {
+                "assembly_recovery_checkpoint": assembly_recovery_checkpoint,
+                "assembly_recovery_motions_per_query": assembly_recovery_motions_per_query,
+            }
+            if assembly_recovery_checkpoint is not None
             else {}
         ),
         **(
@@ -1024,6 +1095,10 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
     parser.add_argument(
+        "--assembly-recovery-checkpoint", help="ACT checkpoint for stalled or rejected assembly"
+    )
+    parser.add_argument("--assembly-recovery-motions-per-query", type=int, default=3)
+    parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
         help="allowed RGB heading error before switching staged cadence",
@@ -1063,6 +1138,8 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_observer_checkpoint=args.lift_observer_checkpoint,
         late_assembly_checkpoint=args.late_assembly_checkpoint,
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
+        assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
+        assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )
