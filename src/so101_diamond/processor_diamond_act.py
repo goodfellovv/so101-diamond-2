@@ -121,6 +121,7 @@ def _use_training_labels(preprocessor, config):
             config.chunk_size,
             boundary_priority=config.use_motion_history,
             spatial=config.use_spatial_motions,
+            joint_fallback=getattr(config, "use_spatial_joint_fallback", False),
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

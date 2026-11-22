@@ -370,6 +370,9 @@ class DiamondACTPolicy(ACTPolicy):
             joint_motion = pose_error + 2 * errors[..., 2]
         else:
             joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
+        if self.config.use_spatial_joint_fallback:
+            fallback_error = (errors[..., 3:8] / self.residual_action_scale[:5]).mean(-1)
+            joint_motion = joint_motion + 0.5 * fallback_error
         joint_motion = joint_motion + 0.15 * errors[..., 17]
         cartesian_motion = pose_error + 0.10 * errors[..., 19]
         command_loss = (

@@ -110,6 +110,8 @@ class _MacroRollout(_Rollout):
         objective: str,
         use_motion_history: bool,
         spatial: bool = False,
+        *,
+        spatial_joint_fallback: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -118,11 +120,13 @@ class _MacroRollout(_Rollout):
         super().__init__(sim, seed, group, history=history)
         self.limit = limit
         self.spatial = spatial
+        self.spatial_joint_fallback = spatial_joint_fallback
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
         self.macros = 0
         self.controller_failures = 0
+        self.joint_fallbacks = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -176,21 +180,44 @@ class _MacroRollout(_Rollout):
         )
         self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
 
+    def _bound_joint_move(self, motion: JointMove) -> JointMove:
+        span = np.max(np.abs(motion.target - self.last_command) / SPEED)
+        minimum_steps = int(np.ceil(span * FPS * 1.5))
+        return JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
+
+    def _execute_joint_fallback(self, prediction: np.ndarray, pose: PoseMove) -> PoseMove:
+        limits = self.sim.limits
+        target = np.clip(np.r_[prediction[3:8], pose.gripper], limits[:, 0], limits[:, 1])
+        motion = self._bound_joint_move(JointMove(target, pose.steps, pose.settle))
+        self.controller.target = self.last_command.astype(float)
+        self.joint_fallbacks += 1
+        self.controller.execute(motion)
+        position, frame, gripper = self.controller.forward_pose(motion.target)
+        return PoseMove(position, frame, gripper, motion.steps, motion.settle)
+
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
-            span = np.max(np.abs(motion.target - self.last_command) / SPEED)
-            minimum_steps = int(np.ceil(span * FPS * 1.5))
-            motion = JointMove(motion.target, max(motion.steps, minimum_steps), motion.settle)
+            motion = self._bound_joint_move(motion)
         elif isinstance(motion, CartesianLine):
             # Bound allocation for malformed predictions before creating interpolation ticks.
             distance = np.linalg.norm(motion.position - self._read_pinch())
             if distance * FPS > max(10_000, remaining) * motion.speed:
                 raise MotionFailure("Predicted Cartesian segment is out of reach")
         self.controller.target = self.last_command.astype(float)
-        self.controller.execute(motion)
+        before = self.steps
+        try:
+            self.controller.execute(motion)
+        except MotionFailure:
+            if (
+                not self.spatial_joint_fallback
+                or not isinstance(motion, PoseMove)
+                or self.steps != before
+            ):
+                raise
+            motion = self._execute_joint_fallback(prediction, motion)
         self._sample_progress()
         if self.motion_history is not None:
             self.motion_history.append(motion)
@@ -207,6 +234,8 @@ class _MacroRollout(_Rollout):
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
             result.update(macros=self.macros, controller_failures=self.controller_failures)
+            if self.spatial_joint_fallback:
+                result["joint_fallbacks"] = self.joint_fallbacks
             if self.first_lift_only:
                 result.update(
                     supported_lift_step=self.steps if done.success else 0,
@@ -223,10 +252,13 @@ class _MacroRollout(_Rollout):
 
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
         for prediction in predictions:
-            failures = self.controller_failures
+            recovery_events = self.controller_failures, self.joint_fallbacks
             result = self.run_motion(prediction)
-            if result is not None or self.controller_failures != failures:
-                # Reobserve after a failed movement rather than queuing another prediction.
+            if result is not None or recovery_events != (
+                self.controller_failures,
+                self.joint_fallbacks,
+            ):
+                # A rejected pose or its fallback requires a fresh observation.
                 return result
         return None
 
@@ -260,6 +292,7 @@ def evaluate_macro(
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
+    spatial_joint_fallback = getattr(policy.config, "use_spatial_joint_fallback", False)
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -271,7 +304,15 @@ def evaluate_macro(
         seed, name = request
         sim.reset(seed, name, domain=domain)
         return _MacroRollout(
-            sim, seed, name, limit, use_history, objective, use_motion_history, spatial
+            sim,
+            seed,
+            name,
+            limit,
+            use_history,
+            objective,
+            use_motion_history,
+            spatial,
+            spatial_joint_fallback=spatial_joint_fallback,
         )
 
     active = [start(first, next(pending))]

@@ -84,3 +84,30 @@ class MotionTargetTest(TestCase):
         np.testing.assert_array_equal(actual[1, 0], before[0, 1])
         np.testing.assert_allclose(actual[1, 1, 2:8], 0.15)
         np.testing.assert_array_equal(actual[2], before[1])
+
+    def test_learned_fallback_supervises_angles_without_changing_spatial_history(self):
+        from so101_diamond.macro_targets import MacroTargets
+
+        joints = np.array([0.1, -0.6, 1.0, 0.7, -0.3, 0.43])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fallback.npz"
+            params = np.zeros((2, 13))
+            params[:, :6] = joints
+            np.savez(
+                path,
+                start=[0, 5],
+                stop=[5, 10],
+                episode_index=[0, 0],
+                kind=[0, 0],
+                steps=[3, 3],
+                settle=[2, 2],
+                params=params,
+            )
+            spatial = MacroTargets(path, 1, spatial=True)
+            learned = MacroTargets(path, 1, spatial=True, joint_fallback=True)
+            frames = torch.tensor([0, 5])
+            np.testing.assert_array_equal(spatial.chunk(frames).numpy()[0, 0, 3:8], np.zeros(5))
+            np.testing.assert_allclose(learned.chunk(frames).numpy()[0, 0, 3:8], joints[:5])
+            np.testing.assert_array_equal(
+                learned.history(frames).numpy(), spatial.history(frames).numpy()
+            )

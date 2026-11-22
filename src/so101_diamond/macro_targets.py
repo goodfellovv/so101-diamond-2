@@ -20,7 +20,11 @@ class MacroTargets:
         *,
         boundary_priority: bool = False,
         spatial: bool = False,
+        joint_fallback: bool = False,
     ) -> None:
+        if joint_fallback and not spatial:
+            raise ValueError("Learned joint fallback requires spatial targets")
+        self.joint_fallback = joint_fallback
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
             self.stop = file["stop"]
@@ -64,6 +68,8 @@ class MacroTargets:
                 joints = torch.from_numpy(params[joint, :6]).float()
                 pos, frame = PinchKinematics()(joints)
             self.targets[joint, 2] = params[joint, 5]
+            if joint_fallback:
+                self.targets[joint, 3:8] = params[joint, :5]
             self.targets[joint, 8:11] = (pos.numpy() - POSITION_ORIGIN_M) / POSITION_SCALE_M
             self.targets[joint, 11:17] = frame[:, :, :2].transpose(1, 2).reshape(-1, 6).numpy()
         else:
@@ -115,4 +121,7 @@ class MacroTargets:
             positions = (before_episode + HISTORY_COUNT).clip(0, HISTORY_COUNT - 1)
             prior = self.prehistory[episodes[:, None], positions]
             records = np.where(valid[..., None], records, prior)
+        if self.joint_fallback:
+            # History represents the completed pose, independent of its execution path.
+            records[..., 3:8] = 0
         return torch.from_numpy(records)
