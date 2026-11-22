@@ -10,7 +10,6 @@ from .joint_history import JOINT_HISTORY
 from .learning import _load_act
 from .macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macros
 from .motion_context import MOTION_HISTORY
-from .placement_routing import PlacementRouting
 from .recovery import _snapshot
 from .sim import PLACEMENT_DOMAINS
 
@@ -81,8 +80,10 @@ def _sampler(args):
                     if rollout.saw_side_release
                     else "no_side_release"
                 )
-            if rollout.side_hold >= LIFT_HOLD_STEPS and PlacementRouting.release_clearance(
-                rollout._read_pinch(), float(sim.state[-1])
+            if (
+                rollout.side_hold >= LIFT_HOLD_STEPS
+                and float(sim.state[-1]) >= 0.28
+                and rollout._read_pinch()[2] >= args.min_pinch_height_mm / 1000
             ):
                 return _snapshot(
                     sim,
@@ -106,6 +107,7 @@ def main():
     parser.add_argument("--attempts-per-stratum", type=int, default=150)
     parser.add_argument("--max-staged", type=int, default=2)
     parser.add_argument("--prefix-steps", type=int, default=320)
+    parser.add_argument("--min-pinch-height-mm", type=float, default=55)
     parser.add_argument("--motions-per-query", type=int, default=3)
     parser.add_argument("--recover-gripper", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
@@ -115,6 +117,8 @@ def main():
     args = parser.parse_args()
     if args.prefix_steps < 1:
         parser.error("Prefix length must be positive")
+    if not 0 <= args.min_pinch_height_mm < float("inf"):
+        parser.error("Minimum pinch height must be finite and nonnegative")
     options = {name: value for name, value in vars(args).items() if name != "root"}
     collect(
         args.root,
