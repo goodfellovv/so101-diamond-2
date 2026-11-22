@@ -23,6 +23,7 @@ NOMINAL_PAD_DISTANCE = 0.034
 PAD_DISTANCE_PER_RADIAN = 0.074
 PICK_ORDER_DIRECTION = np.array([0.646, -0.764])
 COMPRESSION_SIDES = ((1, -1), (1, 1), (0, -1), (0, 1))
+COMPRESSION_MARGIN = 0.003
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 
 
@@ -292,11 +293,11 @@ class Expert:
         self._gripper(float(np.clip(opening, 0.13, 0.45)))
         start = np.r_[GOAL_CENTER, HALF_CUBE + 0.001]
         start[cross_axis] = centers.min() + FIXED_PAD_OFFSET
-        start[axis] = side * (max(side * positions[:, axis]) + pad_distance + 0.003)
+        start[axis] = side * (max(side * positions[:, axis]) + pad_distance + COMPRESSION_MARGIN)
         finish = start.copy()
         goal_extent = abs(GOAL_XY[0, axis] - GOAL_CENTER[axis])
         finish[axis] = GOAL_CENTER[axis] + side * (goal_extent + pad_distance)
-        retreat = 0.003 * side * axes[axis]
+        retreat = COMPRESSION_MARGIN * side * axes[axis]
         self._pose(np.r_[start[:2], CLEARANCE], orientation)
         self._line(start, orientation)
         self._line(finish, orientation, speed=speed)

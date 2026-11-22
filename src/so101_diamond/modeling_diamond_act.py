@@ -165,6 +165,8 @@ class DiamondACTPolicy(ACTPolicy):
             output_size = MOTION_OUTPUT_SIZE
             if config.use_spatial_motions:
                 output_size += MotionAnchors.anchor_count
+            if config.use_compression_anchors:
+                output_size += MotionAnchors.compression_anchor_count
             if config.use_phase_motion_heads:
                 output_size = MOTION_ROLE_COUNT * (output_size + 1)
             self.model.action_head = nn.Linear(head.in_features, output_size)
@@ -195,7 +197,11 @@ class DiamondACTPolicy(ACTPolicy):
         self.pinch_kinematics = (
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
         )
-        self.motion_anchors = MotionAnchors() if config.use_spatial_motions else None
+        self.motion_anchors = None
+        if config.use_spatial_motions:
+            self.motion_anchors = MotionAnchors(
+                use_compression_anchors=config.use_compression_anchors
+            )
         self.grasp_frame = GraspFrameAnchor() if config.use_grasp_frame_anchor else None
         self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
