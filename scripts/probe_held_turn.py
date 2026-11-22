@@ -13,7 +13,6 @@ from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from so101_diamond.expert import ExpertFailure
 from so101_diamond.learning import _load_act, seeds
 from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macro_batch
-from so101_diamond.placement_routing import PlacementRouting
 from so101_diamond.recovery import _restore, _snapshot
 from so101_diamond.scene import HALF_CUBE, TURN_XY
 from so101_diamond.sim import HEIGHT_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
@@ -92,8 +91,8 @@ class _TurnRollout(_MacroRollout):
                 self.second_lift_step = self.steps
 
 
-def _side_release_estimate(poses, pinch, jaw):
-    if not PlacementRouting.release_clearance(pinch, jaw):
+def _side_release_estimate(poses, pinch, jaw, min_height):
+    if not (jaw >= 0.28 and pinch[2] >= min_height):
         return False
     centers = POSITION_ORIGIN_M + POSITION_SCALE_M * poses[:, :3]
     normal = np.cross(poses[:, 3:6], poses[:, 6:9])
@@ -137,7 +136,10 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, second=N
             policy, preprocess, observations, args.motions_per_query, with_poses=second is not None
         )
         if second is not None and _side_release_estimate(
-            poses[0], rollout._read_pinch(), observations[0]["observation.state"][-1]
+            poses[0],
+            rollout._read_pinch(),
+            observations[0]["observation.state"][-1],
+            args.side_switch_height_mm / 1000,
         ):
             policy, preprocess = second
             rollout.learned_query_boundaries = policy.config.use_learned_query_boundaries
@@ -176,6 +178,7 @@ def main():
         action="store_true",
         help="Use geometry until RGB detects a side release at the station, then use turn_selector",
     )
+    parser.add_argument("--side-switch-height-mm", type=float, default=55)
     parser.add_argument(
         "--group", choices=("blue_side", "blue_down"), help="Run one blue orientation"
     )
@@ -187,6 +190,8 @@ def main():
         parser.error("--max-steps must be positive")
     if args.switch_after_side_release and args.group != "blue_down":
         parser.error("An RGB intermediate-turn handoff probe requires --group blue_down")
+    if not 25 <= args.side_switch_height_mm <= 100:
+        parser.error("Side-switch clearance must be within 25–100 mm")
 
     import torch
 
@@ -250,6 +255,8 @@ def main():
     report = dict(checkpoints=checkpoints, max_steps=args.max_steps, strata=strata)
     report["motions_per_query"] = args.motions_per_query
     report["switch_after_side_release"] = args.switch_after_side_release
+    if args.switch_after_side_release:
+        report["side_switch_height_mm"] = args.side_switch_height_mm
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 
