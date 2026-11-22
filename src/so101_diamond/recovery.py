@@ -418,7 +418,7 @@ type PrefixSampler = Callable[[DiamondSim, int, str, Counter[str]], tuple[list[R
 def _collect_corrections(
     root: Path,
     repo_id: str,
-    checkpoint: str,
+    checkpoint: str | None,
     group: str,
     episodes: int,
     candidates: range,
@@ -427,6 +427,7 @@ def _collect_corrections(
     *,
     domain: str,
     motion_options: dict | None = None,
+    collection_outcome: str | None = None,
 ) -> None:
     if (
         not candidates
@@ -440,6 +441,8 @@ def _collect_corrections(
         raise ValueError(f"Recovery output already exists: {root}")
 
     trace_motions = motion_options is not None
+    if collection_outcome is None:
+        collection_outcome = "spatial_dagger_recovery" if trace_motions else "dagger_recovery"
     stage_after_held_turn = bool(motion_options and motion_options.get("stage_after_held_turn"))
     remaining = _group_quotas(group, episodes)
     outcomes: Counter[str] = Counter()
@@ -518,7 +521,7 @@ def _collect_corrections(
             root.mkdir(parents=True, exist_ok=True)
             trials = sum(attempted.values())
             report = {
-                "outcome": "spatial_dagger_recovery" if trace_motions else "dagger_recovery",
+                "outcome": collection_outcome,
                 "checkpoint": checkpoint,
                 "domain": domain,
                 "requested_episodes": episodes,
