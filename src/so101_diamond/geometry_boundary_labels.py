@@ -20,7 +20,7 @@ from .waypoint_labels import TaskPhase
 
 LIFT_EVENT, STAGE_EVENT = 1, 2
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
-GOAL_FRAMES = Rotation.from_euler("z", GOAL_YAW).as_matrix()
+GOAL_FRAMES = Rotation.from_rotvec(GOAL_YAW[:, None] * [0, 0, 1]).as_matrix()
 
 
 def _confirmed(condition: np.ndarray, ticks: int) -> np.ndarray:
