@@ -177,11 +177,14 @@ def collect_spatial_recovery(
     recover_upward_line: bool = False,
     held_recovery: bool = False,
     held_turn_recovery: bool = False,
+    stage_after_held_turn: bool = False,
 ) -> None:
     import torch
 
     if motions_per_query < 1:
         raise ValueError("Motions per query must be positive")
+    if stage_after_held_turn and not held_turn_recovery:
+        raise ValueError("Staging after a held turn requires held turn recovery")
     if root.exists():
         raise ValueError(f"Recovery output already exists: {root}")
     policy, preprocess, _ = _load_act(checkpoint, device)
@@ -242,6 +245,7 @@ def collect_spatial_recovery(
             "learned_query_boundaries": learned_query_boundaries,
             **({"held_recovery": True} if held_recovery else {}),
             **({"held_turn_recovery": True} if held_turn_recovery else {}),
+            **({"stage_after_held_turn": True} if stage_after_held_turn else {}),
         },
     )
 
@@ -262,6 +266,7 @@ def main() -> None:
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--held-recovery", action="store_true")
     parser.add_argument("--held-turn-recovery", action="store_true")
+    parser.add_argument("--stage-after-held-turn", action="store_true")
     args = parser.parse_args()
     offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
     collect_spatial_recovery(
@@ -278,6 +283,7 @@ def main() -> None:
         recover_upward_line=args.recover_upward_line,
         held_recovery=args.held_recovery,
         held_turn_recovery=args.held_turn_recovery,
+        stage_after_held_turn=args.stage_after_held_turn,
     )
 
 
