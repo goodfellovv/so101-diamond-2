@@ -11,6 +11,8 @@ from .waypoint_labels import TaskPhase
 
 PLACEMENT_TICK_LIMIT = 160
 TURN_TICK_LIMIT = 480
+SPECIALIST_HOLD_HEIGHT_M = 0.055
+SPECIALIST_HOLD_RADIUS_M = 0.020
 LIFT_RECOVERY_TICK_LIMIT = 600
 LIFT_RECOVERY_REJECTIONS = 4
 LIFT_RECOVERY_HEIGHT_M = 0.055
@@ -153,10 +155,15 @@ class _SpecialistRouting(_TimedRouting):
     def can_enter(
         self, steps: int, phase: int, poses: np.ndarray, pinch: np.ndarray, jaw: float
     ) -> bool:
-        if steps < self.retry_at or phase != self.task_phase or not jaw <= 0.25:
+        if not self._entry_context(steps, phase, jaw):
             return False
-        near = _near_elevated(poses, pinch, height=0.055, radius=0.020)
+        near = _near_elevated(
+            poses, pinch, height=SPECIALIST_HOLD_HEIGHT_M, radius=SPECIALIST_HOLD_RADIUS_M
+        )
         return bool(np.any(near & self._matches_orientation(poses)))
+
+    def _entry_context(self, steps: int, phase: int, jaw: float) -> bool:
+        return steps >= self.retry_at and phase == self.task_phase and jaw <= 0.25
 
     def _matches_orientation(self, poses: np.ndarray) -> np.ndarray:
         valid, blue_up = _blue_status(poses)
@@ -178,6 +185,15 @@ class TurnRouting(_SpecialistRouting):
     tick_limit = TURN_TICK_LIMIT
     second_turn_enabled: bool = False
     second_turn_step: int | None = None
+
+    def can_observe_entry(self, steps: int, phase: int, pinch: np.ndarray, jaw: float) -> bool:
+        # A lower pinch cannot be within the hold radius of any sufficiently elevated cube.
+        return (
+            self.started_at is None
+            and self._entry_context(steps, phase, jaw)
+            and pinch[2] >= SPECIALIST_HOLD_HEIGHT_M - SPECIALIST_HOLD_RADIUS_M
+            and bool(np.isfinite(pinch).all())
+        )
 
     def _matches_orientation(self, poses: np.ndarray) -> np.ndarray:
         if not self.second_turn_enabled:

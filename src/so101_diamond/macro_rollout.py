@@ -434,24 +434,26 @@ def _predict_macro_outputs(
     return output[:, :count].float().cpu().numpy(), poses, phases
 
 
-def _load_lift_observer(
-    checkpoint: str, device: str, primary
+def _load_pose_observer(
+    checkpoint: str, device: str, primary, *, label: str = "lift"
 ) -> Callable[[list[dict]], np.ndarray]:
     import torch
 
     policy, preprocess, _ = _load_act(checkpoint, device)
     config = policy.config
     if getattr(config, "use_pose_memory", False):
-        raise ValueError("The lift observer cannot use fixed-cadence pose memory")
+        raise ValueError(f"The {label} observer cannot use fixed-cadence pose memory")
     if (
         config.image_features != primary.config.image_features
         or config.robot_state_feature != primary.config.robot_state_feature
     ):
-        raise ValueError("Primary and lift observer checkpoints must use matching RGB and joints")
+        raise ValueError(
+            f"Primary and {label} observer checkpoints must use matching RGB and joints"
+        )
     encoder = getattr(policy, "pose_encoder", None)
     camera_keys = tuple(getattr(policy, "pose_camera_keys", ()))
     if not callable(encoder) or not camera_keys or set(camera_keys) != set(config.image_features):
-        raise ValueError("The lift observer requires an RGB pose encoder")
+        raise ValueError(f"The {label} observer requires an RGB pose encoder")
     encoder.eval()
 
     @torch.inference_mode()
@@ -461,6 +463,9 @@ def _load_lift_observer(
         return _pose_estimates(poses, len(observations))[0]
 
     return estimate
+
+
+_load_lift_observer = _load_pose_observer
 
 
 def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> None:
@@ -527,6 +532,7 @@ def _predict_assembly_handoff(
     *,
     turn: tuple | None = None,
     second_turn: tuple | None = None,
+    turn_observer: Callable[[list[dict]], np.ndarray] | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -661,7 +667,12 @@ def _predict_assembly_handoff(
     elif phases is not None and np.isfinite(phases[0]).all():
         phase = int(phases[0].argmax())
         for route, actor, cadence in routes:
-            if route.can_enter(rollout.steps, phase, estimate, pinch, jaw):
+            entry_estimate = estimate
+            if turn_observer is not None and isinstance(route, TurnRouting):
+                if not route.can_observe_entry(rollout.steps, phase, pinch, jaw):
+                    continue
+                entry_estimate = turn_observer(observations)
+            if route.can_enter(rollout.steps, phase, entry_estimate, pinch, jaw):
                 route.started_at = rollout.steps
                 return _predict_specialist(rollout, observations, actor, cadence)
     if lift is not None and rollout.staged_cadence_step is None and lift.can_enter(rollout.steps):
@@ -703,6 +714,7 @@ def evaluate_macro(
     placement_motions_per_query: int = 3,
     turn_checkpoint: str | None = None,
     second_turn_checkpoint: str | None = None,
+    turn_observer_checkpoint: str | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -752,6 +764,10 @@ def evaluate_macro(
         raise ValueError("Turn routing requires assembly, batch size 1 and positive cadence")
     if second_turn_checkpoint is not None and turn_checkpoint is None:
         raise ValueError("Second-turn routing requires a first turn checkpoint")
+    if turn_observer_checkpoint is not None and (
+        turn_checkpoint is None or second_turn_checkpoint is None or batch_size != 1
+    ):
+        raise ValueError("A turn observer requires both turn checkpoints and batch size 1")
     if lift_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or lift_recovery_motions_per_query < 1
     ):
@@ -792,6 +808,14 @@ def evaluate_macro(
     lift_observer = None
     if lift_observer_checkpoint is not None:
         lift_observer = _load_lift_observer(lift_observer_checkpoint, device, policy)
+    turn_observer = None
+    if turn_observer_checkpoint is not None:
+        if turn_observer_checkpoint == lift_observer_checkpoint:
+            turn_observer = lift_observer
+        else:
+            turn_observer = _load_pose_observer(
+                turn_observer_checkpoint, device, policy, label="turn"
+            )
     placement = None
     if placement_checkpoint is not None:
         placement_policy, placement_preprocess, _ = _load_act(placement_checkpoint, device)
@@ -908,6 +932,7 @@ def evaluate_macro(
                     placement_motions_per_query,
                     turn=turn,
                     second_turn=second_turn,
+                    turn_observer=turn_observer,
                     turn_motions_per_query=turn_motions_per_query,
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
@@ -1005,6 +1030,11 @@ def evaluate_macro(
             else {}
         ),
         **(
+            {"turn_observer_checkpoint": turn_observer_checkpoint}
+            if turn_observer_checkpoint is not None
+            else {}
+        ),
+        **(
             {
                 "lift_recovery_checkpoint": lift_recovery_checkpoint,
                 "lift_recovery_motions_per_query": lift_recovery_motions_per_query,
@@ -1086,6 +1116,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--second-turn-checkpoint", help="ACT checkpoint after RGB observes a side release"
     )
+    parser.add_argument("--turn-observer-checkpoint", help="RGB pose encoder for first turn entry")
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
     parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
@@ -1132,6 +1163,7 @@ def run_cli(args: argparse.Namespace) -> None:
         placement_motions_per_query=args.placement_motions_per_query,
         turn_checkpoint=args.turn_checkpoint,
         second_turn_checkpoint=args.second_turn_checkpoint,
+        turn_observer_checkpoint=args.turn_observer_checkpoint,
         turn_motions_per_query=args.turn_motions_per_query,
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,

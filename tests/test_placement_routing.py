@@ -272,6 +272,66 @@ class PlacementRoutingTest(TestCase):
             poses[0, coordinate] += offset
             self.assertFalse(route.side_released(poses, PINCH, 0.28))
 
+    def test_turn_observer_only_replaces_eligible_entry_pose(self):
+        rollout = self._rollout()
+        route = rollout.turn_routing = TurnRouting(second_turn_enabled=True)
+        held_side = _poses(held=True, at_turn=True, blue_up=False)
+        primary = self._primary(held_side)
+        primary[0].phase = TaskPhase.PICK
+        first, second = (self._specialist(value) for value in (2, 3))
+        at_station = _poses(held=False, at_turn=True)
+        first[0].predict_motion_chunk_with_poses = Mock(
+            return_value=(
+                torch.full((1, 3, MOTION_OUTPUT_SIZE), 2),
+                torch.from_numpy(at_station[None]),
+            )
+        )
+        observer = Mock(return_value=_poses(held=True, blue_up=False))
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+
+        def query(jaw):
+            observation = {
+                "observation.images.overhead": frame,
+                "observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32),
+            }
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                turn=first,
+                second_turn=second,
+                turn_observer=observer,
+            )[0, 0, 0]
+
+        self.assertEqual(query(0.20), 1)
+        primary[0].phase = TaskPhase.TURN
+        self.assertEqual(query(0.33), 1)
+        rollout._read_pinch.return_value = np.array([0.23, 0, 0.034])
+        self.assertEqual(query(0.20), 1)
+        rollout._read_pinch.return_value = PINCH
+        route.retry_at = 10
+        self.assertEqual(query(0.20), 1)
+        observer.assert_not_called()
+
+        rollout.steps = 10
+        self.assertEqual(query(0.20), 2)
+        self.assertEqual(route.started_at, 10)
+        self.assertEqual(query(0.20), 2)
+        seen = observer.call_args.args[0][0]
+        self.assertIs(seen["observation.images.overhead"], frame)
+        self.assertEqual(set(seen), {"observation.images.overhead", "observation.state"})
+
+        rollout.steps = 60
+        primary[0].phase = TaskPhase.PICK
+        primary[0].poses = at_station
+        self.assertEqual(query(0.33), 1)
+        self.assertIsNone(route.started_at)
+        observer.assert_called_once()
+        second[0].predict_motion_chunk.assert_not_called()
+
     def test_late_assembly_requires_three_staged_cubes_and_clearance(self):
         route = LateAssemblyRouting()
         poses = _late_poses((0, -6, 10, -90), displacement=0.019)[[2, 0, 3, 1]]
