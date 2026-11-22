@@ -49,6 +49,7 @@ class _PlacementPrefix(MotionTracing, Expert):
         self.history.reset(sim.state)
         self.lift = _LiftScore(sim)
         self.capture_pick = False
+        self.target_placement: tuple[int, int] | None = None
 
     def _step(self, action: np.ndarray) -> None:
         super()._step(action)
@@ -109,6 +110,17 @@ class _PlacementPrefix(MotionTracing, Expert):
         return history.observe()
 
 
+def _staging_disturbed(
+    probe: Expert, occupied: dict[int, int], supported: set[int], touched: set[int]
+) -> bool:
+    return any(
+        probe.sim.cubes[cube] not in supported
+        or probe.sim.cubes[cube] in touched
+        or not probe._staged(cube, slot)
+        for slot, cube in occupied.items()
+    )
+
+
 class _PlacementScore:
     def __init__(self, probe: Expert, cube: int, occupied: dict[int, int]) -> None:
         self.probe = probe
@@ -122,12 +134,7 @@ class _PlacementScore:
     def observe(self) -> bool:
         sim = self.probe.sim
         supported, touched = _cube_contacts(sim)
-        self.disturbed |= any(
-            sim.cubes[cube] not in supported
-            or sim.cubes[cube] in touched
-            or not self.probe._staged(cube, slot)
-            for slot, cube in self.occupied.items()
-        )
+        self.disturbed |= _staging_disturbed(self.probe, self.occupied, supported, touched)
         slot = None
         active_body = sim.cubes[self.cube]
         if not self.disturbed and active_body in supported and active_body not in touched:

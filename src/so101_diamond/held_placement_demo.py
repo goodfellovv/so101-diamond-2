@@ -49,9 +49,7 @@ class _PlacementTeacher(MotionTracing, WaypointTracing, Expert):
             raise ExpertFailure("placement_not_settled")
 
 
-def _plan_placement(
-    prefix: _PlacementPrefix, cube: int, slot: int, occupied: dict[int, int]
-) -> tuple[RecoveryStart, RecoveryPlan]:
+def _held_snapshot(prefix: _PlacementPrefix, event: str, occupied: dict[int, int]) -> RecoveryStart:
     sim = prefix.sim
     controller = MotionController(
         sim.model,
@@ -61,20 +59,26 @@ def _plan_placement(
         read_pinch=lambda: sim.data.site_xpos[prefix.site],
         send=prefix._step,
     )
-    start = _snapshot(
+    return _snapshot(
         sim,
         prefix.history,
         len(prefix.action_log),
-        "held_placement",
+        event,
         len(occupied),
         occupied_slots=tuple(sorted(occupied)),
         motion_prehistory=prefix.motion_prehistory(controller),
     )
+
+
+def _plan_placement(
+    prefix: _PlacementPrefix, cube: int, slot: int, occupied: dict[int, int]
+) -> tuple[RecoveryStart, RecoveryPlan]:
+    start = _held_snapshot(prefix, "held_placement", occupied)
     teacher = _PlacementTeacher(prefix, cube, occupied)
     teacher._label_phase(TaskPhase.PLACE, cube, teacher.place_and_settle, cube, slot)
     actions, labels = traced_labels(teacher, include_phases=True)
     return start, RecoveryPlan(
-        actions, labels, _integration(sim), type(teacher).__name__, teacher.spans
+        actions, labels, _integration(prefix.sim), type(teacher).__name__, teacher.spans
     )
 
 

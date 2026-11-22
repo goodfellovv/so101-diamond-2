@@ -372,6 +372,16 @@ class Expert:
         _, grasp, upright, intermediate, horizontal = min(options, key=lambda item: item[0])
 
         self._pick(idx, pickup, grasp)
+        self._turn_held(idx, radial, upright, intermediate, horizontal)
+
+    def _turn_held(
+        self,
+        idx: int,
+        radial: np.ndarray,
+        upright: Rotation,
+        intermediate: Rotation,
+        horizontal: Rotation,
+    ) -> None:
         self._pose(np.r_[TURN_XY, CLEARANCE], upright)
         self._pose(np.r_[TURN_XY, 0.079], intermediate)
         self._pose(np.r_[TURN_XY, 0.070], horizontal)
