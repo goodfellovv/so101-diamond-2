@@ -11,6 +11,7 @@ import numpy as np
 from so101_diamond import held_placement_eval as placement
 from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from so101_diamond.expert import ExpertFailure
+from so101_diamond.held_turn_demo import _prepare
 from so101_diamond.learning import _load_act, seeds
 from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macro_batch
 from so101_diamond.recovery import _restore, _snapshot
@@ -54,6 +55,7 @@ class _TurnRollout(_MacroRollout):
         self.side_release_step = None
         self.second_lift_step = None
         self.transition_faults = None
+        self.staged_disturbed = False
 
     def _step_success(self, _assembly_succeeded):
         sim, cube = self.sim, self.cube
@@ -61,6 +63,10 @@ class _TurnRollout(_MacroRollout):
         dof = int(sim.cube_joints[cube].dofadr[0])
         velocity = sim.data.qvel[dof : dof + 6]
         supported, touched = placement._cube_contacts(sim)
+        if self.occupied and not self.staged_disturbed:
+            self.staged_disturbed = placement._staging_disturbed(
+                self.prefix, self.occupied, supported, touched
+            )
         resting_at_station = (
             np.linalg.norm(position[:2] - TURN_XY) <= 0.018
             and abs(position[2] - HALF_CUBE) <= HEIGHT_TOLERANCE
@@ -75,7 +81,7 @@ class _TurnRollout(_MacroRollout):
         settled = resting_at_station and blue_normal >= 0.96
         self.hold = self.hold + 1 if settled else 0
         self.peak_hold = max(self.peak_hold, self.hold)
-        return self.hold >= HOLD_STEPS
+        return self.hold >= HOLD_STEPS and not self.staged_disturbed
 
     def _observe_second_quarter(self, resting_at_station, blue_normal):
         if self.side_release_step is None:
@@ -103,7 +109,7 @@ def _side_release_estimate(poses, pinch, jaw, min_height):
     return bool(np.any(resting & station & side))
 
 
-def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, second=None):
+def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, occupied, second=None):
     sim, config = prefix.sim, policy.config
     _restore(sim, start)
     rollout = _TurnRollout(
@@ -120,6 +126,7 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, second=N
         recover_upward_line=args.recover_upward_line,
     )
     rollout.cube, rollout.hold, rollout.peak_hold = cube, 0, 0
+    rollout.prefix, rollout.occupied = prefix, occupied
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
     rollout.controller.target = rollout.last_command.copy()
     if rollout.history is not None:
@@ -150,7 +157,10 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args, *, second=N
             )
         if (result := rollout.run_predictions(commands[0])) is not None:
             keys = ("success", "steps", "controller_failures")
-            summary = {key: result[key] for key in keys} | {"peak_hold": rollout.peak_hold}
+            summary = {key: result[key] for key in keys} | {
+                "peak_hold": rollout.peak_hold,
+                "disturbed_staged_cube": rollout.staged_disturbed,
+            }
             if group == "blue_down":
                 summary.update(
                     side_release_step=rollout.side_release_step,
@@ -168,6 +178,8 @@ def main():
     parser.add_argument("turn_selector")
     parser.add_argument("--episodes", type=int, default=8, help="accepted starts per stratum")
     parser.add_argument("--attempts", type=int, default=32)
+    parser.add_argument("--seed-offset", type=int, default=98_000)
+    parser.add_argument("--max-staged", type=int, choices=range(3), default=0)
     parser.add_argument("--max-steps", type=int, default=MAX_STEPS)
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
@@ -214,19 +226,31 @@ def main():
             if args.group is not None and group != args.group:
                 continue
             rejected, episodes = Counter(), []
-            for seed in seeds("validation", 98_000 + 500 * i, args.attempts):
+            for seed in seeds("validation", args.seed_offset + 500 * i, args.attempts):
                 try:
                     sim.reset(seed, group, domain=domain)
                 except RuntimeError:
                     rejected["layout_sampling_failed"] += 1
                     continue
+                staged_count = len(episodes) % (args.max_staged + 1)
+                occupied = {}
                 try:
-                    prefix, cube = _held_start(sim, seed, group)
+                    if staged_count:
+                        prefix, cube, occupied, _ = _prepare(sim, seed, group, staged_count)
+                    else:
+                        prefix, cube = _held_start(sim, seed, group)
                 except ExpertFailure as error:
                     rejected[str(error).partition(" for cube ")[0]] += 1
                     continue
-                start = _snapshot(sim, prefix.history, len(prefix.action_log), "held_turn", 0)
-                episode = dict(seed=seed, cube=cube, arm_profile=sim.layout.arm_profile)
+                start = _snapshot(
+                    sim, prefix.history, len(prefix.action_log), "held_turn", staged_count
+                )
+                episode = dict(
+                    seed=seed,
+                    cube=cube,
+                    arm_profile=sim.layout.arm_profile,
+                    staged_cubes=staged_count,
+                )
                 for name, pair in runs.items():
                     episode[name] = _run(
                         *pair,
@@ -236,6 +260,7 @@ def main():
                         seed,
                         group,
                         args,
+                        occupied=occupied,
                         second=policies["turn_selector"]
                         if args.switch_after_side_release
                         else None,
@@ -254,6 +279,8 @@ def main():
             )
     report = dict(checkpoints=checkpoints, max_steps=args.max_steps, strata=strata)
     report["motions_per_query"] = args.motions_per_query
+    report["seed_offset"] = args.seed_offset
+    report["max_staged"] = args.max_staged
     report["switch_after_side_release"] = args.switch_after_side_release
     if args.switch_after_side_release:
         report["side_switch_height_mm"] = args.side_switch_height_mm
