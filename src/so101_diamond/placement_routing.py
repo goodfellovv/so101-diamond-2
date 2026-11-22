@@ -366,6 +366,7 @@ class AssemblyRecoveryRouting(_TimedRouting):
     last_progress_at: int = 0
     rejection_streak: int = 0
     started_for: str | None = None
+    stall_before_first_stage: bool = False
 
     def observe_progress(self, step: int, poses: np.ndarray) -> int:
         count = estimated_staged_count(poses)
@@ -383,6 +384,8 @@ class AssemblyRecoveryRouting(_TimedRouting):
             return None
         if self.rejection_streak >= ASSEMBLY_RECOVERY_REJECTIONS:
             return "rejections"
+        if self.stall_before_first_stage and self.peak_staged:
+            return None
         if step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS:
             return "stalled"
         return None

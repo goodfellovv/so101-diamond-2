@@ -19,10 +19,12 @@ from so101_diamond.macro_rollout import (
     _predict_assembly_handoff,
     _predict_placement_handoff,
     _SpecialistRefresh,
+    evaluate_macro,
 )
 from so101_diamond.motion import MotionFailure
 from so101_diamond.motion_context import JOINT_TARGET_SIZE, MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import (
+    ASSEMBLY_RECOVERY_REJECTIONS,
     ASSEMBLY_RECOVERY_STALL_TICKS,
     ASSEMBLY_RECOVERY_TICK_LIMIT,
     LATE_ASSEMBLY_TICK_LIMIT,
@@ -486,6 +488,39 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(route.trigger(retry_at), "rejections")
         route.record_motion(rejected=False)
         self.assertIsNone(route.trigger(retry_at))
+
+    def test_early_stall_recovery_requires_an_assembly_recovery_checkpoint(self):
+        with (
+            patch("so101_diamond.macro_rollout._load_act") as load,
+            self.assertRaisesRegex(ValueError, "requires an assembly-recovery checkpoint"),
+        ):
+            evaluate_macro(
+                "primary",
+                "cpu",
+                "mixed",
+                range(1),
+                2400,
+                assembly_recovery_before_first_stage=True,
+            )
+        load.assert_not_called()
+
+    def test_early_stall_recovery_keeps_rejections_after_first_rgb_stage(self):
+        route = AssemblyRecoveryRouting(stall_before_first_stage=True)
+        stalled = ASSEMBLY_RECOVERY_STALL_TICKS
+        self.assertIsNone(route.trigger(stalled - 1))
+        self.assertEqual(route.trigger(stalled), "stalled")
+        route.start(stalled, "stalled")
+        self.assertEqual(route.observe_progress(stalled + 1, _late_poses((0, 90, 90, 90))), 1)
+        self.assertEqual(route.started_at, stalled)
+        timeout = stalled + ASSEMBLY_RECOVERY_TICK_LIMIT
+        route.finish(timeout, "timeout")
+        self.assertEqual(route.observe_progress(timeout, _late_poses((90, 90, 90, 90))), 0)
+        self.assertEqual(route.peak_staged, 1)
+        stalled_again = timeout + ASSEMBLY_RECOVERY_STALL_TICKS
+        self.assertIsNone(route.trigger(stalled_again))
+        for _ in range(ASSEMBLY_RECOVERY_REJECTIONS):
+            route.record_motion(rejected=True)
+        self.assertEqual(route.trigger(stalled_again), "rejections")
 
     def test_general_recovery_defers_to_first_lift_and_exits_to_compression(self):
         rollout = self._rollout()

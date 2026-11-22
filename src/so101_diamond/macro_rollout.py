@@ -957,6 +957,7 @@ def evaluate_macro(
     late_assembly_motions_per_query: int = 3,
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
+    assembly_recovery_before_first_stage: bool = False,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
@@ -1034,6 +1035,8 @@ def evaluate_macro(
         raise ValueError("Choose one lift confirmation model")
     if lift_calibrated_handoff and lift_hold_classifier is None:
         raise ValueError("Calibrated lift handoff requires a held classifier")
+    if assembly_recovery_before_first_stage and assembly_recovery_checkpoint is None:
+        raise ValueError("Early stall recovery requires an assembly-recovery checkpoint")
     if assembly_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
     ):
@@ -1196,7 +1199,9 @@ def evaluate_macro(
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
         if assembly_recovery is not None:
-            rollout.assembly_recovery_routing = AssemblyRecoveryRouting()
+            rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
+                stall_before_first_stage=assembly_recovery_before_first_stage
+            )
         return rollout
 
     active = [start(first, next(pending))]
@@ -1400,6 +1405,11 @@ def evaluate_macro(
             else {}
         ),
         **(
+            {"assembly_recovery_before_first_stage": True}
+            if assembly_recovery_before_first_stage
+            else {}
+        ),
+        **(
             {"staged_yaw_tolerance_deg": staged_yaw_tolerance_deg}
             if staged_yaw_tolerance_deg is not None
             else {}
@@ -1501,6 +1511,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--assembly-recovery-motions-per-query", type=int, default=3)
     parser.add_argument(
+        "--assembly-recovery-before-first-stage",
+        action="store_true",
+        help="Route stalls to recovery only until RGB observes the first staged cube",
+    )
+    parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
         help="allowed RGB heading error before switching staged cadence",
@@ -1551,6 +1566,7 @@ def run_cli(args: argparse.Namespace) -> None:
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
         assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
+        assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
