@@ -71,7 +71,49 @@ def pose_record(pose):
     return {"position_m": xyz.tolist(), "frame": frame.tolist(), "jaw_rad": float(jaw)}
 
 
-def predict_first(policy, preprocess, rollout):
+def joint_endpoint_audit(rollout, target, exact_teacher=None, *, requested_pose=None):
+    from so101_diamond.motion import SPEED
+
+    measured = rollout.sim.state
+    if target is None:
+        return {"status": "unavailable"}
+    if target.shape != measured.shape or not np.isfinite(target).all():
+        return {"status": "invalid_target"}
+    controller = rollout.controller
+    limits = rollout.sim.limits
+    within_limits = bool(np.all((target >= limits[:, 0]) & (target <= limits[:, 1])))
+    adjustment = target - measured
+    pose = controller.forward_pose(target)
+    span = float(np.max(np.abs(adjustment) / SPEED))
+    report = {
+        "status": "ok" if within_limits else "outside_joint_limits",
+        "target_rad": target.tolist(),
+        "pose": pose_record(pose),
+        "measured_adjustment_rad": adjustment.tolist(),
+        "max_measured_arm_adjustment_rad": float(np.abs(adjustment[:-1]).max()),
+        "measured_speed_scaled_span_s": span,
+        "measured_minimum_move_ticks": max(2, int(np.ceil(span * controller.frequency * 1.5))),
+        "joint_path_above_table": (
+            controller.joint_path_above_table(target, measured) if within_limits else None
+        ),
+    }
+    if requested_pose is not None:
+        report["error_to_requested_pose"] = pose_metrics(pose, requested_pose)
+    if exact_teacher is not None:
+        difference = target - exact_teacher
+        teacher_pose = controller.forward_pose(exact_teacher)
+        rotation_error = Rotation.from_matrix(teacher_pose[1].T @ pose[1]).as_rotvec(degrees=True)
+        report.update(
+            error_to_exact_teacher_pose=pose_metrics(pose, teacher_pose),
+            rotation_error_to_exact_teacher_rotvec_deg=rotation_error.tolist(),
+            signed_joint_error_to_teacher_rad=difference.tolist(),
+            mean_abs_arm_error_to_teacher_rad=float(np.abs(difference[:-1]).mean()),
+            max_abs_arm_error_to_teacher_rad=float(np.abs(difference[:-1]).max()),
+        )
+    return report
+
+
+def predict_first(policy, preprocess, rollout, *, audit_joints=False, teacher_joints=None):
     from so101_diamond.macro_rollout import _predict_macros, decode_motion
     from so101_diamond.motion import CartesianLine, MotionFailure, PoseMove
     from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
@@ -92,11 +134,30 @@ def predict_first(policy, preprocess, rollout):
     }
     if len(values) > MOTION_OUTPUT_SIZE:
         metadata["joint_fallback_finite"] = bool(np.isfinite(values[MOTION_OUTPUT_SIZE:]).all())
+    endpoint_ik = None
     if isinstance(motion, (PoseMove, CartesianLine)):
         try:
-            rollout.controller._solve_frame(pose[0], pose[1], rollout.controller.target[:5])
+            endpoint_ik = rollout.controller._solve_frame(
+                pose[0], pose[1], rollout.controller.target[:5]
+            )
         except MotionFailure as error:
             metadata.update(endpoint_ik_ok=False, endpoint_ik_error=str(error))
+    if audit_joints:
+        learned = {"status": "untrained_motion_kind"}
+        native = {"status": "no_joint_interpolation"}
+        if isinstance(motion, PoseMove):
+            learned = {"status": "no_joint_head"}
+            if len(values) > MOTION_OUTPUT_SIZE:
+                learned = joint_endpoint_audit(
+                    rollout, np.r_[values[MOTION_OUTPUT_SIZE:], pose[2]], teacher_joints,
+                    requested_pose=pose,
+                )
+            native = {"status": "ik_failure"}
+            if endpoint_ik is not None:
+                native = joint_endpoint_audit(
+                    rollout, np.r_[endpoint_ik, pose[2]], teacher_joints, requested_pose=pose
+                )
+        metadata["joint_target_audit"] = {"learned": learned, "native_endpoint_ik": native}
     return pose, metadata
 
 
@@ -125,8 +186,10 @@ def restore_rollout(sim, fixture, row, config):
     return rollout
 
 
-def compare_fixture(sim, manifest, row, actors):
+def compare_fixture(sim, manifest, row, actors, *, audit_joints=False):
     from native_held_release import CANONICAL_SLOT_ORDER, _plan_for_slot, _restore_fixture
+
+    from so101_diamond.motion import JointMove
 
     fixture, probe = _restore_fixture(sim, manifest, row)
     offset, _ = probe._held_pose(fixture.cube)
@@ -155,13 +218,23 @@ def compare_fixture(sim, manifest, row, actors):
     slot = slot_info["target_slot"]
     context = restore_rollout(sim, fixture, row, next(iter(actors.values()))[0].config)
     teacher = motion_endpoint(span.motion, context.controller, context.last_command[-1])
+    teacher_joints = span.motion.target if isinstance(span.motion, JointMove) else None
+    joint_context = {}
+    if audit_joints:
+        joint_context = {
+            "first_joint_target": joint_endpoint_audit(context, teacher_joints),
+            "initial_measured_rad": sim.state.tolist(),
+            "initial_command_rad": context.last_command.tolist(),
+        }
     for action in plan.actions[: span.stop]:
         sim.step(action)
     measured = context.controller.forward_pose(sim.state)
     report = {}
     for name, (policy, preprocess) in actors.items():
         rollout = restore_rollout(sim, fixture, row, policy.config)
-        prediction, details = predict_first(policy, preprocess, rollout)
+        prediction, details = predict_first(
+            policy, preprocess, rollout, audit_joints=audit_joints, teacher_joints=teacher_joints
+        )
         if prediction is not None:
             projected = prediction[0] + prediction[1] @ offset
             distances = {
@@ -183,6 +256,7 @@ def compare_fixture(sim, manifest, row, actors):
             "first_motion_ticks": span.stop,
             "first_command_pose": pose_record(teacher),
             "first_achieved_pose": pose_record(measured),
+            **joint_context,
         },
         "checkpoints": report,
     }
@@ -200,7 +274,7 @@ def summarize(rows, checkpoint):
             values = [pred[comparison][key] for pred in decoded]
             quantiles = np.quantile(values, (0.5, 0.9)).tolist() if values else [None, None]
             error[comparison][key] = dict(zip(("median", "p90"), quantiles, strict=True))
-    return {
+    summary = {
         "fixtures": len(rows),
         "teacher_unavailable": len(rows) - len(admitted),
         "unsupported_outputs": len(predictions) - len(decoded),
@@ -215,6 +289,41 @@ def summarize(rows, checkpoint):
         ),
         **error,
     }
+    if any("joint_target_audit" in pred for pred in decoded):
+        audit = {}
+        for source in ("learned", "native_endpoint_ik"):
+            entries = [pred["joint_target_audit"][source] for pred in decoded]
+            compared = [item for item in entries if "error_to_exact_teacher_pose" in item]
+            values = [
+                (
+                    item["mean_abs_arm_error_to_teacher_rad"],
+                    item["error_to_exact_teacher_pose"]["xy_mm"],
+                    item["error_to_exact_teacher_pose"]["z_mm"],
+                    item["error_to_exact_teacher_pose"]["frame_deg"],
+                    item["error_to_exact_teacher_pose"]["frame_mod180_deg"],
+                )
+                for item in compared
+            ]
+            names = ("mean_abs_arm_error_rad", "xy_mm", "z_mm", "frame_deg", "frame_mod180_deg")
+            quantiles = (
+                np.quantile(values, (0.5, 0.9), axis=0).T.tolist()
+                if values else [[None, None]] * len(names)
+            )
+            audit[source] = {
+                "statuses": dict(Counter(item["status"] for item in entries)),
+                "paths_checked": sum(
+                    item.get("joint_path_above_table") is not None for item in entries
+                ),
+                "paths_above_table": sum(
+                    item.get("joint_path_above_table") is True for item in entries
+                ),
+                "error_to_exact_teacher": {
+                    key: {"median": median, "p90": p90}
+                    for key, (median, p90) in zip(names, quantiles, strict=True)
+                },
+            }
+        summary["joint_target_audit"] = audit
+    return summary
 
 
 def main():
@@ -223,6 +332,10 @@ def main():
     parser.add_argument("--checkpoint", action="append", required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--allow-incomplete-fixtures", action="store_true")
+    parser.add_argument(
+        "--audit-joint-targets", action="store_true",
+        help="compare learned and native IK joint endpoints without executing either",
+    )
     parser.add_argument("--limit", type=int)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -232,7 +345,6 @@ def main():
         parser.error("Require distinct checkpoints and a positive fixture limit")
 
     import torch
-
     from native_held_release import EVENT, _check_policy, write_json
 
     from so101_diamond.learning import SPLIT_SIZE, _load_act, seeds
@@ -247,7 +359,10 @@ def main():
     for policy, _ in actors.values():
         _check_policy(policy, 1)
     with DiamondSim() as sim, torch.inference_mode():
-        rows = [compare_fixture(sim, manifest, row, actors) for manifest, row in fixtures]
+        rows = [
+            compare_fixture(sim, manifest, row, actors, audit_joints=args.audit_joint_targets)
+            for manifest, row in fixtures
+        ]
     overall = {path: summarize(rows, path) for path in actors}
     groups = sorted({row["fixture"]["staged_cubes"] for row in rows})
     by_staged = {
@@ -260,6 +375,7 @@ def main():
         "objective": "first_held_command_diagnostic",
         "official_score_eligible": False,
         "policy_commands_executed": False,
+        **({"audit_joint_targets": True} if args.audit_joint_targets else {}),
         "overall": overall,
         "by_staged_cubes": by_staged,
         "episodes": rows,
