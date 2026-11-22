@@ -24,8 +24,10 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
+from .placement_routing import PlacementRouting
 from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+from .waypoint_labels import TaskPhase
 
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
 LIFT_Z_M = 0.060
@@ -100,6 +102,10 @@ class _EpisodeDone(Exception):
         self.success = success
 
 
+class _PlacementTimeout(Exception):
+    """Refresh the observation at the placement specialist's last servo tick."""
+
+
 class _LiftScore:
     """Evaluation-only score for one sustained two-pad lift."""
 
@@ -160,6 +166,7 @@ class _MacroRollout(_Rollout):
         self.boundary_refreshes = 0
         self.staged_cadence_step: int | None = None
         self.staged_yaw_tolerance_deg = staged_yaw_tolerance_deg
+        self.placement_routing: PlacementRouting | None = None
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -207,6 +214,8 @@ class _MacroRollout(_Rollout):
         success = self._step_success(success)
         if success or self.steps == self.limit:
             raise _EpisodeDone(success)
+        if self.placement_routing is not None and self.placement_routing.timed_out(self.steps):
+            raise _PlacementTimeout
 
     def _step_success(self, assembly_succeeded: bool) -> bool:
         lifted = self.lift_score.observe(self.sim)
@@ -321,7 +330,11 @@ class _MacroRollout(_Rollout):
         for index, prediction in enumerate(predictions):
             failures = self.controller_failures
             recoveries = self.gripper_recoveries, self.line_recovery_attempts
-            result = self.run_motion(prediction)
+            try:
+                result = self.run_motion(prediction)
+            except _PlacementTimeout:
+                self._sample_progress()
+                return None
             if (
                 result is not None
                 or self.controller_failures != failures
@@ -347,6 +360,21 @@ def _predict_macros(policy, preprocess, observations: list[dict], count: int) ->
 def _predict_macro_batch(
     policy, preprocess, observations: list[dict], count: int, *, with_poses: bool = False
 ) -> tuple[np.ndarray, np.ndarray | None]:
+    commands, poses, _ = _predict_macro_outputs(
+        policy, preprocess, observations, count, with_poses=with_poses
+    )
+    return commands, poses
+
+
+def _predict_macro_outputs(
+    policy,
+    preprocess,
+    observations: list[dict],
+    count: int,
+    *,
+    with_poses: bool = False,
+    with_phase: bool = False,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
     import torch
 
     batch = {}
@@ -360,29 +388,36 @@ def _predict_macro_batch(
         batch[key] = tensor.unsqueeze(0) if single else tensor
     inputs = preprocess(batch)
     poses = None
-    if with_poses:
+    phases = None
+    if with_phase:
+        output, estimated, logits = policy.predict_motion_chunk_with_routing(inputs)
+        if logits is None or logits.shape != (len(observations), len(TaskPhase)):
+            raise ValueError("Expected learned phase logits from the primary checkpoint")
+        phases = logits.float().cpu().numpy()
+    elif with_poses:
         output, estimated = policy.predict_motion_chunk_with_poses(inputs)
+    else:
+        output = policy.predict_motion_chunk(inputs)
+    if with_poses or with_phase:
         if estimated.shape != (len(observations), CUBE_COUNT, POSE_SIZE):
             raise ValueError("Expected a batch of estimated cube poses")
         poses = estimated.float().cpu().numpy()
-    else:
-        output = policy.predict_motion_chunk(inputs)
     if output.ndim != 3 or output.shape[0] != len(observations):
         raise ValueError("Expected motion predictions for the active rollouts")
     if output.shape[1] < count:
         raise ValueError("Motions per query exceeds the predicted chunk length")
     if output.shape[2] != MOTION_OUTPUT_SIZE:
         raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
-    return output[:, :count].float().cpu().numpy(), poses
+    return output[:, :count].float().cpu().numpy(), poses, phases
 
 
-def _validate_staged_policy(primary, specialist) -> None:
+def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> None:
     if not callable(getattr(specialist, "predict_motion_chunk", None)) or not all(
         getattr(policy.config, "use_motion_macros", False) for policy in (primary, specialist)
     ):
         raise ValueError("Both checkpoints must predict ACT motion chunks")
     if getattr(specialist.config, "use_pose_memory", False):
-        raise ValueError("The staged checkpoint cannot use fixed-cadence pose memory")
+        raise ValueError(f"The {label} checkpoint cannot use fixed-cadence pose memory")
     schema_flags = ("use_spatial_motions", "use_joint_history", "use_motion_history")
     if (
         primary.config.image_features != specialist.config.image_features
@@ -392,7 +427,17 @@ def _validate_staged_policy(primary, specialist) -> None:
             for flag in schema_flags
         )
     ):
-        raise ValueError("Primary and staged checkpoints must use matching RGB and motion schemas")
+        raise ValueError(
+            f"Primary and {label} checkpoints must use matching RGB and motion schemas"
+        )
+
+
+def _predict_specialist(
+    rollout: _MacroRollout, observations: list[dict], specialist: tuple, count: int
+) -> np.ndarray:
+    policy, preprocess = specialist
+    rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
+    return _predict_macros(policy, preprocess, observations, count)
 
 
 def _predict_handoff(
@@ -410,9 +455,61 @@ def _predict_handoff(
         if not rollout.use_staged_cadence(poses[0]):
             return commands
 
-    policy, preprocess = specialist
-    rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
-    return _predict_macros(policy, preprocess, observations, staged_motions_per_query)
+    return _predict_specialist(rollout, observations, specialist, staged_motions_per_query)
+
+
+def _predict_placement_handoff(
+    rollout: _MacroRollout,
+    observations: list[dict],
+    primary: tuple,
+    placement: tuple,
+    motions_per_query: int,
+    placement_motions_per_query: int,
+    *,
+    staged: tuple | None = None,
+    staged_motions_per_query: int | None = None,
+) -> np.ndarray:
+    route = rollout.placement_routing
+    assert route is not None
+    if rollout.staged_cadence_step is not None:
+        assert staged_motions_per_query is not None
+        return _predict_specialist(
+            rollout, observations, staged or primary, staged_motions_per_query
+        )
+
+    pinch = rollout._read_pinch()
+    jaw = float(observations[0]["observation.state"][-1])
+    if route.timed_out(rollout.steps):
+        route.finish(rollout.steps, "timeout")
+    elif route.started_at is not None and not route.release_clearance(pinch, jaw):
+        return _predict_specialist(rollout, observations, placement, placement_motions_per_query)
+
+    count = motions_per_query
+    if staged is None and staged_motions_per_query is not None:
+        count = max(count, staged_motions_per_query)
+    commands, poses, phases = _predict_macro_outputs(*primary, observations, count, with_phase=True)
+    estimate = poses[0]
+    if route.started_at is not None:
+        if not route.released(estimate, pinch, jaw):
+            return _predict_specialist(
+                rollout, observations, placement, placement_motions_per_query
+            )
+        route.finish(rollout.steps, "released")
+
+    if staged_motions_per_query is not None and rollout.use_staged_cadence(estimate):
+        if staged is not None:
+            return _predict_specialist(rollout, observations, staged, staged_motions_per_query)
+        motions_per_query = staged_motions_per_query
+    elif np.isfinite(phases[0]).all() and route.can_enter(
+        rollout.steps, int(phases[0].argmax()), estimate, pinch, jaw
+    ):
+        route.started_at = rollout.steps
+        return _predict_specialist(rollout, observations, placement, placement_motions_per_query)
+
+    rollout.learned_query_boundaries = getattr(
+        primary[0].config, "use_learned_query_boundaries", False
+    )
+    return commands[:, :motions_per_query]
 
 
 def evaluate_macro(
@@ -429,6 +526,8 @@ def evaluate_macro(
     staged_motions_per_query: int | None = None,
     staged_checkpoint: str | None = None,
     staged_yaw_tolerance_deg: float | None = None,
+    placement_checkpoint: str | None = None,
+    placement_motions_per_query: int = 3,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -453,6 +552,10 @@ def evaluate_macro(
         staged_motions_per_query is None or not 0 <= staged_yaw_tolerance_deg <= 180
     ):
         raise ValueError("Staged yaw tolerance must be between 0 and 180 degrees and needs cadence")
+    if placement_checkpoint is not None and (
+        objective != "assembly" or batch_size != 1 or placement_motions_per_query < 1
+    ):
+        raise ValueError("Placement routing requires assembly, batch size 1 and positive cadence")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -474,6 +577,17 @@ def evaluate_macro(
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if recover_gripper and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
+    placement = None
+    if placement_checkpoint is not None:
+        if not callable(getattr(policy, "predict_motion_chunk_with_routing", None)) or not getattr(
+            policy.config, "active_target_loss_weight", 0
+        ):
+            raise ValueError("Placement routing requires learned phase logits in the primary ACT")
+        placement_policy, placement_preprocess, _ = _load_act(placement_checkpoint, device)
+        _validate_staged_policy(policy, placement_policy, label="placement")
+        if placement_motions_per_query > placement_policy.config.chunk_size:
+            raise ValueError("Placement cadence exceeds the placement checkpoint's chunk length")
+        placement = placement_policy, placement_preprocess
     specialist = None
     if staged_checkpoint is not None:
         staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
@@ -491,7 +605,7 @@ def evaluate_macro(
     def start(sim: DiamondSim, request: tuple[int, str]) -> _MacroRollout:
         seed, name = request
         sim.reset(seed, name, domain=domain)
-        return _MacroRollout(
+        rollout = _MacroRollout(
             sim,
             seed,
             name,
@@ -505,6 +619,9 @@ def evaluate_macro(
             recover_upward_line=recover_upward_line,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
+        if placement is not None:
+            rollout.placement_routing = PlacementRouting()
+        return rollout
 
     active = [start(first, next(pending))]
     active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
@@ -516,7 +633,18 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            if specialist is not None:
+            if placement is not None:
+                chunks = _predict_placement_handoff(
+                    active[0],
+                    observations,
+                    (policy, preprocess),
+                    placement,
+                    motions_per_query,
+                    placement_motions_per_query,
+                    staged=specialist,
+                    staged_motions_per_query=staged_motions_per_query,
+                )
+            elif specialist is not None:
                 chunks = _predict_handoff(
                     active[0],
                     observations,
@@ -550,6 +678,8 @@ def evaluate_macro(
                     continue
                 if staged_motions_per_query is not None:
                     result["staged_cadence_step"] = rollout.staged_cadence_step
+                if rollout.placement_routing is not None:
+                    result.update(rollout.placement_routing.report(rollout.steps))
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -573,6 +703,14 @@ def evaluate_macro(
             else {}
         ),
         **({"staged_checkpoint": staged_checkpoint} if staged_checkpoint is not None else {}),
+        **(
+            {
+                "placement_checkpoint": placement_checkpoint,
+                "placement_motions_per_query": placement_motions_per_query,
+            }
+            if placement_checkpoint is not None
+            else {}
+        ),
         **(
             {"staged_yaw_tolerance_deg": staged_yaw_tolerance_deg}
             if staged_yaw_tolerance_deg is not None
@@ -619,6 +757,10 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--staged-checkpoint", help="ACT checkpoint to use after RGB staging")
     parser.add_argument(
+        "--placement-checkpoint", help="ACT checkpoint for holding and placing cubes"
+    )
+    parser.add_argument("--placement-motions-per-query", type=int, default=3)
+    parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
         help="allowed RGB heading error before switching staged cadence",
@@ -648,6 +790,8 @@ def run_cli(args: argparse.Namespace) -> None:
         staged_motions_per_query=args.staged_motions_per_query,
         staged_checkpoint=args.staged_checkpoint,
         staged_yaw_tolerance_deg=args.staged_yaw_tolerance_deg,
+        placement_checkpoint=args.placement_checkpoint,
+        placement_motions_per_query=args.placement_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )

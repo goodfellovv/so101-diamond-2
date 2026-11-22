@@ -545,14 +545,21 @@ class DiamondACTPolicy(ACTPolicy):
         output, _ = self.predict_motion_chunk_with_poses(batch)
         return output
 
-    @torch.no_grad()
     def predict_motion_chunk_with_poses(self, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
         """Return motion predictions with the RGB pose estimates used to make them."""
+        output, poses, _ = self.predict_motion_chunk_with_routing(batch)
+        return output, poses
+
+    @torch.no_grad()
+    def predict_motion_chunk_with_routing(
+        self, batch: dict[str, Tensor]
+    ) -> tuple[Tensor, Tensor, Tensor | None]:
+        """Return motion predictions, estimated cube poses and learned phase logits."""
         if not self.config.use_motion_macros:
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
         poses = self._estimate_poses(batch)
-        geometry, _ = self._geometry(batch, poses)
+        geometry, target_logits = self._geometry(batch, poses)
         output, _ = self.model(
             {
                 **batch,
@@ -587,7 +594,7 @@ class DiamondACTPolicy(ACTPolicy):
         if self.turn_frame is not None:
             # The station frame takes precedence over grasp and placement corrections.
             output = self.turn_frame(output, turn_logits)
-        return output, poses
+        return output, poses, None if target_logits is None else target_logits[1]
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
         if CUBE_POSE not in batch:
