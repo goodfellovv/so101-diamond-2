@@ -217,6 +217,9 @@ def _stage_held_recovery(expert, idx: int) -> None:
         raise ExpertFailure("Held recovery has no vacant staging slot")
 
     def place_and_settle():
+        sim = expert.sim
+        # Preserve the closing force commanded at the snapshot, including under pad contact.
+        expert.target[-1] = sim.data.ctrl[sim.actions[-1]]
         offset, rotation = expert._held_pose(idx)
         expert._place_held(idx, slot, offset, rotation)
         for _ in range(8):
