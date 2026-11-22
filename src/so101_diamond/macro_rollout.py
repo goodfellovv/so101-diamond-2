@@ -24,7 +24,13 @@ from .motion import (
     MotionFailure,
     PoseMove,
 )
-from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
+from .motion_context import (
+    JOINT_TARGET_SIZE,
+    MOTION_HISTORY,
+    MOTION_OUTPUT_SIZE,
+    QUERY_BOUNDARY_INDEX,
+    MotionHistory,
+)
 from .placement_routing import LiftRecoveryRouting, PlacementRouting, TurnRouting
 from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
@@ -36,6 +42,8 @@ LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
+JOINT_TARGET_MAX_POSITION_ERROR_M = 0.015
+JOINT_TARGET_MAX_HEIGHT_ERROR_M = 0.008
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
@@ -158,6 +166,7 @@ class _MacroRollout(_Rollout):
         *,
         learned_query_boundaries: bool = False,
         recover_upward_line: bool = False,
+        recover_joint_target: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
     ) -> None:
         history = JointHistory() if use_history else None
@@ -169,6 +178,7 @@ class _MacroRollout(_Rollout):
         self.spatial = spatial
         self.recover_gripper = recover_gripper
         self.recover_upward_line = recover_upward_line
+        self.recover_joint_target = recover_joint_target
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
@@ -184,6 +194,8 @@ class _MacroRollout(_Rollout):
         self.controller_failures = 0
         self.gripper_recoveries = 0
         self.line_recovery_attempts = 0
+        self.joint_target_candidates = 0
+        self.joint_target_recoveries = 0
         self.peak_staging_cubes = 0
         self.peak_goal_cubes = 0
         self.last_command = initial
@@ -271,6 +283,49 @@ class _MacroRollout(_Rollout):
         self.controller.execute(recovery)
         return PoseMove(position, frame, motion.gripper, recovery.steps, recovery.settle)
 
+    def _recover_joint_target(self, motion: PoseMove, arm: np.ndarray) -> PoseMove | None:
+        self.joint_target_candidates += 1
+        target = np.r_[arm, motion.gripper]
+        limits = self.sim.limits
+        if (
+            not np.isfinite(target).all()
+            or np.any(target < limits[:, 0])
+            or np.any(target > limits[:, 1])
+        ):
+            return None
+        position, frame, gripper = self.controller.forward_pose(target)
+        delta = position - motion.position
+        if (
+            np.linalg.norm(delta) > JOINT_TARGET_MAX_POSITION_ERROR_M
+            or abs(delta[2]) > JOINT_TARGET_MAX_HEIGHT_ERROR_M
+            or not self.controller.joint_path_above_table(target, self.sim.state)
+        ):
+            return None
+        recovery = self._bounded_joint_move(JointMove(target, motion.steps, motion.settle))
+        self.joint_target_recoveries += 1
+        before = self.steps
+        try:
+            self.controller.execute(recovery)
+        except _SpecialistRefresh:
+            if self.motion_history is not None:
+                elapsed = self.steps - before
+                actual = self.controller.forward_pose(self.last_command)
+                self.motion_history.append(
+                    PoseMove(
+                        *actual, min(elapsed, recovery.steps), max(0, elapsed - recovery.steps)
+                    )
+                )
+            raise
+        return PoseMove(position, frame, gripper, recovery.steps, recovery.settle)
+
+    def joint_target_report(self) -> dict[str, int]:
+        if not self.recover_joint_target:
+            return {}
+        return {
+            "joint_target_candidates": self.joint_target_candidates,
+            "joint_target_recoveries": self.joint_target_recoveries,
+        }
+
     def _retry_upward_line(self, motion: CartesianLine) -> CartesianLine:
         delta = motion.position - self._read_pinch()
         if (
@@ -287,6 +342,11 @@ class _MacroRollout(_Rollout):
 
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
+        prediction = np.asarray(prediction)
+        joint_target = None
+        if prediction.shape == (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE,):
+            joint_target = prediction[MOTION_OUTPUT_SIZE:]
+            prediction = prediction[:MOTION_OUTPUT_SIZE]
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
@@ -301,8 +361,18 @@ class _MacroRollout(_Rollout):
         try:
             self.controller.execute(motion)
         except MotionFailure:
-            if self.recover_gripper and isinstance(motion, PoseMove) and self.steps == before:
-                motion = self._gripper_only(motion)
+            if isinstance(motion, PoseMove) and self.steps == before:
+                recovered = (
+                    self._recover_joint_target(motion, joint_target)
+                    if self.recover_joint_target and joint_target is not None
+                    else None
+                )
+                if recovered is not None:
+                    motion = recovered
+                elif self.recover_gripper:
+                    motion = self._gripper_only(motion)
+                else:
+                    raise
             elif self.recover_upward_line and isinstance(motion, CartesianLine):
                 motion = self._retry_upward_line(motion)
             else:
@@ -332,6 +402,7 @@ class _MacroRollout(_Rollout):
                 result["gripper_recoveries"] = self.gripper_recoveries
             if self.recover_upward_line:
                 result["line_recovery_attempts"] = self.line_recovery_attempts
+            result.update(self.joint_target_report())
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -353,6 +424,7 @@ class _MacroRollout(_Rollout):
         for index, prediction in enumerate(predictions):
             failures = self.controller_failures
             recoveries = self.gripper_recoveries, self.line_recovery_attempts
+            joint_recoveries = self.joint_target_recoveries
             try:
                 result = self.run_motion(prediction)
             except _SpecialistRefresh:
@@ -362,6 +434,7 @@ class _MacroRollout(_Rollout):
                 result is not None
                 or self.controller_failures != failures
                 or (self.gripper_recoveries, self.line_recovery_attempts) != recoveries
+                or self.joint_target_recoveries != joint_recoveries
             ):
                 # Reobserve whenever the commanded motion could not be executed as predicted.
                 return result
@@ -422,23 +495,27 @@ def _predict_macro_outputs(
     inputs = _macro_inputs(preprocess, observations)
     poses = None
     phases = None
-    if with_phase:
-        output, estimated, logits = policy.predict_motion_chunk_with_routing(inputs)
-        if logits is None or logits.shape != (len(observations), len(TaskPhase)):
-            raise ValueError("Expected learned phase logits from the primary checkpoint")
-        phases = logits.float().cpu().numpy()
+    joint_target = getattr(getattr(policy, "config", None), "use_joint_target_head", False)
+    if with_phase or joint_target:
+        options = {"with_joint_fallback": True} if joint_target else {}
+        output, estimated, logits = policy.predict_motion_chunk_with_routing(inputs, **options)
     elif with_poses:
         output, estimated = policy.predict_motion_chunk_with_poses(inputs)
     else:
         output = policy.predict_motion_chunk(inputs)
+    if with_phase:
+        if logits is None or logits.shape != (len(observations), len(TaskPhase)):
+            raise ValueError("Expected learned phase logits from the primary checkpoint")
+        phases = logits.float().cpu().numpy()
     if with_poses or with_phase:
         poses = _pose_estimates(estimated, len(observations))
     if output.ndim != 3 or output.shape[0] != len(observations):
         raise ValueError("Expected motion predictions for the active rollouts")
     if output.shape[1] < count:
         raise ValueError("Motions per query exceeds the predicted chunk length")
-    if output.shape[2] != MOTION_OUTPUT_SIZE:
-        raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
+    width = MOTION_OUTPUT_SIZE + (JOINT_TARGET_SIZE if joint_target else 0)
+    if output.shape[2] != width:
+        raise ValueError(f"Expected motion prediction width {width}")
     return output[:, :count].float().cpu().numpy(), poses, phases
 
 
@@ -645,6 +722,7 @@ def evaluate_macro(
     lift_observer_checkpoint: str | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
+    recover_joint_target: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -741,6 +819,12 @@ def evaluate_macro(
         if staged_motions_per_query > staged_policy.config.chunk_size:
             raise ValueError("Staged cadence exceeds the staged checkpoint's chunk length")
         specialist = staged_policy, staged_preprocess
+    if recover_joint_target and not any(
+        getattr(actor[0].config, "use_joint_target_head", False)
+        for actor in ((policy, preprocess), specialist, placement, turn, lift_recovery)
+        if actor is not None
+    ):
+        raise ValueError("Joint target recovery requires a checkpoint with learned joint targets")
 
     groups = FACE_NAMES if group == "mixed" else (group,)
     pending = iter(zip(candidates, cycle(groups), strict=False))
@@ -763,6 +847,7 @@ def evaluate_macro(
             recover_gripper,
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
+            recover_joint_target=recover_joint_target,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
         )
         if placement is not None:
@@ -895,6 +980,15 @@ def evaluate_macro(
         ),
         "recover_gripper": recover_gripper,
         **({"recover_upward_line": True} if recover_upward_line else {}),
+        **(
+            {
+                "recover_joint_target": True,
+                "joint_target_candidates": sum(ep["joint_target_candidates"] for ep in episodes),
+                "joint_target_recoveries": sum(ep["joint_target_recoveries"] for ep in episodes),
+            }
+            if recover_joint_target
+            else {}
+        ),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -949,6 +1043,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    parser.add_argument("--recover-joint-target", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -981,6 +1076,7 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_observer_checkpoint=args.lift_observer_checkpoint,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
+        recover_joint_target=args.recover_joint_target,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")

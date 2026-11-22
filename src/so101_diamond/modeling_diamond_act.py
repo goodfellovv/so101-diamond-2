@@ -21,6 +21,7 @@ from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
+    MACRO_JOINT_TARGET,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
     TURN_MOTION_ROLE,
@@ -30,6 +31,7 @@ from .motion_context import (
     GRASP_FRAME_INDEX,
     HISTORY_COUNT,
     HISTORY_WIDTH,
+    JOINT_TARGET_SIZE,
     MOTION_HISTORY,
     MOTION_OUTPUT_SIZE,
     MOTION_ROLE_INDEX,
@@ -198,6 +200,8 @@ class DiamondACTPolicy(ACTPolicy):
                 output_size += TURN_FRAME_CLASSES
             if config.use_turn_frame_residual:
                 output_size += TURN_FRAME_RESIDUAL_SIZE
+            if config.use_joint_target_head:
+                output_size += JOINT_TARGET_SIZE
             self.model.action_head = nn.Linear(head.in_features, output_size)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
@@ -440,6 +444,9 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        if self.config.use_joint_target_head:
+            joint_targets = command[..., -JOINT_TARGET_SIZE:]
+            command = command[..., :-JOINT_TARGET_SIZE]
         turn_residual = None
         if self.turn_frame is not None:
             command, turn_logits, turn_residual = split_turn_outputs(
@@ -512,6 +519,23 @@ class DiamondACTPolicy(ACTPolicy):
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
             ).item(),
         }
+        if self.config.use_joint_target_head:
+            expected_joints = batch.get(MACRO_JOINT_TARGET)
+            if expected_joints is None or expected_joints.shape != joint_targets.shape:
+                raise ValueError("Joint fallback supervision requires aligned joint targets")
+            arm_scale = self.residual_action_scale[:JOINT_TARGET_SIZE]
+            errors_rad = joint_targets - expected_joints
+            joint_errors = F.smooth_l1_loss(
+                joint_targets / arm_scale, expected_joints / arm_scale, beta=0.1, reduction="none"
+            ).mean(-1)
+            joint_weight = command_weight * joint
+            joint_count = joint_weight.sum().clamp_min(1)
+            joint_loss = (joint_errors * joint_weight).sum() / joint_count
+            loss = loss + 0.5 * joint_loss
+            stats["motion_joint_target_loss"] = joint_loss.detach().item()
+            stats["motion_joint_target_mae_rad"] = (
+                (errors_rad.abs().mean(-1) * joint_weight).sum() / joint_count
+            ).detach().item()
         if self.config.use_phase_motion_heads:
             role_errors = F.cross_entropy(role_logits.transpose(1, 2), roles, reduction="none")
             role_loss = (role_errors * weight).sum() / count
@@ -574,9 +598,9 @@ class DiamondACTPolicy(ACTPolicy):
 
     @torch.no_grad()
     def predict_motion_chunk_with_routing(
-        self, batch: dict[str, Tensor]
+        self, batch: dict[str, Tensor], *, with_joint_fallback: bool = False
     ) -> tuple[Tensor, Tensor, Tensor | None]:
-        """Return motion predictions, estimated cube poses and learned phase logits."""
+        """Return motions, RGB poses, and phase logits, optionally appending joint targets."""
         if not self.config.use_motion_macros:
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
@@ -589,6 +613,9 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.config.use_joint_target_head:
+            joint_targets = output[..., -JOINT_TARGET_SIZE:]
+            output = output[..., :-JOINT_TARGET_SIZE]
         if self.turn_frame is not None:
             output, turn_logits, turn_residual = split_turn_outputs(
                 output, with_residual=self.config.use_turn_frame_residual
@@ -615,6 +642,8 @@ class DiamondACTPolicy(ACTPolicy):
         if self.turn_frame is not None:
             # The station frame takes precedence over grasp and placement corrections.
             output = self.turn_frame(output, turn_logits, turn_residual)
+        if self.config.use_joint_target_head and with_joint_fallback:
+            output = torch.cat((output, joint_targets), dim=-1)
         return output, poses, None if target_logits is None else target_logits[1]
 
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:

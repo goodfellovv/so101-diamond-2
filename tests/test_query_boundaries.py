@@ -74,6 +74,7 @@ class QueryBoundaryTest(TestCase):
                 rollout.queries = rollout.boundary_refreshes = 0
                 rollout.controller_failures = rollout.gripper_recoveries = 0
                 rollout.line_recovery_attempts = 0
+                rollout.joint_target_recoveries = 0
                 rollout.run_motion = Mock(return_value=None)
                 predictions = np.zeros((len(logits), MOTION_OUTPUT_SIZE))
                 predictions[:, QUERY_BOUNDARY_INDEX] = logits
