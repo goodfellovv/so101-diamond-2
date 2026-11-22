@@ -1,4 +1,4 @@
-"""Compare recorded first-lift motions with Cartesian-endpoint substitutions."""
+"""Compare recorded motions with Cartesian-endpoint substitutions."""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ import numpy as np
 
 from so101_diamond.macro_rollout import _LiftScore
 from so101_diamond.motion import CartesianLine, JointMove, MotionController, MotionFailure, PoseMove
+from so101_diamond.recovery import FULL_REFERENCE_OUTCOME
 from so101_diamond.sim import FPS, HOME, DiamondSim
 
 
@@ -72,6 +73,8 @@ def _replay(sim, episode, labels, rows, *, use_poses: bool) -> dict:
         "converted_motions": converted,
         "max_joint_reconstruction_error_rad": max_joint_error,
         "failure": failure,
+        "assembly_success": sim.succeeded,
+        "final_pose": sim.goal_pose_metrics(),
     }
 
 
@@ -84,8 +87,9 @@ def main() -> None:
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "generation.json").read_text())
-    if manifest.get("outcome") != "first_lift":
-        parser.error("Expected an unmerged dataset of recorded first lifts")
+    outcome = manifest.get("outcome")
+    if outcome not in {"first_lift", FULL_REFERENCE_OUTCOME}:
+        parser.error("Expected an unmerged first-lift or full-reference dataset")
     recorded = manifest["episodes"]
     stop = args.offset + args.episodes
     if args.offset < 0 or args.episodes < 1 or stop > len(recorded):
@@ -116,12 +120,9 @@ def main() -> None:
                     "pose_moves": poses,
                 }
             )
-            print(
-                f"{episode['seed']} {episode['group']} "
-                f"reference lift {reference['supported_lift_step']} "
-                f"pose lift {poses['supported_lift_step']}",
-                flush=True,
-            )
+            metric = "supported_lift_step" if outcome == "first_lift" else "assembly_success"
+            print(f"{episode['seed']} {episode['group']} {metric}: "
+                  f"reference {reference[metric]}, pose moves {poses[metric]}", flush=True)
 
     report = {
         "reference_lifts": sum(
@@ -130,6 +131,10 @@ def main() -> None:
         "pose_move_lifts": sum(
             case["pose_moves"]["supported_lift_step"] > 0 for case in case_results
         ),
+        "reference_assemblies": sum(case["reference"]["assembly_success"] for case in case_results),
+        "pose_move_assemblies": sum(case["pose_moves"]["assembly_success"] for case in case_results),
+        "outcome": outcome,
+        "learned_policy_evaluated": False,
         "episodes": case_results,
     }
     args.report.parent.mkdir(parents=True, exist_ok=True)
