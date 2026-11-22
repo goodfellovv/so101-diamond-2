@@ -37,6 +37,7 @@ class DiamondACTConfig(ACTConfig):
     use_compression_anchors: bool = False
     use_held_placement_anchors: bool = False
     use_held_placement_yaw_anchor: bool = False
+    held_placement_yaw_from_endpoint: bool = False
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
     use_turn_frame_anchor: bool = False
@@ -107,6 +108,8 @@ class DiamondACTConfig(ACTConfig):
             or getattr(self, "use_spatial_joint_fallback", False)
         ):
             raise ValueError("Placement yaw requires held placement anchors and free yaw outputs")
+        if self.held_placement_yaw_from_endpoint and not self.use_held_placement_yaw_anchor:
+            raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
         if self.use_learned_query_boundaries and (
             not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
         ):

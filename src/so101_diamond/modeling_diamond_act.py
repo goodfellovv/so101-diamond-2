@@ -453,7 +453,14 @@ class DiamondACTPolicy(ACTPolicy):
             anchor_loss = (ref * command_weight).sum() / command_count
             if self.config.use_held_placement_yaw_anchor:
                 gate_loss, residual_loss = placement_yaw_losses(command, target, anchors, headings)
-                command, placement_active = apply_placement_yaw(command, scores, headings)
+                command, placement_active = apply_placement_yaw(
+                    command,
+                    scores,
+                    headings,
+                    endpoint_anchors=anchors
+                    if self.config.held_placement_yaw_from_endpoint
+                    else None,
+                )
         if self.grasp_frame is not None:
             command, grasp_frame_target = self.grasp_frame(
                 command, poses, target, suppress=placement_active
@@ -563,11 +570,18 @@ class DiamondACTPolicy(ACTPolicy):
         placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
-            output, scores, _, headings = self.motion_anchors.resolve(
+            output, scores, anchors, headings = self.motion_anchors.resolve(
                 output, poses, pinch, pinch_frame=frame
             )
             if self.config.use_held_placement_yaw_anchor:
-                output, placement_active = apply_placement_yaw(output, scores, headings)
+                output, placement_active = apply_placement_yaw(
+                    output,
+                    scores,
+                    headings,
+                    endpoint_anchors=anchors
+                    if self.config.held_placement_yaw_from_endpoint
+                    else None,
+                )
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses, suppress=placement_active)
         if self.turn_frame is not None:
