@@ -1,0 +1,279 @@
+"""Train and validate the pinch-centric carried-cube model on full references."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+from append_corrections import correction_source
+from label_reference_contacts import CONFIRM_TICKS, PADS, TABLE
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from prepare_data import episode_stops
+from safetensors.torch import save_file
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, TensorDataset
+
+from so101_diamond.carried_pose import OFFSET_SCALE_M, CarriedPose
+from so101_diamond.grasp_frame import orthonormal_axes
+from so101_diamond.held_orientation import CAMERA_KEYS, CROP_SIZE, STATE
+from so101_diamond.joint_history import _read_dataset
+from so101_diamond.recovery import FULL_REFERENCE_OUTCOME
+from so101_diamond.scene import CUBE_COUNT, JOINTS
+
+
+def carried_frames(bits: np.ndarray, grasped: np.ndarray) -> np.ndarray:
+    airborne = (bits & (PADS | TABLE)) == PADS
+    stable = airborne.copy()
+    for delay in range(1, CONFIRM_TICKS):
+        stable[delay:] &= airborne[:-delay]
+        stable[:delay] = False
+    rows = np.arange(len(grasped))
+    return (grasped >= 0) & stable[rows, grasped.clip(min=0)]
+
+
+def sample_rows(bits, carried, jaw, count, rng):
+    changes = np.flatnonzero(
+        np.r_[False, (carried[1:] != carried[:-1]) | (np.abs(np.diff(jaw)) > 0.02)]
+    )
+    transition = np.zeros(len(jaw), dtype=bool)
+    transition[(changes[:, None] + np.arange(-3, 4)).clip(0, len(jaw) - 1)] = True
+    contact = ((bits & PADS) != 0).any(axis=1)
+    buckets = (
+        transition,
+        ~transition & carried,
+        ~transition & ~carried & contact,
+        ~transition & ~carried & ~contact,
+    )
+    chosen = []
+    for bucket in buckets:
+        pool = np.flatnonzero(bucket)
+        chosen.extend(rng.choice(pool, min(len(pool), count // 4), replace=False))
+    remaining = np.setdiff1d(np.arange(len(jaw)), chosen)
+    chosen.extend(rng.choice(remaining, min(len(remaining), count - len(chosen)), replace=False))
+    return np.sort(chosen).astype(np.int64)
+
+
+@torch.no_grad()
+def _inputs(root, model, args, indices, states):
+    joints = torch.from_numpy(states[indices])
+    if args.q_only:
+        return torch.empty(len(joints), 0, dtype=torch.uint8), joints
+    data = LeRobotDataset(
+        "local/diamond-carried-pose", root=root, video_backend=args.video_backend, return_uint8=True
+    )
+    crops = torch.empty(
+        (len(indices), len(CAMERA_KEYS), 3, CROP_SIZE, CROP_SIZE), dtype=torch.uint8
+    )
+    for start in range(0, len(indices), 64):
+        ids = indices[start : start + 64]
+        items = data.__getitems__(ids.tolist())
+        if any(
+            int(row["index"]) != index or not np.array_equal(row[STATE].numpy(), states[index])
+            for row, index in zip(items, ids, strict=True)
+        ):
+            raise ValueError(f"Decoded frames do not match recorded row order in {root}")
+        images = torch.stack([torch.stack([row[key] for key in CAMERA_KEYS]) for row in items])
+        if images.dtype != torch.uint8:
+            raise ValueError("Video decoder did not return uint8 camera frames")
+        span = slice(start, start + len(ids))
+        pinch, _ = model.pinch(joints[span].to(args.device))
+        crops[span] = (
+            (model.crop(images.to(args.device), pinch) * 255).round().to(torch.uint8).cpu()
+        )
+    return crops, joints
+
+
+def _load(model, args):
+    records = []
+    offset = 0
+    for root in args.roots:
+        source, _ = correction_source(root)
+        manifest = json.loads((root / "generation.json").read_text())
+        features = json.loads((root / "meta/info.json").read_text())["features"]
+        if manifest["outcome"] != FULL_REFERENCE_OUTCOME or any(
+            features[key]["dtype"] != "video" for key in CAMERA_KEYS
+        ):
+            raise ValueError(f"Expected a full-reset video source in {root}")
+        stops = episode_stops(root, source.episodes, source.frames)
+        seeds = [row["seed"] for row in manifest["episodes"]]
+        if source.episodes < 2:
+            raise ValueError(f"At least two seed-disjoint episodes are required in {root}")
+        records.append((root, offset, stops, seeds))
+        offset += source.frames
+    seeds = np.concatenate([seeds for _, _, _, seeds in records])
+    ends = np.concatenate([start + stops for _, start, stops, _ in records])
+    with np.load(args.labels, allow_pickle=False) as labels:
+        if (
+            np.unique(seeds).size != len(seeds)
+            or not np.array_equal(labels["episode_seed"], seeds)
+            or not np.array_equal(labels["episode_stop"], ends)
+        ):
+            raise ValueError("Contact labels do not match the ordered video roots and episodes")
+        bits = labels["contact_bits"]
+        grasped = labels["grasped_cube"]
+        poses = labels["grasped_pose_in_pinch"]
+    if (
+        bits.shape != (offset, CUBE_COUNT)
+        or bits.dtype != np.uint8
+        or grasped.shape != (offset,)
+        or grasped.dtype != np.int8
+        or not np.all((-1 <= grasped) & (grasped < CUBE_COUNT))
+        or poses.shape != (offset, 9)
+        or poses.dtype != np.float32
+        or not np.isfinite(poses).all()
+    ):
+        raise ValueError("Malformed frame-aligned contact data")
+    chunks = [[], []]
+    split = {"train_seeds": [], "validation_seeds": []}
+    for root, offset, stops, seeds in records:
+        states, episode_ids = _read_dataset(root)
+        if states.shape != (stops[-1], len(JOINTS)) or not np.array_equal(
+            episode_ids, np.repeat(np.arange(len(stops)), np.diff(stops, prepend=0))
+        ):
+            raise ValueError(f"Recorded states are misaligned in {root}")
+        count = min(len(seeds) - 1, max(1, round(args.validation_fraction * len(seeds))))
+        rank = sorted(seeds, key=lambda seed: np.random.default_rng([args.seed, seed]).random())
+        held_out = set(rank[:count])
+        indices, carried_all, validation = [], [], []
+        for seed, start, stop in zip(seeds, np.r_[0, stops[:-1]], stops, strict=True):
+            sl = slice(offset + start, offset + stop)
+            carried = carried_frames(bits[sl], grasped[sl])
+            rng = np.random.default_rng([args.seed, seed])
+            rows = sample_rows(
+                bits[sl], carried, states[start:stop, -1], args.frames_per_episode, rng
+            )
+            indices.extend(start + rows)
+            carried_all.extend(carried[rows])
+            validation.extend([seed in held_out] * len(rows))
+            split["validation_seeds" if seed in held_out else "train_seeds"].append(seed)
+        ids = np.asarray(indices)
+        crops, joints = _inputs(root, model, args, ids, states)
+        targets = torch.from_numpy(poses[offset + ids])
+        carried = torch.from_numpy(np.asarray(carried_all))
+        validation = torch.as_tensor(validation)
+        for group, select in enumerate((~validation, validation)):
+            chunks[group].append((crops[select], joints[select], carried[select], targets[select]))
+    datasets = [
+        TensorDataset(*(torch.cat(parts) for parts in zip(*data, strict=True))) for data in chunks
+    ]
+    return *datasets, split
+
+
+def _loss(logits, estimated, carried, expected):
+    pose = torch.cat(
+        ((estimated[:, :3] - expected[:, :3]) / OFFSET_SCALE_M, estimated[:, 3:] - expected[:, 3:]),
+        dim=1,
+    )
+    pose_loss = F.smooth_l1_loss(pose, torch.zeros_like(pose), reduction="none").mean(-1)
+    return F.binary_cross_entropy_with_logits(logits, carried.float()) + (
+        pose_loss * carried
+    ).sum() / carried.sum().clamp_min(1)
+
+
+@torch.inference_mode()
+def _evaluate(model, loader, device):
+    scores, centers, angles, positives = [], [], [], []
+    model.eval()
+    for crops, joints, carried, expected in loader:
+        logits, pose = model.classify(crops.to(device).float() / 255, joints.to(device))
+        scores.append(logits.sigmoid().cpu())
+        positives.append(carried)
+        pose = pose.cpu()[carried]
+        expected = expected[carried]
+        centers.append((pose[:, :3] - expected[:, :3]).norm(dim=1) * 1000)
+        cosine = (
+            (orthonormal_axes(pose[:, 3:]) * orthonormal_axes(expected[:, 3:])).sum((1, 2)) - 1
+        ) / 2
+        angles.append(cosine.clamp(-1, 1).arccos().rad2deg())
+    scores, positive = torch.cat(scores), torch.cat(positives)
+    thresholds = {}
+    for cutoff in (0.5, 0.8, 0.95):
+        accepted = scores >= cutoff
+        thresholds[str(cutoff)] = {
+            "true_positive": int((accepted & positive).sum()),
+            "false_positive": int((accepted & ~positive).sum()),
+        }
+    return {
+        "frames": len(positive),
+        "carried": int(positive.sum()),
+        "thresholds": thresholds,
+        **{
+            key: dict(
+                zip(
+                    ("p50", "p90"),
+                    torch.cat(parts).quantile(torch.tensor([0.5, 0.9])).tolist(),
+                    strict=True,
+                )
+            )
+            for key, parts in (("center_mm", centers), ("orientation_deg", angles))
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="new safetensors weights file")
+    parser.add_argument("labels", type=Path, help="NPZ from label_reference_contacts.py")
+    parser.add_argument("roots", nargs="+", type=Path, help="raw video roots in label order")
+    parser.add_argument("--video-backend", default="torchcodec")
+    parser.add_argument("--q-only", action="store_true")
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--epochs", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--frames-per-episode", type=int, default=48)
+    parser.add_argument("--validation-fraction", type=float, default=0.20)
+    args = parser.parse_args()
+    if min(args.epochs, args.batch_size, args.frames_per_episode) < 1 or args.seed < 0:
+        parser.error("Require positive training counts and a nonnegative seed")
+    if not 0 < args.validation_fraction < 1:
+        parser.error("Validation fraction must be between zero and one")
+    report = args.output.with_suffix(".json")
+    if args.output.suffix != ".safetensors" or args.output.exists() or report.exists():
+        parser.error("Choose a new .safetensors output path")
+
+    torch.manual_seed(args.seed)
+    model = CarriedPose(q_only=args.q_only).to(args.device)
+    train, validation, split = _load(model, args)
+    for data in (train, validation):
+        carried = data.tensors[2]
+        if not carried.any() or carried.all():
+            raise ValueError("Each split needs both carried and non-carried frames")
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=8e-4)
+    batches = DataLoader(train, batch_size=args.batch_size, shuffle=True)
+    losses = []
+    for epoch in range(args.epochs):
+        model.train()
+        total = 0.0
+        for crops, joints, carried, pose in batches:
+            logits, predicted = model.classify(
+                crops.to(args.device).float() / 255, joints.to(args.device)
+            )
+            loss = _loss(logits, predicted, carried.to(args.device), pose.to(args.device))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            total += loss.detach().item() * len(joints)
+        losses.append(total / len(train))
+        print(f"epoch {epoch + 1}/{args.epochs}, train loss {losses[-1]:.4f}", flush=True)
+    metrics = _evaluate(model, DataLoader(validation, batch_size=args.batch_size), args.device)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    model_inputs = "q" if args.q_only else "rgb+q"
+    save_file(model.cpu().state_dict(), args.output, metadata={"input": model_inputs})
+    report.write_text(
+        json.dumps(
+            dict(
+                input=model_inputs, seed=args.seed, **split, train_loss=losses, validation=metrics
+            ),
+            allow_nan=False,
+            indent=2,
+        )
+        + "\n"
+    )
+    print(f"Wrote {args.output} and {report}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
