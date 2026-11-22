@@ -8,13 +8,19 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.transform import Rotation
 
 from .scene import (
+    ANGLE_TOLERANCE,
     CAMERAS,
     CUBE_COUNT,
     GOAL_XY,
     GOAL_YAW,
     HALF_CUBE,
+    HEIGHT_TOLERANCE,
     JOINTS,
+    MAX_SEAM,
+    NEIGHBORS,
+    POSITION_TOLERANCE,
     QUADRANTS,
+    SEAM_AXES,
     STAGING_OFFSET,
     TURN_XY,
     make_scene,
@@ -40,12 +46,6 @@ FACE_ROTATIONS = Rotation.from_euler(
     [[0, 0, 0], [180, 0, 0], [90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0]],
     degrees=True,
 )
-POSITION_TOLERANCE = 0.0025
-HEIGHT_TOLERANCE = 0.002
-ANGLE_TOLERANCE = np.deg2rad(8)
-MAX_SEAM = 0.003
-NEIGHBORS = np.array([[0, 1], [3, 2], [0, 3], [1, 2]])
-SEAM_AXES = np.array([0, 0, 1, 1])
 HOLD_STEPS = 15
 
 

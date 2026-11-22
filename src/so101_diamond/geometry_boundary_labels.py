@@ -10,10 +10,13 @@ from scipy.spatial.transform import Rotation
 
 from .cube_labels import CUBE_POSE, POSE_SIZE, POSITION_ORIGIN_M, POSITION_SCALE_M
 from .expert import STAGING_XY_TOLERANCE, STAGING_Z_TOLERANCE
-from .macro_labels import _recorded_batches, _save
 from .macro_rollout import LIFT_HOLD_STEPS, LIFT_Z_M
 from .macro_targets import phase_query_boundaries
 from .pinch_kinematics import PinchKinematics
+from .recorded_columns import macro_intervals as _macro_intervals
+from .recorded_columns import numeric_rows as _numeric_rows
+from .recorded_columns import recorded_batches as _recorded_batches
+from .recorded_columns import save_npz as _save
 from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, JOINTS, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FPS
 from .waypoint_labels import TaskPhase
@@ -67,45 +70,6 @@ def _confirmation_frames(poses: np.ndarray, q: np.ndarray, pinch: np.ndarray):
     new_placements = stage.any(axis=0) & ~seated[0]
     stage_frames = stage.argmax(axis=0)[new_placements]
     return np.nonzero(lift_start)[0], stage_frames
-
-
-def _macro_intervals(path: Path):
-    with np.load(path, allow_pickle=False) as archive:
-        start, stop, episode = (archive[key] for key in ("start", "stop", "episode_index"))
-    if (
-        start.ndim != 1
-        or not start.size
-        or stop.shape != start.shape
-        or episode.shape != start.shape
-        or any(array.dtype.kind not in "iu" for array in (start, stop, episode))
-        or start[0] != 0
-        or episode[0] != 0
-        or not np.array_equal(start[1:], stop[:-1])
-        or np.any(stop <= start)
-        or np.any(episode[1:] < episode[:-1])
-        or np.any(episode[1:] - episode[:-1] > 1)
-    ):
-        raise ValueError("Geometry boundaries require contiguous macro intervals and episode IDs")
-    ends = np.flatnonzero(np.r_[episode[1:] != episode[:-1], True]) + 1
-    return start, stop, episode, ends
-
-
-def _numeric_rows(batch, name: str, width: int) -> np.ndarray:
-    from pyarrow.types import is_fixed_size_list
-
-    column = batch.column(name)
-    valid_width = (
-        column.type.list_size == width
-        if is_fixed_size_list(column.type)
-        else np.all(column.value_lengths().to_numpy() == width)
-    )
-    flat = column.flatten()
-    if not valid_width or column.null_count or flat.null_count:
-        raise ValueError(f"Expected finite float32 {name} with width {width}")
-    values = flat.to_numpy()
-    if values.dtype != np.float32 or not np.isfinite(values).all():
-        raise ValueError(f"Expected finite float32 {name} with width {width}")
-    return values.reshape(len(batch), width)
 
 
 def _episodes(dataset: Path, episode_stops: np.ndarray):

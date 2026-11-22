@@ -28,6 +28,8 @@ class DiamondACTConfig(ACTConfig):
     pinch_loss_weight: float = 0.0
     active_target_loss_weight: float = 0.0
     active_phase_labels_path: str | None = None
+    active_slot_loss_weight: float = 0.0
+    active_slot_labels_path: str | None = None
     use_joint_history: bool = False
     joint_history_path: str | None = None
     use_motion_macros: bool = False
@@ -91,6 +93,14 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("pinch_loss_weight must be nonnegative and finite")
         if not 0 <= self.active_target_loss_weight < math.inf:
             raise ValueError("active_target_loss_weight must be nonnegative and finite")
+        if not 0 <= self.active_slot_loss_weight < math.inf:
+            raise ValueError("active_slot_loss_weight must be nonnegative and finite")
+        if self.active_slot_loss_weight and not (
+            self.use_spatial_motions and self.active_target_loss_weight
+        ):
+            raise ValueError("Active-slot supervision requires a spatial ACT with an active target")
+        if self.active_slot_labels_path and not self.active_slot_loss_weight:
+            raise ValueError("active_slot_labels_path requires active-slot supervision")
         if self.pinch_loss_weight and not self.waypoint_loss_weight:
             raise ValueError("Pinch supervision requires the waypoint action head")
         if self.use_joint_history and self.residual_action_scale is None:

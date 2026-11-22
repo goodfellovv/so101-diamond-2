@@ -20,6 +20,12 @@ GOAL_CENTER = np.array([0.247, 0.0])
 QUADRANTS = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
 GOAL_XY = GOAL_CENTER + (HALF_CUBE + GAP / 2) * QUADRANTS
 GOAL_YAW = np.deg2rad([0, 90, 180, -90])
+POSITION_TOLERANCE = 0.0025
+HEIGHT_TOLERANCE = 0.002
+ANGLE_TOLERANCE = np.deg2rad(8)
+MAX_SEAM = 0.003
+NEIGHBORS = np.array([[0, 1], [3, 2], [0, 3], [1, 2]])
+SEAM_AXES = np.array([0, 0, 1, 1])
 STAGING_OFFSET = np.array([0.007, 0.010])
 TURN_XY = np.array([0.294, 0.148])
 

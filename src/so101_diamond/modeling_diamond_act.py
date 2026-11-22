@@ -43,6 +43,7 @@ from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
+from .slot_labels import NO_SLOT, SLOT_LABEL
 from .turn_frame import (
     TURN_FRAME_CLASSES,
     TURN_FRAME_RESIDUAL_SIZE,
@@ -172,6 +173,8 @@ class DiamondACTPolicy(ACTPolicy):
             geometry_size += POSE_SIZE + target_logits
         if config.use_goal_geometry:
             geometry_size += GoalGeometry.output_size
+        if config.active_slot_loss_weight:
+            geometry_size += CUBE_COUNT
         geometry_feature = PolicyFeature(FeatureType.ENV, (geometry_size,))
         model_config = replace(
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
@@ -210,6 +213,7 @@ class DiamondACTPolicy(ACTPolicy):
             waypoint_labels_path=None,
             joint_history_path=None,
             active_phase_labels_path=None,
+            active_slot_labels_path=None,
             motion_labels_path=None,
             geometry_boundary_labels_path=None,
             motion_phase_weights=None,
@@ -251,6 +255,8 @@ class DiamondACTPolicy(ACTPolicy):
         self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
         if config.active_target_loss_weight:
+            if config.active_slot_loss_weight:
+                target_logits += CUBE_COUNT
             self.active_target = nn.Sequential(
                 nn.Linear(target_input_size, 128), nn.SiLU(), nn.Linear(128, target_logits)
             )
@@ -287,7 +293,7 @@ class DiamondACTPolicy(ACTPolicy):
 
     def _geometry(
         self, batch: dict[str, Tensor], poses: Tensor
-    ) -> tuple[Tensor, tuple[Tensor, Tensor] | None]:
+    ) -> tuple[Tensor, tuple[Tensor, Tensor] | None, Tensor | None]:
         geometry = poses.flatten(1)
         if self.config.use_joint_history:
             if JOINT_HISTORY not in batch:
@@ -314,8 +320,13 @@ class DiamondACTPolicy(ACTPolicy):
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
         target_logits = None
+        slot_logits = None
         if self.active_target is not None:
             logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
+            if self.config.active_slot_loss_weight:
+                logits, slot_logits = logits.split(
+                    (CUBE_COUNT + 1 + len(TaskPhase), CUBE_COUNT), dim=1
+                )
             cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
             selection = cubes.softmax(dim=1)
             target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
@@ -324,7 +335,9 @@ class DiamondACTPolicy(ACTPolicy):
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
-        return geometry, target_logits
+        if slot_logits is not None:
+            geometry = torch.cat((geometry, slot_logits.softmax(dim=1)), dim=1)
+        return geometry, target_logits, slot_logits
 
     def _active_target_loss(
         self, poses: Tensor, labels: Tensor, active: Tensor, logits: tuple[Tensor, Tensor]
@@ -606,7 +619,7 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError("This checkpoint predicts direct joint commands")
         self.eval()
         poses = self._estimate_poses(batch)
-        geometry, target_logits = self._geometry(batch, poses)
+        geometry, target_logits, _ = self._geometry(batch, poses)
         output, _ = self.model(
             {
                 **batch,
@@ -656,7 +669,7 @@ class DiamondACTPolicy(ACTPolicy):
             poses, pose_loss = self.pose_encoder.predict_with_loss(
                 [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
             )
-        geometry, target_logits = self._geometry(batch, poses)
+        geometry, target_logits, slot_logits = self._geometry(batch, poses)
         act_batch = {**batch, OBS_ENV_STATE: geometry}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
@@ -682,6 +695,21 @@ class DiamondACTPolicy(ACTPolicy):
             )
             loss = loss + self.config.active_target_loss_weight * target_loss
             stats.update(target_stats)
+        if slot_logits is not None:
+            if SLOT_LABEL not in batch or batch[SLOT_LABEL].shape != slot_logits.shape[:1]:
+                raise ValueError("Active-slot supervision requires aligned active_slot_labels_path")
+            slots = batch[SLOT_LABEL].long()
+            valid = slots != NO_SLOT
+            count = valid.sum().clamp_min(1)
+            slot_loss = (
+                F.cross_entropy(slot_logits, slots, ignore_index=NO_SLOT, reduction="sum") / count
+            )
+            loss = loss + self.config.active_slot_loss_weight * slot_loss
+            stats["active_slot_loss"] = slot_loss.detach().item()
+            stats["active_slot_accuracy"] = (
+                ((slot_logits.argmax(1) == slots) & valid).sum() / count
+            ).item()
+            stats["active_slot_fraction"] = valid.float().mean().item()
         return loss, stats
 
     @torch.no_grad()
@@ -697,7 +725,7 @@ class DiamondACTPolicy(ACTPolicy):
         if self._pose_memory is not None:
             memory = self._pose_memory if pose_memory is None else pose_memory
             batch = {**batch, POSE_HISTORY: memory.update(poses, pose_slots)}
-        geometry, _ = self._geometry(batch, poses)
+        geometry, _, _ = self._geometry(batch, poses)
         actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: geometry})
         if self.config.waypoint_loss_weight:
             actions, _, _ = self._waypoint_chunk(actions)

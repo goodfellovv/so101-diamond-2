@@ -139,3 +139,22 @@ python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
 Файл памяти получают из записанных RGB-кадров и углов суставов теми же весами,
 которые заморожены при обучении. При оценке ACT сохраняет оценки из уже
 обработанных кадров.
+
+## Целевая ячейка в пространственном ACT
+
+Дополнительная голова предсказывает одну из четырёх ячеек для активного
+кубика. При обучении номер ячейки берётся из итоговой позы того же кубика
+в демонстрации. Разметка пропускает незавершённые сборки, неактивные кадры
+и сжатие. При запуске распределение по ячейкам получается из признаков ACT.
+
+```bash
+python -m so101_diamond.slot_labels "$DATASET" "$MACROS" "$PHASES" outputs/active-slots.npz
+python scripts/init_active_slot_head.py "$SPATIAL_ACT" outputs/spatial-active-slot
+python -m so101_diamond.train --config_path="$SPATIAL_TRAIN_CONFIG" \
+  --policy.path=outputs/spatial-active-slot \
+  --policy.motion_labels_path="$MACROS" --policy.active_phase_labels_path="$PHASES" \
+  --policy.active_slot_labels_path=outputs/active-slots.npz
+```
+
+Генератор печатает число эпизодов и кадров с разметкой. Конвертация
+инициализирует нулями новые выходы головы и новые столбцы проекции ACT.

@@ -15,6 +15,7 @@ from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_T
 from .motion_context import MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
+from .slot_labels import SLOT_LABEL, read_slot_labels
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 RGB_MEAN = (0.485, 0.456, 0.406)
@@ -36,15 +37,35 @@ def _batch_with_training_labels(
     pose_memory=None,
     motion_targets=None,
     motion_history=False,
+    active_slots=None,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
         transition[TransitionKey.COMPLEMENTARY_DATA][CUBE_POSE] = batch[CUBE_POSE]
     if "index" in batch and any(
         labels is not None
-        for labels in (waypoint_labels, joint_history, active_phases, pose_memory, motion_targets)
+        for labels in (
+            waypoint_labels,
+            joint_history,
+            active_phases,
+            active_slots,
+            pose_memory,
+            motion_targets,
+        )
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
+        if active_slots is not None:
+            slots, bounds = active_slots
+            episode = torch.searchsorted(bounds[1:], indices, right=True)
+            recorded_episode = batch["episode_index"].reshape(-1).cpu()
+            recorded_frame = batch["frame_index"].reshape(-1).cpu()
+            if (
+                torch.any((indices < 0) | (indices >= len(slots)))
+                or not torch.equal(episode, recorded_episode)
+                or not torch.equal(indices - bounds[episode], recorded_frame)
+            ):
+                raise ValueError("Active slot labels do not match the recorded episode frames")
+            transition[TransitionKey.COMPLEMENTARY_DATA][SLOT_LABEL] = slots[indices]
         if motion_targets is not None:
             target, multiplier, joints = motion_targets.supervision(indices)
             complementary = transition[TransitionKey.COMPLEMENTARY_DATA]
@@ -108,6 +129,12 @@ def _use_training_labels(preprocessor, config):
         ):
             raise ValueError("Active phase labels contain an unknown body or phase ID")
         active_phases = torch.from_numpy(array)
+    active_slots = None
+    if slot_path := getattr(config, "active_slot_labels_path", None):
+        if active_phases is None:
+            raise ValueError("Active slot labels require aligned active phase labels")
+        slots, bounds = read_slot_labels(slot_path, active_phases.numpy())
+        active_slots = torch.from_numpy(slots), torch.from_numpy(bounds)
     pose_memory = None
     if config.pose_memory_path is not None:
         pose_memory = read_sidecar(
@@ -168,6 +195,7 @@ def _use_training_labels(preprocessor, config):
         waypoint_labels=labels,
         joint_history=history,
         active_phases=active_phases,
+        active_slots=active_slots,
         pose_memory=pose_memory,
         motion_targets=motion_targets,
         motion_history=config.use_motion_history,
