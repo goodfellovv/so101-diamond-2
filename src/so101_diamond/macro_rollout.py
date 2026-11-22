@@ -991,20 +991,8 @@ def evaluate_macro(
         raise ValueError("A staged checkpoint requires assembly, staged cadence and batch size 1")
     if staged_release_gate not in STAGED_RELEASE_MODES:
         raise ValueError("Unknown staged release mode")
-    if staged_release_gate != "off" and (
-        staged_checkpoint is None
-        or any(
-            actor is not None
-            for actor in (
-                placement_checkpoint,
-                turn_checkpoint,
-                lift_recovery_checkpoint,
-                late_assembly_checkpoint,
-                assembly_recovery_checkpoint,
-            )
-        )
-    ):
-        raise ValueError("Release diagnostics compare the primary and staged ACT only")
+    if staged_release_gate != "off" and staged_checkpoint is None:
+        raise ValueError("Compression release clearance requires a staged checkpoint")
     if staged_yaw_tolerance_deg is not None and (
         staged_motions_per_query is None or not 0 <= staged_yaw_tolerance_deg <= 180
     ):
