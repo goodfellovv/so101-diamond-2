@@ -285,7 +285,7 @@ class DiamondACTPolicy(ACTPolicy):
             )
 
     def _geometry(
-        self, batch: dict[str, Tensor], poses: Tensor
+        self, batch: dict[str, Tensor], poses: Tensor, *, active_query: Tensor | None = None
     ) -> tuple[Tensor, tuple[Tensor, Tensor] | None]:
         geometry = poses.flatten(1)
         if self.config.use_joint_history:
@@ -317,6 +317,15 @@ class DiamondACTPolicy(ACTPolicy):
             logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
             cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
             selection = cubes.softmax(dim=1)
+            probability = self.config.active_target_teacher_probability
+            if probability is not None:
+                query = cubes.argmax(dim=1)
+                if self.training and active_query is not None and probability:
+                    teach = torch.rand(query.shape, device=query.device) < probability
+                    query = torch.where(teach, active_query, query)
+                hard = F.one_hot(query, num_classes=CUBE_COUNT + 1).to(selection.dtype)
+                # Use a discrete context and pass action gradients through the soft selection.
+                selection = hard + (selection - selection.detach()) if self.training else hard
             target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
             geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
             target_logits = cubes, phases
@@ -325,18 +334,24 @@ class DiamondACTPolicy(ACTPolicy):
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
         return geometry, target_logits
 
-    def _active_target_loss(
-        self, poses: Tensor, labels: Tensor, active: Tensor, logits: tuple[Tensor, Tensor]
-    ) -> tuple[Tensor, dict]:
+    @torch.no_grad()
+    def _match_active_target(
+        self, poses: Tensor, labels: Tensor, active: Tensor
+    ) -> tuple[Tensor, Tensor]:
         # Sidecar ids refer to original bodies. Pose queries have no fixed body identity.
-        with torch.no_grad():
-            assignments = self.pose_encoder.assignments
-            alternatives = labels.reshape(-1, CUBE_COUNT, POSE_SIZE)[:, assignments, :3]
-            distances = (poses[:, None, :, :3] - alternatives).square().sum((-1, -2))
-            matched = assignments[distances.argmin(dim=1)]
-            active_ids, phase_ids = active.long().unbind(dim=1)
-            query = (matched == active_ids[:, None]).long().argmax(dim=1)
-            query = torch.where(active_ids >= 0, query, CUBE_COUNT)
+        assignments = self.pose_encoder.assignments
+        alternatives = labels.reshape(-1, CUBE_COUNT, POSE_SIZE)[:, assignments, :3]
+        distances = (poses[:, None, :, :3] - alternatives).square().sum((-1, -2))
+        matched = assignments[distances.argmin(dim=1)]
+        active_ids, phase_ids = active.long().unbind(dim=1)
+        query = (matched == active_ids[:, None]).long().argmax(dim=1)
+        return torch.where(active_ids >= 0, query, CUBE_COUNT), phase_ids
+
+    @staticmethod
+    def _active_target_loss(
+        labels: tuple[Tensor, Tensor], logits: tuple[Tensor, Tensor]
+    ) -> tuple[Tensor, dict]:
+        query, phase_ids = labels
         cube_logits, phase_logits = logits
         loss = F.cross_entropy(cube_logits, query) + F.cross_entropy(phase_logits, phase_ids)
         return loss, {
@@ -655,7 +670,18 @@ class DiamondACTPolicy(ACTPolicy):
             poses, pose_loss = self.pose_encoder.predict_with_loss(
                 [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
             )
-        geometry, target_logits = self._geometry(batch, poses)
+        target_labels = None
+        if self.active_target is not None:
+            if ACTIVE_PHASE_LABEL not in batch:
+                raise ValueError(
+                    "Active-target supervision requires aligned active_phase_labels_path"
+                )
+            target_labels = self._match_active_target(
+                poses, batch[CUBE_POSE], batch[ACTIVE_PHASE_LABEL]
+            )
+        geometry, target_logits = self._geometry(
+            batch, poses, active_query=target_labels[0] if target_labels is not None else None
+        )
         act_batch = {**batch, OBS_ENV_STATE: geometry}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
@@ -672,13 +698,8 @@ class DiamondACTPolicy(ACTPolicy):
         loss = action_loss + self.config.pose_loss_weight * pose_loss
         stats["pose_loss"] = pose_loss.detach().item()
         if target_logits is not None:
-            if ACTIVE_PHASE_LABEL not in batch:
-                raise ValueError(
-                    "Active-target supervision requires aligned active_phase_labels_path"
-                )
-            target_loss, target_stats = self._active_target_loss(
-                poses, batch[CUBE_POSE], batch[ACTIVE_PHASE_LABEL], target_logits
-            )
+            assert target_labels is not None
+            target_loss, target_stats = self._active_target_loss(target_labels, target_logits)
             loss = loss + self.config.active_target_loss_weight * target_loss
             stats.update(target_stats)
         return loss, stats
