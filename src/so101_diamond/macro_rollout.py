@@ -56,6 +56,9 @@ UPWARD_LINE_MIN_HEIGHT_M = 0.050
 JOINT_TARGET_MAX_POSITION_ERROR_M = 0.015
 JOINT_TARGET_MAX_HEIGHT_ERROR_M = 0.008
 TURN_ORIENTATION_THRESHOLD = 0.95
+STAGED_RELEASE_MIN_JAW_RAD = 0.28
+STAGED_RELEASE_MIN_PINCH_Z_M = 0.040
+STAGED_RELEASE_MODES = ("off", "audit", "required")
 
 
 def decode_motion(
@@ -120,7 +123,7 @@ class _LiftScore:
         self.lifted = np.zeros(len(self.cubes), dtype=bool)
         self.peak_height_mm = 0.0
 
-    def observe(self, sim: DiamondSim) -> bool:
+    def pad_support(self, sim: DiamondSim) -> np.ndarray:
         support = np.zeros(len(self.cubes), dtype=np.uint8)
         for contact in sim.data.contact:
             pad, other = contact.geom1, contact.geom2
@@ -129,6 +132,10 @@ class _LiftScore:
             cube = self.cubes.get(sim.model.geom_bodyid[other])
             if pad in self.pads and cube is not None:
                 support[cube] |= self.pads[pad]
+        return support
+
+    def observe(self, sim: DiamondSim) -> bool:
+        support = self.pad_support(sim)
         heights = sim.cube_positions[:, 2]
         self.peak_height_mm = max(self.peak_height_mm, 1000 * float(heights.max()))
         eligible = (support == 3) & (heights >= LIFT_Z_M)
@@ -138,6 +145,8 @@ class _LiftScore:
 
 
 class _MacroRollout(_Rollout):
+    staged_handoff: dict | None = None
+
     def __init__(
         self,
         sim: DiamondSim,
@@ -156,6 +165,7 @@ class _MacroRollout(_Rollout):
         staged_yaw_tolerance_deg: float | None = None,
         protect_staged_grasps: bool = False,
         audit_staged_grasps: bool = False,
+        staged_release_gate: str = "off",
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -172,6 +182,10 @@ class _MacroRollout(_Rollout):
         self.boundary_refreshes = 0
         self.staged_cadence_step: int | None = None
         self.staged_yaw_tolerance_deg = staged_yaw_tolerance_deg
+        self.staged_release_gate = staged_release_gate
+        if staged_release_gate != "off":
+            self.staged_handoff = {"first_candidate": None, "first_latch": None, "blocked": 0}
+            self.staged_handoff_kinematics = mujoco.MjData(sim.model)
         self.protect_staged_grasps = protect_staged_grasps
         self.audit_staged_grasps = audit_staged_grasps
         self.staged_grasp_poses: np.ndarray | None = None
@@ -215,11 +229,41 @@ class _MacroRollout(_Rollout):
         if self.staged_cadence_step is None and _estimated_cubes_staged(
             poses, yaw_tolerance_deg=self.staged_yaw_tolerance_deg
         ):
-            self.staged_cadence_step = self.steps
+            if self.staged_handoff is None or self._check_staged_release():
+                self.staged_cadence_step = self.steps
         return self.staged_cadence_step is not None
 
-    def _read_pinch(self) -> np.ndarray:
-        data = self.controller.kinematics
+    def _check_staged_release(self) -> bool:
+        trace = self.staged_handoff
+        assert trace is not None
+        jaw = float(self.sim.state[-1])
+        pinch_z = float(self._read_pinch(self.staged_handoff_kinematics)[2])
+        released = jaw >= STAGED_RELEASE_MIN_JAW_RAD and pinch_z >= STAGED_RELEASE_MIN_PINCH_Z_M
+        accept = released or self.staged_release_gate == "audit"
+        if accept or trace["first_candidate"] is None:
+            # Physics is only logged. The decision above uses measured joints and robot FK.
+            staged = self._physical_staging(self.sim.cube_positions)
+            snapshot = {
+                "step": self.steps,
+                "jaw_rad": jaw,
+                "pinch_z_m": pinch_z,
+                "release_clearance": released,
+                "physics_staged_cubes": int(staged.any(0).sum()),
+                "physics_two_pad_cube_indices": np.flatnonzero(
+                    self.lift_score.pad_support(self.sim) == 3
+                ).tolist(),
+            }
+            if trace["first_candidate"] is None:
+                trace["first_candidate"] = snapshot
+            if accept:
+                trace["first_latch"] = snapshot
+        if not accept:
+            trace["blocked"] += 1
+        return accept
+
+    def _read_pinch(self, data: mujoco.MjData | None = None) -> np.ndarray:
+        if data is None:
+            data = self.controller.kinematics
         data.qpos[self.sim.joint_addresses] = self.sim.state
         mujoco.mj_kinematics(self.sim.model, data)
         return data.site_xpos[self.controller.site]
@@ -890,6 +934,7 @@ def evaluate_macro(
     recover_joint_target: bool = False,
     protect_staged_grasps: bool = False,
     audit_staged_grasps: bool = False,
+    staged_release_gate: str = "off",
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -918,6 +963,22 @@ def evaluate_macro(
         objective != "assembly" or staged_motions_per_query is None or batch_size != 1
     ):
         raise ValueError("A staged checkpoint requires assembly, staged cadence and batch size 1")
+    if staged_release_gate not in STAGED_RELEASE_MODES:
+        raise ValueError("Unknown staged release mode")
+    if staged_release_gate != "off" and (
+        staged_checkpoint is None
+        or any(
+            actor is not None
+            for actor in (
+                placement_checkpoint,
+                turn_checkpoint,
+                lift_recovery_checkpoint,
+                late_assembly_checkpoint,
+                assembly_recovery_checkpoint,
+            )
+        )
+    ):
+        raise ValueError("Release diagnostics compare the primary and staged ACT only")
     if staged_yaw_tolerance_deg is not None and (
         staged_motions_per_query is None or not 0 <= staged_yaw_tolerance_deg <= 180
     ):
@@ -1095,6 +1156,7 @@ def evaluate_macro(
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
             protect_staged_grasps=protect_staged_grasps,
             audit_staged_grasps=audit_staged_grasps,
+            staged_release_gate=staged_release_gate,
         )
         if placement is not None:
             rollout.placement_routing = PlacementRouting()
@@ -1184,6 +1246,8 @@ def evaluate_macro(
                     continue
                 if staged_motions_per_query is not None:
                     result["staged_cadence_step"] = rollout.staged_cadence_step
+                if rollout.staged_handoff is not None:
+                    result["staged_handoff"] = rollout.staged_handoff
                 if rollout.placement_routing is not None:
                     result.update(rollout.placement_routing.report(rollout.steps))
                 if rollout.turn_routing is not None:
@@ -1212,7 +1276,9 @@ def evaluate_macro(
             for key in episodes[0]["staged_grasps"]
         }
         grasp_report["staged_grasps"] = {
-            "protection": protect_staged_grasps, "audit": audit_staged_grasps, **counts
+            "protection": protect_staged_grasps,
+            "audit": audit_staged_grasps,
+            **counts,
         }
     return {
         "checkpoint": checkpoint,
@@ -1226,6 +1292,15 @@ def evaluate_macro(
             else {}
         ),
         **({"staged_checkpoint": staged_checkpoint} if staged_checkpoint is not None else {}),
+        **(
+            {
+                "staged_release_gate": staged_release_gate,
+                "staged_release_min_jaw_rad": STAGED_RELEASE_MIN_JAW_RAD,
+                "staged_release_min_pinch_z_m": STAGED_RELEASE_MIN_PINCH_Z_M,
+            }
+            if staged_release_gate != "off"
+            else {}
+        ),
         **(
             {
                 "placement_checkpoint": placement_checkpoint,
@@ -1342,6 +1417,12 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--staged-checkpoint", help="ACT checkpoint to use after RGB staging")
     parser.add_argument(
+        "--staged-release-gate",
+        choices=STAGED_RELEASE_MODES,
+        default="off",
+        help="audit RGB handoff or require an open jaw and raised pinch before switching",
+    )
+    parser.add_argument(
         "--placement-checkpoint", help="ACT checkpoint for holding and placing cubes"
     )
     parser.add_argument("--placement-motions-per-query", type=int, default=3)
@@ -1422,6 +1503,7 @@ def run_cli(args: argparse.Namespace) -> None:
         recover_joint_target=args.recover_joint_target,
         protect_staged_grasps=args.protect_staged_grasps,
         audit_staged_grasps=args.audit_staged_grasps,
+        staged_release_gate=args.staged_release_gate,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")

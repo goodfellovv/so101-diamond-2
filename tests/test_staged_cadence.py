@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -10,6 +11,7 @@ from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
     _estimated_cubes_staged,
     _MacroRollout,
+    _predict_handoff,
     _predict_macro_batch,
 )
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
@@ -77,6 +79,56 @@ class StagedCadenceTest(TestCase):
         self.assertTrue(active.use_staged_cadence(loose))
         self.assertEqual(active.staged_cadence_step, 0)
         self.assertIsNone(other.staged_cadence_step)
+
+    def test_handoff_audit_logs_candidate_without_changing_the_latch(self):
+        rollout = self._release_rollout("audit")
+        self.assertTrue(rollout.use_staged_cadence(self._staged()))
+        self.assertEqual(rollout.staged_cadence_step, 0)
+        event = rollout.staged_handoff["first_candidate"]
+        self.assertIs(event, rollout.staged_handoff["first_latch"])
+        self.assertFalse(event["release_clearance"])
+        self.assertEqual(event["physics_staged_cubes"], 3)
+        self.assertEqual(event["physics_two_pad_cube_indices"], [1])
+
+    def test_required_release_keeps_the_primary_chunk_until_both_thresholds_pass(self):
+        rollout = self._release_rollout("required")
+        poses = self._staged()[None]
+        primary = np.zeros((1, 6, MOTION_OUTPUT_SIZE))
+        staged = np.ones((1, 3, MOTION_OUTPUT_SIZE))
+        with (
+            patch(
+                "so101_diamond.macro_rollout._predict_macro_batch", return_value=(primary, poses)
+            ),
+            patch("so101_diamond.macro_rollout._predict_specialist", return_value=staged),
+        ):
+            self.assertIs(_predict_handoff(rollout, [{}], (), (), 6, 3), primary)
+            rollout.steps = 12
+            rollout.sim.state[-1] = 0.28
+            self.assertIs(_predict_handoff(rollout, [{}], (), (), 6, 3), primary)
+            rollout.steps = 23
+            rollout.pinch[2] = 0.040
+            self.assertIs(_predict_handoff(rollout, [{}], (), (), 6, 3), staged)
+        trace = rollout.staged_handoff
+        self.assertEqual(trace["blocked"], 2)
+        self.assertEqual(trace["first_candidate"]["step"], 0)
+        self.assertEqual(trace["first_latch"]["step"], 23)
+        self.assertEqual(rollout.staged_cadence_step, 23)
+
+    @staticmethod
+    def _release_rollout(mode):
+        rollout = _MacroRollout.__new__(_MacroRollout)
+        rollout.staged_cadence_step = None
+        rollout.staged_yaw_tolerance_deg = None
+        rollout.staged_release_gate = mode
+        rollout.staged_handoff = {"first_candidate": None, "first_latch": None, "blocked": 0}
+        rollout.staged_handoff_kinematics = object()
+        rollout.steps = 0
+        rollout.pinch = np.array([0.2, 0.0, 0.02])
+        rollout._read_pinch = lambda _: rollout.pinch
+        rollout.sim = SimpleNamespace(state=np.array([0.20]), cube_positions=None)
+        rollout._physical_staging = lambda _: np.diag([True, True, False, True])
+        rollout.lift_score = SimpleNamespace(pad_support=lambda _: np.array([0, 3, 1, 0]))
+        return rollout
 
     @staticmethod
     def _staged():
