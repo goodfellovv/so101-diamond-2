@@ -149,6 +149,7 @@ def _use_training_labels(preprocessor, config):
             spatial=config.use_spatial_motions,
             active_phases=motion_phases,
             query_boundaries=query_boundaries,
+            geometry_boundary_labels_path=getattr(config, "geometry_boundary_labels_path", None),
             grasp_frame_anchor=grasp_frame_anchor,
             phase_motion_heads=phase_motion_heads,
             placement_yaw_anchor=placement_yaw_anchor,

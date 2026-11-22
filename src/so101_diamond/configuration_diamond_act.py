@@ -40,6 +40,7 @@ class DiamondACTConfig(ACTConfig):
     use_held_placement_yaw_anchor: bool = False
     held_placement_yaw_from_endpoint: bool = False
     use_learned_query_boundaries: bool = False
+    geometry_boundary_labels_path: str | None = None
     use_grasp_frame_anchor: bool = False
     use_turn_frame_anchor: bool = False
     use_turn_frame_residual: bool = False
@@ -113,6 +114,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
         if self.use_learned_query_boundaries and not self.use_spatial_motions:
             raise ValueError("Learned query boundaries require spatial motions")
+        if self.geometry_boundary_labels_path and (
+            not self.use_learned_query_boundaries or not self.motion_labels_path
+        ):
+            raise ValueError("Geometry labels require learned boundaries and motion labels")
         if self.use_grasp_frame_anchor and not self.use_spatial_motions:
             raise ValueError("Grasp frame anchoring requires spatial motions")
         if self.use_turn_frame_anchor and not self.use_spatial_motions:

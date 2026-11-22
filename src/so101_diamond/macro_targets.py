@@ -35,6 +35,14 @@ MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
 
 
+def phase_query_boundaries(episodes: np.ndarray, roles: np.ndarray) -> np.ndarray:
+    boundaries = np.ones(len(episodes), dtype=bool)
+    boundaries[:-1] = (episodes[:-1] != episodes[1:]) | (
+        roles[:-1] != roles[1:]
+    ).any(axis=1)
+    return boundaries
+
+
 class MacroTargets:
     def __init__(
         self,
@@ -45,6 +53,7 @@ class MacroTargets:
         spatial: bool = False,
         active_phases: np.ndarray | None = None,
         query_boundaries: bool = True,
+        geometry_boundary_labels_path: Path | str | None = None,
         grasp_frame_anchor: bool = False,
         phase_motion_heads: bool = False,
         placement_yaw_anchor: bool = False,
@@ -120,6 +129,8 @@ class MacroTargets:
         self.targets[:, 18] = np.log1p(settle)
         self.targets[cartesian, 19] = np.log(params[cartesian, 12])
         self.learned_query_boundaries = active_phases is not None and query_boundaries
+        if geometry_boundary_labels_path is not None and not self.learned_query_boundaries:
+            raise ValueError("Geometry boundary labels require aligned active phase boundaries")
         self.grasp_frame_anchor = grasp_frame_anchor
         self.phase_motion_heads = phase_motion_heads
         self.turn_frame_anchor = turn_frame_anchor
@@ -152,10 +163,20 @@ class MacroTargets:
                 roles[:, 1]
             ]
         if self.learned_query_boundaries:
-            boundaries = np.ones(n, dtype=np.float32)
-            boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
-                roles[:-1] != roles[1:]
-            ).any(axis=1)
+            boundaries = phase_query_boundaries(self.episode, roles)
+            if geometry_boundary_labels_path is not None:
+                with np.load(geometry_boundary_labels_path, allow_pickle=False) as file:
+                    events = file["events"]
+                    if (
+                        events.shape != (n,)
+                        or events.dtype != np.uint8
+                        or np.any(events > 3)
+                        or not np.array_equal(file["start"], self.start)
+                        or not np.array_equal(file["stop"], self.stop)
+                        or not np.array_equal(file["episode_index"], self.episode)
+                    ):
+                        raise ValueError("Geometry boundary labels must match the macro intervals")
+                boundaries |= events != 0
             self.targets[:, QUERY_BOUNDARY_INDEX] = boundaries
         if grasp_frame_anchor:
             self.targets[:, GRASP_FRAME_INDEX] = roles[:, 1] == TaskPhase.PICK

@@ -60,15 +60,22 @@ def _replay(episode: dict, *, outcome: str) -> tuple[np.ndarray, list[MotionSpan
 
 
 def _recorded_actions(dataset: Path, episode_stops: np.ndarray) -> np.ndarray:
+    return np.concatenate([
+        batch.column("action").flatten().to_numpy().reshape(len(batch), 6)
+        for batch in _recorded_batches(dataset, episode_stops, ("action",))
+    ])
+
+
+def _recorded_batches(dataset: Path, episode_stops: np.ndarray, features: tuple[str, ...]):
+    """Stream requested Parquet features in verified dataset and episode order."""
     from pyarrow.parquet import ParquetFile
 
     paths = sorted(dataset.glob("data/chunk-*/file-*.parquet"))
     if not paths:
         raise ValueError(f"No LeRobot Parquet files found in {dataset / 'data'}")
-    commands = []
     count = 0
+    columns = ["index", "episode_index", *features]
     for path in paths:
-        columns = ["index", "episode_index", "action"]
         for batch in ParquetFile(path).iter_batches(columns=columns, batch_size=4096):
             indices = batch.column("index").to_numpy()
             if not np.array_equal(indices, np.arange(count, count + len(batch))):
@@ -76,12 +83,12 @@ def _recorded_actions(dataset: Path, episode_stops: np.ndarray) -> np.ndarray:
             episodes = np.searchsorted(episode_stops, indices, side="right")
             if not np.array_equal(batch.column("episode_index").to_numpy(), episodes):
                 raise ValueError(f"Dataset episode boundaries disagree with the manifest in {path}")
-            actions = batch.column("action").flatten().to_numpy().reshape(len(batch), 6)
-            commands.append(actions)
             count += len(batch)
+            if count > episode_stops[-1]:
+                raise ValueError(f"Exceeded the expected frame count in {path}")
+            yield batch
     if count != episode_stops[-1]:
-        raise ValueError(f"Found {count} dataset commands but expected {episode_stops[-1]}")
-    return np.concatenate(commands)
+        raise ValueError(f"Found {count} dataset frames but expected {episode_stops[-1]}")
 
 
 def _encode(episodes: list[dict], recorded: np.ndarray, replays) -> dict[str, np.ndarray]:

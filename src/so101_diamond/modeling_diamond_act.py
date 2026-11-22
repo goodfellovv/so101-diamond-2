@@ -211,6 +211,7 @@ class DiamondACTPolicy(ACTPolicy):
             joint_history_path=None,
             active_phase_labels_path=None,
             motion_labels_path=None,
+            geometry_boundary_labels_path=None,
             motion_phase_weights=None,
             pose_memory_path=None,
         )
