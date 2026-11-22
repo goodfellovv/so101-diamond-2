@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation
 JAW_HALF_TURN = np.diag([-1.0, -1.0, 1.0])
 
 
-def fixture_rows(sources, event, validation, allow_incomplete):
+def fixture_rows(sources, event, validation, allow_incomplete, *, captures=("first-held",)):
     seen = set()
     for source in sources:
         manifest = source / "generation.json" if source.is_dir() else source
@@ -26,11 +26,15 @@ def fixture_rows(sources, event, validation, allow_incomplete):
             or data.get("quota_complete") is not complete
             or not (complete or allow_incomplete)
         ):
-            raise ValueError(f"Expected first-held validation fixtures in {manifest}")
+            raise ValueError(f"Expected held-release validation fixtures in {manifest}")
         for row in data["episodes"]:
             key = row["domain"], row["seed"]
-            if row.get("capture") != "first-held" or row["seed"] not in validation or key in seen:
-                raise ValueError(f"Invalid or duplicate first-held fixture {key} in {manifest}")
+            if (
+                row.get("capture", "pre-open") not in captures
+                or row["seed"] not in validation
+                or key in seen
+            ):
+                raise ValueError(f"Invalid or duplicate held fixture {key} in {manifest}")
             seen.add(key)
             yield manifest, row
 
