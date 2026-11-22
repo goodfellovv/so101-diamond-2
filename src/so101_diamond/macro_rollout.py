@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import cycle
@@ -388,15 +389,7 @@ def _predict_macro_batch(
     return commands, poses
 
 
-def _predict_macro_outputs(
-    policy,
-    preprocess,
-    observations: list[dict],
-    count: int,
-    *,
-    with_poses: bool = False,
-    with_phase: bool = False,
-) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+def _macro_inputs(preprocess, observations: list[dict]) -> dict:
     import torch
 
     batch = {}
@@ -408,7 +401,25 @@ def _predict_macro_outputs(
             channels_first = (2, 0, 1) if single else (0, 3, 1, 2)
             tensor = tensor.permute(channels_first).float().div_(255)
         batch[key] = tensor.unsqueeze(0) if single else tensor
-    inputs = preprocess(batch)
+    return preprocess(batch)
+
+
+def _pose_estimates(estimated, count: int) -> np.ndarray:
+    if estimated.shape != (count, CUBE_COUNT, POSE_SIZE):
+        raise ValueError("Expected a batch of estimated cube poses")
+    return estimated.float().cpu().numpy()
+
+
+def _predict_macro_outputs(
+    policy,
+    preprocess,
+    observations: list[dict],
+    count: int,
+    *,
+    with_poses: bool = False,
+    with_phase: bool = False,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    inputs = _macro_inputs(preprocess, observations)
     poses = None
     phases = None
     if with_phase:
@@ -421,9 +432,7 @@ def _predict_macro_outputs(
     else:
         output = policy.predict_motion_chunk(inputs)
     if with_poses or with_phase:
-        if estimated.shape != (len(observations), CUBE_COUNT, POSE_SIZE):
-            raise ValueError("Expected a batch of estimated cube poses")
-        poses = estimated.float().cpu().numpy()
+        poses = _pose_estimates(estimated, len(observations))
     if output.ndim != 3 or output.shape[0] != len(observations):
         raise ValueError("Expected motion predictions for the active rollouts")
     if output.shape[1] < count:
@@ -431,6 +440,35 @@ def _predict_macro_outputs(
     if output.shape[2] != MOTION_OUTPUT_SIZE:
         raise ValueError(f"Expected motion head width {MOTION_OUTPUT_SIZE}")
     return output[:, :count].float().cpu().numpy(), poses, phases
+
+
+def _load_lift_observer(
+    checkpoint: str, device: str, primary
+) -> Callable[[list[dict]], np.ndarray]:
+    import torch
+
+    policy, preprocess, _ = _load_act(checkpoint, device)
+    config = policy.config
+    if getattr(config, "use_pose_memory", False):
+        raise ValueError("The lift observer cannot use fixed-cadence pose memory")
+    if (
+        config.image_features != primary.config.image_features
+        or config.robot_state_feature != primary.config.robot_state_feature
+    ):
+        raise ValueError("Primary and lift observer checkpoints must use matching RGB and joints")
+    encoder = getattr(policy, "pose_encoder", None)
+    camera_keys = tuple(getattr(policy, "pose_camera_keys", ()))
+    if not callable(encoder) or not camera_keys or set(camera_keys) != set(config.image_features):
+        raise ValueError("The lift observer requires an RGB pose encoder")
+    encoder.eval()
+
+    @torch.inference_mode()
+    def estimate(observations: list[dict]) -> np.ndarray:
+        inputs = _macro_inputs(preprocess, observations)
+        poses = encoder([inputs[key] for key in camera_keys], inputs["observation.state"])
+        return _pose_estimates(poses, len(observations))[0]
+
+    return estimate
 
 
 def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> None:
@@ -492,6 +530,7 @@ def _predict_assembly_handoff(
     turn_motions_per_query: int = 3,
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
+    lift_observer: Callable[[list[dict]], np.ndarray] | None = None,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
@@ -509,10 +548,18 @@ def _predict_assembly_handoff(
         assert lift is not None
         if lift.timed_out(rollout.steps):
             lift.finish(rollout.steps, "timeout")
-        elif lift.started_at is not None and not lift.can_observe_lift(pinch, jaw):
-            return _predict_specialist(
-                rollout, observations, lift_recovery, lift_recovery_motions_per_query
-            )
+        elif lift.started_at is not None:
+            if not lift.can_observe_lift(pinch, jaw):
+                return _predict_specialist(
+                    rollout, observations, lift_recovery, lift_recovery_motions_per_query
+                )
+            if lift_observer is not None:
+                estimate = lift_observer(observations)
+                if not lift.observe_lift(rollout.steps, estimate, pinch, jaw):
+                    return _predict_specialist(
+                        rollout, observations, lift_recovery, lift_recovery_motions_per_query
+                    )
+                lift.finish(rollout.steps, "lifted")
     routes = []
     if placement is not None:
         assert rollout.placement_routing is not None
@@ -595,6 +642,7 @@ def evaluate_macro(
     turn_motions_per_query: int = 3,
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
+    lift_observer_checkpoint: str | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -631,6 +679,8 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or lift_recovery_motions_per_query < 1
     ):
         raise ValueError("Lift recovery requires assembly, batch size 1 and positive cadence")
+    if lift_observer_checkpoint is not None and lift_recovery_checkpoint is None:
+        raise ValueError("A lift observer requires a lift-recovery checkpoint")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -658,6 +708,9 @@ def evaluate_macro(
         ):
             task = "Placement" if placement_checkpoint is not None else "Turn"
             raise ValueError(f"{task} routing requires learned phase logits in the primary ACT")
+    lift_observer = None
+    if lift_observer_checkpoint is not None:
+        lift_observer = _load_lift_observer(lift_observer_checkpoint, device, policy)
     placement = None
     if placement_checkpoint is not None:
         placement_policy, placement_preprocess, _ = _load_act(placement_checkpoint, device)
@@ -742,6 +795,7 @@ def evaluate_macro(
                     turn_motions_per_query=turn_motions_per_query,
                     lift_recovery=lift_recovery,
                     lift_recovery_motions_per_query=lift_recovery_motions_per_query,
+                    lift_observer=lift_observer,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
                 )
@@ -830,6 +884,11 @@ def evaluate_macro(
             else {}
         ),
         **(
+            {"lift_observer_checkpoint": lift_observer_checkpoint}
+            if lift_observer_checkpoint is not None
+            else {}
+        ),
+        **(
             {"staged_yaw_tolerance_deg": staged_yaw_tolerance_deg}
             if staged_yaw_tolerance_deg is not None
             else {}
@@ -882,6 +941,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
     parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
     parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
+    parser.add_argument("--lift-observer-checkpoint", help="RGB pose encoder for confirming a lift")
     parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
@@ -918,6 +978,7 @@ def run_cli(args: argparse.Namespace) -> None:
         turn_motions_per_query=args.turn_motions_per_query,
         lift_recovery_checkpoint=args.lift_recovery_checkpoint,
         lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,
+        lift_observer_checkpoint=args.lift_observer_checkpoint,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from weakref import ref
 
 import numpy as np
 import torch
@@ -8,6 +9,7 @@ import torch
 from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
+    _load_lift_observer,
     _MacroRollout,
     _PlacementTimeout,
     _predict_assembly_handoff,
@@ -263,6 +265,80 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(chunks[0, 0, 0], 1)
         self.assertEqual(route.retry_at, LIFT_RECOVERY_TICK_LIMIT + SPECIALIST_RETRY_DELAY)
         self.assertEqual(route.report(rollout.steps)["lift_recovery_timeouts"], 1)
+
+    def test_observer_confirms_only_eligible_active_recovery_and_uses_primary_for_staging(self):
+        rollout = self._rollout()
+        route = rollout.lift_recovery_routing = LiftRecoveryRouting(rejection_streak=4)
+        primary = self._primary(_poses(held=False, at_turn=True))
+        recovery = self._specialist(2, count=6)
+        compression = self._specialist(3)
+        observer = Mock(side_effect=[_poses(held=False), _poses(held=True)])
+
+        def query(jaw):
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                None,
+                1,
+                3,
+                lift_recovery=recovery,
+                lift_observer=observer,
+                staged=compression,
+                staged_motions_per_query=3,
+            )[0, 0, 0]
+
+        self.assertEqual(query(0.2), 2)
+        self.assertEqual(query(0.31), 2)
+        observer.assert_not_called()
+        self.assertEqual(query(0.2), 2)
+        self.assertEqual(primary[0].predict_motion_chunk_with_poses.call_count, 1)
+
+        primary[0].poses = _poses(held=False)
+        rollout.steps = 60
+        self.assertEqual(query(0.2), 3)
+        self.assertEqual(route.first_rgb_lift_step, 60)
+        self.assertEqual(rollout.staged_cadence_step, 60)
+        self.assertEqual(observer.call_count, 2)
+        self.assertEqual(primary[0].predict_motion_chunk_with_poses.call_count, 2)
+
+    def test_lift_observer_retains_only_encoder_and_reuses_live_b1_packing(self):
+        camera = "observation.images.overhead"
+        config = SimpleNamespace(
+            image_features={camera: (3, 2, 4)}, robot_state_feature=(6,), use_pose_memory=False
+        )
+        encoder = Mock(return_value=torch.from_numpy(_poses(held=True)[None]))
+        loaded = []
+
+        class ObserverPolicy:
+            pass
+
+        def load(_checkpoint, _device):
+            policy = ObserverPolicy()
+            policy.config = config
+            policy.pose_encoder = encoder
+            policy.pose_camera_keys = (camera,)
+            loaded.append(ref(policy))
+
+            def preprocess(batch):
+                batch["observation.state"] = batch["observation.state"] + 0.5
+                return batch
+
+            return policy, preprocess, None
+
+        with patch("so101_diamond.macro_rollout._load_act", side_effect=load):
+            observer = _load_lift_observer("observer", "cpu", SimpleNamespace(config=config))
+        self.assertIsNone(loaded[0]())
+        encoder.eval.assert_called_once()
+        rgb = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+        joints = np.arange(6, dtype=np.float32)
+        result = observer([{camera: rgb, "observation.state": joints}])
+        np.testing.assert_array_equal(result, _poses(held=True))
+        pictures, state = encoder.call_args.args
+        expected_rgb = torch.from_numpy(rgb).permute(2, 0, 1).float().div(255).unsqueeze(0)
+        torch.testing.assert_close(pictures[0], expected_rgb, check_stride=True)
+        torch.testing.assert_close(state, torch.from_numpy(joints[None] + 0.5))
 
     @staticmethod
     def _rollout():
