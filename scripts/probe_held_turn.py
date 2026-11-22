@@ -11,7 +11,13 @@ import numpy as np
 from so101_diamond import held_placement_eval as placement
 from so101_diamond.expert import ExpertFailure
 from so101_diamond.learning import _load_act, seeds
-from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, _MacroRollout, _predict_macros
+from so101_diamond.macro_rollout import (
+    LIFT_HOLD_STEPS,
+    _MacroRollout,
+    _predict_macros,
+    add_ik_arguments,
+    summarize_ik,
+)
 from so101_diamond.recovery import _restore, _snapshot
 from so101_diamond.scene import HALF_CUBE, TURN_XY
 from so101_diamond.sim import HEIGHT_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
@@ -82,6 +88,8 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
         recover_gripper=args.recover_gripper,
         learned_query_boundaries=config.use_learned_query_boundaries,
         recover_upward_line=args.recover_upward_line,
+        project_high_clearance_ik=args.project_high_clearance_ik,
+        diagnose_ik_faults=args.diagnose_ik_faults,
     )
     rollout.cube, rollout.hold, rollout.peak_hold = cube, 0, 0
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
@@ -95,6 +103,8 @@ def _run(policy, preprocess, prefix, start, cube, seed, group, args):
         commands = _predict_macros(policy, preprocess, [rollout.observe()], args.motions_per_query)
         if (result := rollout.run_predictions(commands[0])) is not None:
             keys = ("success", "steps", "controller_failures")
+            if "ik_telemetry" in result:
+                keys += ("ik_telemetry",)
             return {key: result[key] for key in keys} | {"peak_hold": rollout.peak_hold}
 
 
@@ -108,6 +118,7 @@ def main():
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    add_ik_arguments(parser)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -159,6 +170,14 @@ def main():
             )
     report = dict(checkpoints=checkpoints, max_steps=args.max_steps, strata=strata)
     report["motions_per_query"] = args.motions_per_query
+    if args.project_high_clearance_ik or args.diagnose_ik_faults:
+        report["ik_telemetry"] = {
+            name: summarize_ik(
+                [episode[name] for stratum in strata.values() for episode in stratum["episodes"]],
+                projected=args.project_high_clearance_ik,
+            )
+            for name in policies
+        }
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 

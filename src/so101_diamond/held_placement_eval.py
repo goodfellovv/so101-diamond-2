@@ -11,7 +11,15 @@ from scipy.spatial.transform import Rotation
 from .expert import PICK_ORDER_DIRECTION, Expert, ExpertFailure
 from .joint_history import JointHistory
 from .learning import _load_act, _summary, seeds
-from .macro_rollout import LIFT_HOLD_STEPS, _EpisodeDone, _LiftScore, _MacroRollout, _predict_macros
+from .macro_rollout import (
+    LIFT_HOLD_STEPS,
+    _EpisodeDone,
+    _LiftScore,
+    _MacroRollout,
+    _predict_macros,
+    add_ik_arguments,
+    summarize_ik,
+)
 from .motion import JointMove, MotionController, PoseMove
 from .motion_context import HISTORY_COUNT, MotionHistory
 from .motion_trace import MotionTracing
@@ -167,6 +175,8 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
         recover_gripper=args.recover_gripper,
         learned_query_boundaries=config.use_learned_query_boundaries,
         recover_upward_line=args.recover_upward_line,
+        project_high_clearance_ik=getattr(args, "project_high_clearance_ik", False),
+        diagnose_ik_faults=getattr(args, "diagnose_ik_faults", False),
     )
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
@@ -188,6 +198,7 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
                 "success": result["success"],
                 "steps": result["steps"],
                 "controller_failures": result["controller_failures"],
+                **({"ik_telemetry": result["ik_telemetry"]} if "ik_telemetry" in result else {}),
                 "released_slot": score.slot,
                 "hold_steps": score.hold,
                 "disturbed_staged_cube": score.disturbed,
@@ -255,6 +266,8 @@ def evaluate_held_placement(args: argparse.Namespace) -> dict:
                         "episodes": episodes,
                     }
                 )
+    episodes = [episode for stratum in strata for episode in stratum["episodes"]]
+    projected = getattr(args, "project_high_clearance_ik", False)
     return {
         "checkpoint": args.checkpoint,
         "objective": "held-placement",
@@ -263,7 +276,12 @@ def evaluate_held_placement(args: argparse.Namespace) -> dict:
         "motions_per_query": args.motions_per_query,
         "recover_gripper": args.recover_gripper,
         "recover_upward_line": args.recover_upward_line,
-        "overall": _rate([episode for stratum in strata for episode in stratum["episodes"]]),
+        "overall": _rate(episodes),
+        **(
+            {"ik_telemetry": summarize_ik(episodes, projected=projected)}
+            if projected or getattr(args, "diagnose_ik_faults", False)
+            else {}
+        ),
         "strata": strata,
     }
 
@@ -278,6 +296,7 @@ def main() -> None:
     parser.add_argument("--motions-per-query", type=int, default=1)
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    add_ik_arguments(parser)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()

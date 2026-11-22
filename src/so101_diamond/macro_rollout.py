@@ -2,9 +2,10 @@
 
 import argparse
 import json
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import cycle
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .cube_labels import POSE_SIZE, POSITION_ORIGIN_M, POSITION_SCALE_M
 from .joint_history import JointHistory
 from .learning import _episode_result, _load_act, _Rollout, _summary, seeds
 from .motion import (
+    IK_POSITION_TOLERANCE_M,
     SPEED,
     CartesianLine,
     JointMove,
@@ -36,6 +38,7 @@ LIFT_HOLD_STEPS = 3
 NEARBY_GRIPPER_TARGET_M = 0.035
 UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
+STATIONARY_GRIPPER_DISTANCE_M = 0.003
 STAGING_CENTERS = GOAL_XY + STAGING_OFFSET * QUADRANTS
 
 
@@ -114,6 +117,68 @@ class _SpecialistTimeout(_SpecialistRefresh):
 _PlacementTimeout = _SpecialistTimeout
 
 
+@dataclass
+class _IKTelemetry:
+    strict_rejections: int = 0
+    projectable: int = 0
+    projections: int = 0
+    first_fault: dict | None = None
+
+    def record(
+        self,
+        motion: PoseMove | CartesianLine,
+        failure: MotionFailure,
+        last_command: np.ndarray,
+        step: int,
+        prefix_ticks: int,
+        projectable: bool,
+    ) -> None:
+        self.strict_rejections += 1
+        self.projectable += int(projectable)
+        if self.first_fault is not None:
+            return
+        best = min(
+            failure.fits,
+            key=lambda fit: (
+                fit.position_error_m > IK_POSITION_TOLERANCE_M,
+                fit.rotation_error_rad,
+                fit.position_error_m,
+            ),
+        )
+        self.first_fault = {
+            "motion": type(motion).__name__,
+            "step": step,
+            "prefix_ticks": prefix_ticks,
+            "failed_height_mm": float(1000 * failure.position[2]),
+            "position_error_mm": 1000 * best.position_error_m,
+            "rotation_error_deg": float(np.rad2deg(best.rotation_error_rad)),
+            "joint_branch_delta_rad": float(np.max(np.abs(best.joints - last_command[:5]))),
+            "projectable": projectable,
+        }
+
+    def report(self) -> dict:
+        return {
+            "strict_rejections": self.strict_rejections,
+            "projectable": self.projectable,
+            "projections": self.projections,
+            "first_fault": self.first_fault,
+        }
+
+
+def summarize_ik(episodes: list[dict], *, projected: bool) -> dict:
+    traces = [episode["ik_telemetry"] for episode in episodes]
+    first = [trace["first_fault"] for trace in traces if trace["first_fault"] is not None]
+    return {
+        "projection_enabled": projected,
+        **{
+            key: sum(trace[key] for trace in traces)
+            for key in ("strict_rejections", "projectable", "projections")
+        },
+        "first_faults_by_motion": dict(Counter(fault["motion"] for fault in first)),
+        "first_faults_projectable": sum(fault["projectable"] for fault in first),
+    }
+
+
 class _LiftScore:
     """Evaluation-only score for one sustained two-pad lift."""
 
@@ -159,6 +224,8 @@ class _MacroRollout(_Rollout):
         learned_query_boundaries: bool = False,
         recover_upward_line: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
+        project_high_clearance_ik: bool = False,
+        diagnose_ik_faults: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -169,6 +236,10 @@ class _MacroRollout(_Rollout):
         self.spatial = spatial
         self.recover_gripper = recover_gripper
         self.recover_upward_line = recover_upward_line
+        self.project_high_clearance_ik = project_high_clearance_ik
+        self.ik_telemetry = (
+            _IKTelemetry() if project_high_clearance_ik or diagnose_ik_faults else None
+        )
         self.learned_query_boundaries = learned_query_boundaries
         self.queries = 0
         self.boundary_refreshes = 0
@@ -194,6 +265,7 @@ class _MacroRollout(_Rollout):
             frequency=FPS,
             read_pinch=self._read_pinch,
             send=self._send,
+            trace_ik_faults=self.ik_telemetry is not None,
         )
 
     def observe(self, renderer: mujoco.Renderer | None = None) -> dict:
@@ -285,6 +357,43 @@ class _MacroRollout(_Rollout):
         _, effective_frame, _ = self.controller.forward_pose(self.last_command)
         return replace(motion, frame=effective_frame)
 
+    def _ik_projection(
+        self, motion: Motion, failure: MotionFailure, before: int
+    ) -> PoseMove | None:
+        telemetry = self.ik_telemetry
+        if (
+            telemetry is None
+            or not failure.fits
+            or not isinstance(motion, (PoseMove, CartesianLine))
+        ):
+            return None
+        stationary_gripper = False
+        if self.recover_gripper and isinstance(motion, PoseMove):
+            position, _, _ = self.controller.forward_pose(self.last_command)
+            stationary_gripper = (
+                np.linalg.norm(motion.position - position) <= STATIONARY_GRIPPER_DISTANCE_M
+            )
+        projected = (
+            None
+            if stationary_gripper
+            else self.controller.project_clearance(motion, failure, self.last_command)
+        )
+        telemetry.record(
+            motion,
+            failure,
+            self.last_command,
+            self.steps,
+            self.steps - before,
+            projected is not None,
+        )
+        if projected is None or not self.project_high_clearance_ik:
+            return None
+        self.controller.target = self.last_command.astype(float)
+        telemetry.projections += 1
+        self.controller.execute(projected)
+        position, frame, grip = self.controller.forward_pose(self.last_command)
+        return PoseMove(position, frame, grip, projected.steps, projected.settle)
+
     def _execute(self, prediction: np.ndarray) -> None:
         remaining = self.limit - self.steps
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
@@ -300,8 +409,11 @@ class _MacroRollout(_Rollout):
         before = self.steps
         try:
             self.controller.execute(motion)
-        except MotionFailure:
-            if self.recover_gripper and isinstance(motion, PoseMove) and self.steps == before:
+        except MotionFailure as failure:
+            projected = self._ik_projection(motion, failure, before)
+            if projected is not None:
+                motion = projected
+            elif self.recover_gripper and isinstance(motion, PoseMove) and self.steps == before:
                 motion = self._gripper_only(motion)
             elif self.recover_upward_line and isinstance(motion, CartesianLine):
                 motion = self._retry_upward_line(motion)
@@ -332,6 +444,8 @@ class _MacroRollout(_Rollout):
                 result["gripper_recoveries"] = self.gripper_recoveries
             if self.recover_upward_line:
                 result["line_recovery_attempts"] = self.line_recovery_attempts
+            if self.ik_telemetry is not None:
+                result["ik_telemetry"] = self.ik_telemetry.report()
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -350,9 +464,11 @@ class _MacroRollout(_Rollout):
 
     def run_predictions(self, predictions: np.ndarray) -> dict | None:
         self.queries += 1
+        telemetry = getattr(self, "ik_telemetry", None)
         for index, prediction in enumerate(predictions):
             failures = self.controller_failures
             recoveries = self.gripper_recoveries, self.line_recovery_attempts
+            projections = 0 if telemetry is None else telemetry.projections
             try:
                 result = self.run_motion(prediction)
             except _SpecialistRefresh:
@@ -362,6 +478,7 @@ class _MacroRollout(_Rollout):
                 result is not None
                 or self.controller_failures != failures
                 or (self.gripper_recoveries, self.line_recovery_attempts) != recoveries
+                or (telemetry is not None and telemetry.projections != projections)
             ):
                 # Reobserve whenever the commanded motion could not be executed as predicted.
                 return result
@@ -645,6 +762,8 @@ def evaluate_macro(
     lift_observer_checkpoint: str | None = None,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
+    project_high_clearance_ik: bool = False,
+    diagnose_ik_faults: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -702,6 +821,8 @@ def evaluate_macro(
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if recover_gripper and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
+    if project_high_clearance_ik and not spatial:
+        raise ValueError("High-clearance IK projection requires a spatial motion policy")
     if placement_checkpoint is not None or turn_checkpoint is not None:
         if not callable(getattr(policy, "predict_motion_chunk_with_routing", None)) or not getattr(
             policy.config, "active_target_loss_weight", 0
@@ -764,6 +885,8 @@ def evaluate_macro(
             learned_query_boundaries=learned_query_boundaries,
             recover_upward_line=recover_upward_line,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
+            project_high_clearance_ik=project_high_clearance_ik,
+            diagnose_ik_faults=diagnose_ik_faults,
         )
         if placement is not None:
             rollout.placement_routing = PlacementRouting()
@@ -895,6 +1018,11 @@ def evaluate_macro(
         ),
         "recover_gripper": recover_gripper,
         **({"recover_upward_line": True} if recover_upward_line else {}),
+        **(
+            {"ik_telemetry": summarize_ik(episodes, projected=project_high_clearance_ik)}
+            if project_high_clearance_ik or diagnose_ik_faults
+            else {}
+        ),
         "overall": _summary(sum(ep["success"] for ep in episodes), len(episodes)),
         "groups": {
             name: _summary(sum(ep["success"] for ep in selected), len(selected))
@@ -908,6 +1036,11 @@ def evaluate_macro(
         },
         "episodes": episodes,
     }
+
+
+def add_ik_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--project-high-clearance-ik", action="store_true")
+    parser.add_argument("--diagnose-ik-faults", action="store_true")
 
 
 def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
@@ -949,6 +1082,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
+    add_ik_arguments(parser)
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -981,6 +1115,8 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_observer_checkpoint=args.lift_observer_checkpoint,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
+        project_high_clearance_ik=args.project_high_clearance_ik,
+        diagnose_ik_faults=args.diagnose_ik_faults,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")

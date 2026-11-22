@@ -13,10 +13,37 @@ from .scene import JOINTS
 SPEED = np.array([2.4, 2.0, 2.2, 2.3, 3.5, 4.5])
 IK_ROTATION_RESIDUAL = 0.26
 RECOVERY_ROTATION_RESIDUAL = 0.335
+IK_POSITION_RESIDUAL = 0.28
+IK_POSITION_SCALE = 120
+IK_ROTATION_SCALE = 0.65
+IK_POSITION_TOLERANCE_M = IK_POSITION_RESIDUAL / IK_POSITION_SCALE
+PROJECTION_MIN_HEIGHT_M = 0.050
+PROJECTION_MAX_DISTANCE_M = 0.035
+PROJECTION_MAX_ROTATION_RAD = np.deg2rad(22)
+PROJECTION_MAX_JOINT_DELTA = 0.35
+PROJECTION_MIN_JOINT_DELTA = 0.005
+
+
+@dataclass(frozen=True)
+class IKFit:
+    joints: np.ndarray
+    position_error_m: float
+    rotation_error_rad: float
 
 
 class MotionFailure(RuntimeError):
     """A requested motion could not be executed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        position: np.ndarray | None = None,
+        fits: tuple[IKFit, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.position = position
+        self.fits = fits
 
 
 @dataclass(frozen=True)
@@ -56,6 +83,11 @@ def line_steps(start: np.ndarray, end: np.ndarray, frequency: int, speed: float)
     return max(2, int(np.ceil(np.linalg.norm(end - start) * frequency / speed)))
 
 
+def _joint_frames(start: np.ndarray, target: np.ndarray, steps: int):
+    for t in np.linspace(0, 1, steps + 1)[1:]:
+        yield start + (target - start) * (3 * t**2 - 2 * t**3)
+
+
 class MotionController:
     """Convert motion parameters to servo commands using robot feedback and kinematics."""
 
@@ -68,6 +100,7 @@ class MotionController:
         frequency: int,
         read_pinch: Callable[[], np.ndarray],
         send: Callable[[np.ndarray], object],
+        trace_ik_faults: bool = False,
     ):
         self.model = model
         self.target = initial.astype(float)
@@ -75,6 +108,7 @@ class MotionController:
         self.frequency = frequency
         self.read_pinch = read_pinch
         self.send = send
+        self.trace_ik_faults = trace_ik_faults
         self.kinematics = mujoco.MjData(model)
         self.site = model.site("pinch").id
         self.joint_addresses = [model.joint(name).qposadr[0] for name in JOINTS]
@@ -111,12 +145,18 @@ class MotionController:
             mujoco.mj_kinematics(self.model, self.kinematics)
             actual_pos = self.kinematics.site_xpos[self.site]
             actual = self.kinematics.site_xmat[self.site].reshape(3, 3)
-            return np.concatenate(((actual_pos - position) * 120, (actual - frame).ravel() * 0.65))
+            return np.concatenate(
+                (
+                    (actual_pos - position) * IK_POSITION_SCALE,
+                    (actual - frame).ravel() * IK_ROTATION_SCALE,
+                )
+            )
 
         fallback = np.r_[initial[0], self.nominal[1:4], initial[4]]
         neutral_wrist = np.r_[fallback[:4], 0.0]
         opposite_wrist = np.r_[fallback[:4], -initial[4]]
         bounds = self.arm_bounds
+        fits = []
         for guess in (initial, fallback, neutral_wrist, opposite_wrist):
             result = least_squares(
                 residual,
@@ -128,9 +168,93 @@ class MotionController:
                 gtol=1e-5,
             )
             error = residual(result.x)
-            if np.linalg.norm(error[:3]) <= 0.28 and np.linalg.norm(error[3:]) <= rotation_residual:
+            position_error = np.linalg.norm(error[:3])
+            rotation_error = np.linalg.norm(error[3:])
+            if position_error <= IK_POSITION_RESIDUAL and rotation_error <= rotation_residual:
                 return result.x
-        raise MotionFailure(f"Unreachable pinch pose {position.round(3)}")
+            if self.trace_ik_faults:
+                chord = rotation_error / (IK_ROTATION_SCALE * np.sqrt(8))
+                fits.append(
+                    IKFit(
+                        result.x.copy(),
+                        float(position_error / IK_POSITION_SCALE),
+                        float(2 * np.arcsin(np.clip(chord, 0, 1))),
+                    )
+                )
+        raise MotionFailure(
+            f"Unreachable pinch pose {position.round(3)}",
+            position=position.copy(),
+            fits=tuple(fits),
+        )
+
+    def project_clearance(
+        self, motion: PoseMove | CartesianLine, failure: MotionFailure, last: np.ndarray
+    ) -> JointMove | None:
+        if failure.position is None or not failure.fits:
+            return None
+        measured = self.read_pinch().copy()
+        travel = np.linalg.norm(motion.position - measured)
+        if (
+            min(measured[2], motion.position[2], failure.position[2]) < PROJECTION_MIN_HEIGHT_M
+            or travel > PROJECTION_MAX_DISTANCE_M
+        ):
+            return None
+
+        candidates = []
+        for fit in failure.fits:
+            branch = np.max(np.abs(fit.joints - last[:5]))
+            if (
+                fit.position_error_m <= IK_POSITION_TOLERANCE_M
+                and fit.rotation_error_rad <= PROJECTION_MAX_ROTATION_RAD
+                and PROJECTION_MIN_JOINT_DELTA <= branch <= PROJECTION_MAX_JOINT_DELTA
+            ):
+                candidates.append((fit.rotation_error_rad, branch, fit))
+        if not candidates:
+            return None
+        _, _, fit = min(candidates, key=lambda item: item[:2])
+
+        pose = isinstance(motion, PoseMove)
+        grip = motion.gripper if pose else last[-1]
+        target = np.r_[fit.joints, np.clip(grip, *self.gripper_bounds)]
+        endpoint, _, _ = self.forward_pose(target)
+        if pose:
+            steps, settle = motion.steps, motion.settle
+        else:
+            progress = endpoint - measured
+            if progress @ (motion.position - measured) <= 0:
+                return None
+            steps = int(np.ceil(1.5 * np.linalg.norm(progress) * self.frequency / motion.speed))
+            settle = 0
+        joint_steps = int(np.ceil(np.max(np.abs(target - last) / SPEED) * self.frequency * 1.5))
+        steps = max(2, steps, joint_steps)
+        if not self._clearance_path(
+            last, target, steps, measured, None if pose else failure.position
+        ):
+            return None
+        return JointMove(target, steps, settle)
+
+    def _clearance_path(
+        self,
+        start: np.ndarray,
+        target: np.ndarray,
+        steps: int,
+        measured: np.ndarray,
+        line_end: np.ndarray | None,
+    ) -> bool:
+        if line_end is not None:
+            line = line_end - measured
+            length_sq = line @ line
+            if length_sq < 1e-12:
+                return False
+        for command in _joint_frames(start, target, steps):
+            position, _, _ = self.forward_pose(command)
+            if position[2] < PROJECTION_MIN_HEIGHT_M:
+                return False
+            if line_end is not None:
+                fraction = np.clip((position - measured) @ line / length_sq, 0, 1)
+                if np.linalg.norm(position - measured - fraction * line) > IK_POSITION_TOLERANCE_M:
+                    return False
+        return True
 
     def _step(self, action: np.ndarray) -> None:
         self.send(np.asarray(action, dtype=np.float32))
@@ -140,8 +264,8 @@ class MotionController:
         if steps is None:
             span = np.max(np.abs(target - start) / SPEED)
             steps = max(2, int(np.ceil(span * self.frequency * 1.5)))
-        for t in np.linspace(0, 1, steps + 1)[1:]:
-            self._step(start + (target - start) * (3 * t**2 - 2 * t**3))
+        for action in _joint_frames(start, target, steps):
+            self._step(action)
         self.target = target
         for _ in range(settle):
             self._step(target)
