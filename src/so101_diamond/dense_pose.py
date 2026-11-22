@@ -30,6 +30,14 @@ class _Detections(NamedTuple):
     logits: Tensor
 
 
+def _held_region(locations: Tensor, pinch: Tensor, height_origin: Tensor) -> Tensor:
+    lifted = locations[..., 2] * POSITION_SCALE_M + height_origin >= HELD_MIN_HEIGHT_M
+    near = (locations - pinch).square().sum(-1) <= (
+        HELD_MAX_PINCH_DISTANCE_M / POSITION_SCALE_M
+    ) ** 2
+    return lifted & near
+
+
 def _held_pose_loss(
     detected: _Detections,
     targets: Tensor,
@@ -43,13 +51,11 @@ def _held_pose_loss(
     with torch.no_grad():
         locations = targets[..., :3]
         pinch = hand_centers.mean(1, keepdim=True)
-        lifted = locations[..., 2] * POSITION_SCALE_M + height_origin >= HELD_MIN_HEIGHT_M
-        near = (locations - pinch).square().sum(-1) <= (
-            HELD_MAX_PINCH_DISTANCE_M / POSITION_SCALE_M
-        ) ** 2
         distances = (locations[:, None] - hand_centers[:, :, None]).square().sum(-1)
         distance, closest = distances.min(1)
-        covered = lifted & near & (distance <= (OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)) ** 2)
+        covered = _held_region(locations, pinch, height_origin) & (
+            distance <= (OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)) ** 2
+        )
 
     selected = hand_logits.gather(1, closest)
     positive = F.softplus(-selected)
@@ -70,11 +76,14 @@ def _held_pose_loss(
 class DenseCubePoseEncoder(ProjectedRGBFeatures):
     """Predict occupancy and a subpixel pose at every candidate center."""
 
-    def __init__(self, joints: int, *, held_pose_loss_weight: float = 0.0):
+    def __init__(
+        self, joints: int, *, held_pose_loss_weight: float = 0.0, single_held_peak: bool = False
+    ):
         super().__init__()
         if joints != len(JOINTS):
             raise ValueError("Dense cube detection requires the six SO-101 joint positions")
         self.held_pose_loss_weight = held_pose_loss_weight
+        self.single_held_peak = single_held_peak
         floor = torch.cartesian_prod(
             torch.tensor(FLOOR_X_MM) / 1000,
             torch.tensor(FLOOR_Y_MM) / 1000,
@@ -103,7 +112,8 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
     def _detect(self, cameras: list[Tensor], joints: Tensor) -> _Detections:
         images = torch.stack(cameras, dim=1).flatten(0, 1)
         pinch, _ = self.pinch(joints)
-        hand = ((pinch - self.position_origin) / POSITION_SCALE_M).unsqueeze(1) + self.hand
+        pinch_center = ((pinch - self.position_origin) / POSITION_SCALE_M).unsqueeze(1)
+        hand = pinch_center + self.hand
         centers = torch.cat((self.floor.expand(len(joints), -1, -1), hand), dim=1)
         features = self._sample(self.stem(images), centers[:, None], images.shape[-2:], len(joints))
         with_context = (
@@ -119,11 +129,14 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
         extent = 1.2 * OBJECT_RADIUS_MM / (1000 * POSITION_SCALE_M)
         refined = centers + extent * offsets[..., :3].float().tanh()
         hypotheses = torch.cat((refined, offsets[..., 3:]), dim=-1)
-        poses = self._peaks(hypotheses, logits)
+        held = None
+        if self.single_held_peak:
+            held = _held_region(refined.detach(), pinch_center, self.position_origin[2])
+        poses = self._peaks(hypotheses, logits, held=held)
         return _Detections(poses, centers, hypotheses, logits)
 
     @staticmethod
-    def _peaks(hypotheses: Tensor, logits: Tensor) -> Tensor:
+    def _peaks(hypotheses: Tensor, logits: Tensor, *, held: Tensor | None = None) -> Tensor:
         batch = torch.arange(len(logits), device=logits.device)
         positions = hypotheses[..., :3]
         radius_sq = (PEAK_DISTANCE_MM / (1000 * POSITION_SCALE_M)) ** 2
@@ -134,7 +147,10 @@ class DenseCubePoseEncoder(ProjectedRGBFeatures):
             chosen = hypotheses[batch, index]
             peaks.append(chosen)
             dist_sq = (positions.detach() - chosen.detach()[:, None, :3]).square().sum(-1)
-            scores = scores.masked_fill(dist_sq < radius_sq, -torch.inf)
+            suppressed = dist_sq < radius_sq
+            if held is not None:
+                suppressed = suppressed | (held & held[batch, index][:, None])
+            scores = scores.masked_fill(suppressed, -torch.inf)
         poses = torch.stack(peaks, dim=1)
         # Fix the input order for ACT as detector confidences vary between frames.
         order = (poses[..., 0] + 0.27 * poses[..., 1]).argsort(dim=1)

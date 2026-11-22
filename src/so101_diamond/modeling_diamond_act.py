@@ -111,7 +111,12 @@ class CubePoseEncoder(nn.Module):
 
 
 def make_pose_encoder(
-    scheme: str, joints: int, camera_count: int, *, dense_held_pose_loss_weight: float = 0.0
+    scheme: str,
+    joints: int,
+    camera_count: int,
+    *,
+    dense_held_pose_loss_weight: float = 0.0,
+    dense_single_held_peak: bool = False,
 ) -> CubePoseEncoder | CalibratedCubePoseEncoder | DenseCubePoseEncoder:
     if scheme == "coarse":
         return CubePoseEncoder(joints, camera_count)
@@ -120,7 +125,11 @@ def make_pose_encoder(
     if scheme == "calibrated":
         return CalibratedCubePoseEncoder(CubePoseEncoder(joints, camera_count))
     if scheme == "dense":
-        return DenseCubePoseEncoder(joints, held_pose_loss_weight=dense_held_pose_loss_weight)
+        return DenseCubePoseEncoder(
+            joints,
+            held_pose_loss_weight=dense_held_pose_loss_weight,
+            single_held_peak=dense_single_held_peak,
+        )
     raise ValueError(f"Unknown pose encoder {scheme!r}")
 
 
@@ -210,6 +219,7 @@ class DiamondACTPolicy(ACTPolicy):
             config.robot_state_feature.shape[0],
             len(self.pose_camera_keys),
             dense_held_pose_loss_weight=config.dense_held_pose_loss_weight,
+            dense_single_held_peak=config.dense_single_held_peak,
         )
         self.pinch_kinematics = (
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
