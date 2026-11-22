@@ -107,6 +107,39 @@ def estimated_staged_count(poses: np.ndarray) -> int:
     return int(len(np.unique(slots[staged])))
 
 
+def near_grasp_centers(
+    centers: np.ndarray, pinch: np.ndarray, target: np.ndarray
+) -> np.ndarray:
+    return (np.linalg.norm(centers[:, :2] - pinch[:2], axis=1) <= 0.014) & (
+        np.linalg.norm(centers[:, :2] - target[:2], axis=1) <= 0.014
+    )
+
+
+def rgb_staged_grasp_slot(poses: np.ndarray, pinch: np.ndarray, target: np.ndarray) -> int | None:
+    """Identify a nearby, clearly staged cube from the current RGB pose estimate."""
+    if poses.shape != (CUBE_COUNT, POSE_SIZE) or not np.isfinite(poses).all():
+        return None
+    if _near_elevated(poses, pinch, height=0.030, radius=0.026).any():
+        return None
+    centers = _centers(poses)
+    slots, distances, yaw_error = _staging_slot_errors(poses, centers)
+    valid, normal_z, normal_length = _blue_normal(poses)
+    resting = np.abs(centers[:, 2] - HALF_CUBE) <= 0.004
+    near_slot = resting & (distances <= 0.011)
+    counts = np.bincount(slots[near_slot], minlength=CUBE_COUNT)
+    good = (
+        near_slot
+        & valid
+        & (normal_z >= 0.98 * normal_length)
+        & (distances <= 0.006)
+        & (yaw_error <= np.deg2rad(15))
+        & (counts[slots] == 1)
+        & near_grasp_centers(centers, pinch, target)
+    )
+    selected = slots[good]
+    return int(selected[0]) if len(selected) == 1 else None
+
+
 @dataclass
 class _TimedRouting:
     name: ClassVar[str]

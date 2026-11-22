@@ -39,6 +39,8 @@ from .placement_routing import (
     LiftRecoveryRouting,
     PlacementRouting,
     TurnRouting,
+    near_grasp_centers,
+    rgb_staged_grasp_slot,
 )
 from .placement_routing import estimated_cubes_staged as _estimated_cubes_staged
 from .scene import CUBE_COUNT, HALF_CUBE
@@ -152,6 +154,8 @@ class _MacroRollout(_Rollout):
         recover_upward_line: bool = False,
         recover_joint_target: bool = False,
         staged_yaw_tolerance_deg: float | None = None,
+        protect_staged_grasps: bool = False,
+        audit_staged_grasps: bool = False,
     ) -> None:
         history = JointHistory() if use_history else None
         initial = sim.state
@@ -168,6 +172,13 @@ class _MacroRollout(_Rollout):
         self.boundary_refreshes = 0
         self.staged_cadence_step: int | None = None
         self.staged_yaw_tolerance_deg = staged_yaw_tolerance_deg
+        self.protect_staged_grasps = protect_staged_grasps
+        self.audit_staged_grasps = audit_staged_grasps
+        self.staged_grasp_poses: np.ndarray | None = None
+        self.staged_grasps = {"rgb_candidates": 0, "vetoes": 0}
+        if audit_staged_grasps:
+            self.staged_grasps.update(eligible_closures=0, physics_targets=0, matching_slots=0)
+        self.first_staged_grasp_candidate: int | None = None
         self.placement_routing: PlacementRouting | None = None
         self.turn_routing: TurnRouting | None = None
         self.lift_recovery_routing: LiftRecoveryRouting | None = None
@@ -247,16 +258,55 @@ class _MacroRollout(_Rollout):
         goal = self.sim.goal_pose_metrics()["cubes_within_pose_tolerance"]
         self.peak_goal_cubes = max(self.peak_goal_cubes, goal)
         centers = self.sim.cube_positions
+        seated = self._physical_staging(centers)
+        self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
+
+    def _physical_staging(self, centers: np.ndarray) -> np.ndarray:
         distances = np.linalg.norm(centers[:, None, :2] - STAGING_CENTERS, axis=-1)
         frames = self.sim.cube_rotations.as_matrix()
         goals = self.sim.goal_rotations.as_matrix()
         orientation = (np.einsum("iac,jac->ij", frames, goals) - 1) / 2
-        seated = (
+        return (
             (distances <= 0.007)
             & (np.abs(centers[:, 2:3] - HALF_CUBE) <= 0.004)
             & (orientation >= np.cos(1.5 * ANGLE_TOLERANCE))
         )
-        self.peak_staging_cubes = max(self.peak_staging_cubes, int(seated.any(0).sum()))
+
+    def _staged_grasp_veto(self, motion: PoseMove) -> bool:
+        if (
+            not (self.protect_staged_grasps or self.audit_staged_grasps)
+            or self.staged_grasp_poses is None
+            or self.staged_cadence_step is not None
+            or motion.gripper > 0.22
+            or self.last_command[-1] < 0.32
+            or self.sim.state[-1] < 0.34
+        ):
+            return False
+        pinch = self._read_pinch()
+        target = motion.position
+        if (
+            not (0.012 <= pinch[2] <= 0.034 and 0.012 <= target[2] <= 0.034)
+            or np.linalg.norm(pinch[:2] - target[:2]) > 0.012
+            or abs(pinch[2] - target[2]) > 0.012
+        ):
+            return False
+        slot = rgb_staged_grasp_slot(self.staged_grasp_poses, pinch, target)
+        if self.audit_staged_grasps:
+            centers = self.sim.cube_positions
+            near = near_grasp_centers(centers, pinch, target)
+            actual = self._physical_staging(centers)[near].any(axis=0)
+            self.staged_grasps["eligible_closures"] += 1
+            self.staged_grasps["physics_targets"] += int(actual.any())
+            if slot is not None and actual[slot]:
+                self.staged_grasps["matching_slots"] += 1
+        if slot is None:
+            return False
+        self.staged_grasps["rgb_candidates"] += 1
+        if self.first_staged_grasp_candidate is None:
+            self.first_staged_grasp_candidate = self.steps
+        if self.protect_staged_grasps:
+            self.staged_grasps["vetoes"] += 1
+        return self.protect_staged_grasps
 
     def _bounded_joint_move(self, motion: JointMove) -> JointMove:
         span = np.max(np.abs(motion.target - self.last_command) / SPEED)
@@ -338,6 +388,9 @@ class _MacroRollout(_Rollout):
             joint_target = prediction[MOTION_OUTPUT_SIZE:]
             prediction = prediction[:MOTION_OUTPUT_SIZE]
         motion = decode_motion(prediction, self.sim.limits, remaining, spatial=self.spatial)
+        if isinstance(motion, PoseMove) and self._staged_grasp_veto(motion):
+            self._send(self.last_command)
+            raise _SpecialistRefresh
         if isinstance(motion, JointMove):
             # Preserve the arm's nominal velocity for uncertain duration predictions.
             motion = self._bounded_joint_move(motion)
@@ -396,6 +449,9 @@ class _MacroRollout(_Rollout):
             if self.recover_upward_line:
                 result["line_recovery_attempts"] = self.line_recovery_attempts
             result.update(self.joint_target_report())
+            if self.protect_staged_grasps or self.audit_staged_grasps:
+                result["staged_grasps"] = self.staged_grasps
+                result["first_staged_grasp_candidate_step"] = self.first_staged_grasp_candidate
             if self.learned_query_boundaries:
                 result.update(queries=self.queries, boundary_refreshes=self.boundary_refreshes)
             if self.first_lift_only:
@@ -590,6 +646,7 @@ def _predict_specialist(
     commands: np.ndarray | None = None,
 ) -> np.ndarray:
     policy, preprocess = specialist
+    rollout.staged_grasp_poses = None
     rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if commands is None:
         return _predict_macros(policy, preprocess, observations, count)
@@ -609,6 +666,7 @@ def _predict_handoff(
             *primary, observations, motions_per_query, with_poses=True
         )
         if not rollout.use_staged_cadence(poses[0]):
+            rollout.staged_grasp_poses = poses[0]
             return commands
 
     return _predict_specialist(rollout, observations, specialist, staged_motions_per_query)
@@ -791,6 +849,7 @@ def _predict_assembly_handoff(
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
     )
+    rollout.staged_grasp_poses = None if compression_ready else estimate
     return commands[:, :motions_per_query]
 
 
@@ -829,6 +888,8 @@ def evaluate_macro(
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
+    protect_staged_grasps: bool = False,
+    audit_staged_grasps: bool = False,
 ) -> dict:
     """Execute an initial part of each predicted motion chunk and score measured outcomes."""
     import torch
@@ -839,6 +900,9 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    staged_grasp_diagnostics = protect_staged_grasps or audit_staged_grasps
+    if staged_grasp_diagnostics and objective != "assembly":
+        raise ValueError("Staged grasp protection and audit require assembly")
     if late_assembly_checkpoint is not None:
         if objective != "assembly" or batch_size != 1 or late_assembly_motions_per_query < 1:
             raise ValueError("Late assembly requires assembly, batch size 1 and positive cadence")
@@ -898,15 +962,17 @@ def evaluate_macro(
     policy, preprocess, _ = _load_act(checkpoint, device)
     if not callable(getattr(policy, "predict_motion_chunk", None)):
         raise ValueError("Expected an ACT checkpoint with a motion head")
-    if staged_motions_per_query is not None and not callable(
+    if (staged_motions_per_query is not None or staged_grasp_diagnostics) and not callable(
         getattr(policy, "predict_motion_chunk_with_poses", None)
     ):
-        raise ValueError("Staged cadence requires RGB pose estimates from the motion policy")
+        raise ValueError("Staging options require RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
     use_history = getattr(policy.config, "use_joint_history", False)
     use_motion_history = getattr(policy.config, "use_motion_history", False)
     spatial = getattr(policy.config, "use_spatial_motions", False)
+    if staged_grasp_diagnostics and not spatial:
+        raise ValueError("Staged grasp protection and audit require a spatial motion policy")
     learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
     if recover_gripper and not spatial:
         raise ValueError("Gripper recovery requires a spatial motion policy")
@@ -1027,6 +1093,8 @@ def evaluate_macro(
             recover_upward_line=recover_upward_line,
             recover_joint_target=recover_joint_target,
             staged_yaw_tolerance_deg=staged_yaw_tolerance_deg,
+            protect_staged_grasps=protect_staged_grasps,
+            audit_staged_grasps=audit_staged_grasps,
         )
         if placement is not None:
             rollout.placement_routing = PlacementRouting()
@@ -1092,7 +1160,7 @@ def evaluate_macro(
                     preprocess,
                     observations,
                     max_motions,
-                    with_poses=staged_motions_per_query is not None,
+                    with_poses=staged_motions_per_query is not None or staged_grasp_diagnostics,
                 )
                 if poses is None:
                     chunks = commands
@@ -1100,8 +1168,13 @@ def evaluate_macro(
                     chunks = []
                     for rollout, chunk, estimate in zip(active, commands, poses, strict=True):
                         count = motions_per_query
-                        if rollout.use_staged_cadence(estimate):
+                        compressing = (
+                            staged_motions_per_query is not None
+                            and rollout.use_staged_cadence(estimate)
+                        )
+                        if compressing:
                             count = staged_motions_per_query
+                        rollout.staged_grasp_poses = None if compressing else estimate
                         chunks.append(chunk[:count])
             updated = []
             completed = pool.map(_MacroRollout.run_predictions, active, chunks)
@@ -1132,6 +1205,15 @@ def evaluate_macro(
             active = updated
 
     episodes = [by_seed[seed] for seed in candidates]
+    grasp_report = {}
+    if staged_grasp_diagnostics:
+        counts = {
+            key: sum(ep["staged_grasps"][key] for ep in episodes)
+            for key in episodes[0]["staged_grasps"]
+        }
+        grasp_report["staged_grasps"] = {
+            "protection": protect_staged_grasps, "audit": audit_staged_grasps, **counts
+        }
     return {
         "checkpoint": checkpoint,
         "domain": domain,
@@ -1210,6 +1292,7 @@ def evaluate_macro(
             else {}
         ),
         "recover_gripper": recover_gripper,
+        **grasp_report,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
             {
@@ -1294,6 +1377,8 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recover-gripper", action="store_true")
     parser.add_argument("--recover-upward-line", action="store_true")
     parser.add_argument("--recover-joint-target", action="store_true")
+    parser.add_argument("--protect-staged-grasps", action="store_true")
+    parser.add_argument("--audit-staged-grasps", action="store_true")
     parser.add_argument("--report", required=True, type=Path)
 
 
@@ -1335,6 +1420,8 @@ def run_cli(args: argparse.Namespace) -> None:
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
+        protect_staged_grasps=args.protect_staged_grasps,
+        audit_staged_grasps=args.audit_staged_grasps,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
