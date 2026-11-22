@@ -31,6 +31,8 @@ SO101_STEPS=10000, SO101_SAVE_FREQ=2000, SO101_LOG_FREQ=100, SO101_BATCH_SIZE=32
 SO101_NUM_WORKERS=4, SO101_TEACHER_PROBABILITY=0.5, SO101_LR=0.000012,
 SO101_BACKBONE_LR=0.000003, SO101_SEED=2026, SO101_PRECISION=bf16,
 SO101_EVAL_WORKERS=2 (1 or 2), SO101_CPU_THREADS=1 and SO101_PYTHON=python3.
+Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
+SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
 SO101_MIDPOINT_TICKS=800, SO101_MIDPOINT_EXIT_POSES=primary,
 SO101_SNAPSHOT_STEPS=1800. SO101_MID_DAGGER_PROBE overrides the snapshot script.
@@ -71,6 +73,8 @@ train() {
     done
     mkdir -p -- "$run"
     (set -o noclobber; : > "$run/train.log") || die "Training already started in $run"
+    local teacher=${SO101_TEACHER_PROBABILITY:-0.5}
+    if [[ "$teacher" == soft ]]; then teacher=null; fi
     cd -- "$checkout"
     "$python" "$here/record_training.py" "$run" \
         --config_path=configs/pose_act_waypoint.json \
@@ -78,7 +82,7 @@ train() {
         --policy.motion_labels_path="$labels/motions.npz" \
         --policy.joint_history_path="$labels/joint-history.npy" \
         --policy.active_phase_labels_path="$labels/active-phases.npy" \
-        --policy.active_target_teacher_probability="${SO101_TEACHER_PROBABILITY:-0.5}" \
+        --policy.active_target_teacher_probability="$teacher" \
         --policy.optimizer_lr="${SO101_LR:-0.000012}" \
         --policy.optimizer_lr_backbone="${SO101_BACKBONE_LR:-0.000003}" \
         --policy.push_to_hub=false --accelerator.mixed_precision="${SO101_PRECISION:-bf16}" \
@@ -118,10 +122,10 @@ import json
 import sys
 from pathlib import Path
 
-action, directory, bundle, candidate, cadence, ticks, stall, exit_poses, *args = sys.argv[1:]
+action, directory, bundle, candidate, cadence, ticks, stall, exit_poses, actor, *args = sys.argv[1:]
 directory = Path(directory)
 settings = dict(bundle=bundle, candidate=candidate, cadence=int(cadence), ticks=int(ticks),
-                stall_ticks=int(stall), exit_poses=exit_poses)
+                stall_ticks=int(stall), exit_poses=exit_poses, actor=actor)
 if action == "gate":
     count, min_gain, override = args
     report = json.loads((directory / "paired.json").read_text())
@@ -180,7 +184,7 @@ PY
 }
 
 evaluate_domain() {
-    local domain=$1 offset=$2 role output
+    local domain=$1 offset=$2 role output checkpoint
     local -a midpoint=(--midpoint-recovery-checkpoint "$candidate"
         --midpoint-recovery-motions-per-query "$cadence" --midpoint-recovery-ticks "$ticks"
         --midpoint-stall-ticks "$stall" --midpoint-recovery-exit-poses "$exit_poses"
@@ -189,9 +193,15 @@ evaluate_domain() {
         output="$directory/$domain-$role"
         [[ -s "$output.json" ]] && continue
         local -a extra=()
-        if [[ "$role" == candidate ]]; then extra=("${midpoint[@]}"); fi
+        checkpoint="$bundle/q"
+        if [[ "$role" == candidate ]]; then
+            case "$actor" in
+                midpoint) extra=("${midpoint[@]}") ;;
+                primary) checkpoint="$candidate" ;;
+            esac
+        fi
         "$python" -c 'from so101_diamond.cli import main; main()' evaluate-motion \
-            "$bundle/q" --device cuda --domain "$domain" --split "$split" --seed-offset "$offset" \
+            "$checkpoint" --device cuda --domain "$domain" --split "$split" --seed-offset "$offset" \
             --episodes "$count" --group mixed --objective assembly --max-steps 3600 \
             --batch-size 1 --motions-per-query 6 --staged-checkpoint "$bundle/compression" \
             --staged-motions-per-query 3 --staged-yaw-tolerance-deg 30 --staged-release-gate required \
@@ -216,8 +226,10 @@ evaluate() {
     local cadence=${SO101_MIDPOINT_CADENCE:-3} ticks=${SO101_MIDPOINT_TICKS:-800}
     local stall=${SO101_MIDPOINT_STALL_TICKS:-350} exit_poses=${SO101_MIDPOINT_EXIT_POSES:-primary}
     local workers=${SO101_EVAL_WORKERS:-2} override='' split directory
+    local actor=${SO101_EVAL_ACTOR:-midpoint}
     [[ "$workers" == 1 || "$workers" == 2 ]] || die 'SO101_EVAL_WORKERS must be 1 or 2.'
-    local -a settings=("$bundle" "$candidate" "$cadence" "$ticks" "$stall" "$exit_poses")
+    [[ "$actor" == midpoint || "$actor" == primary ]] || die 'Invalid SO101_EVAL_ACTOR mode.'
+    local -a settings=("$bundle" "$candidate" "$cadence" "$ticks" "$stall" "$exit_poses" "$actor")
     if [[ "$mode" == pilot ]]; then
         [[ "$count" == 12 || "$count" == 24 ]] || die 'Pilot requires 12 or 24 episodes per domain.'
         split=validation
