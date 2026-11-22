@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation
 
 from .expert import Expert, ExpertFailure
 from .held_placement_demo import _held_snapshot
-from .held_placement_eval import _cube_contacts, _PlacementPrefix, _staging_disturbed
+from .held_placement_eval import _cube_contacts, _PlacementPrefix, _stage_prefix, _staging_disturbed
 from .learning import _create_dataset, seeds
 from .macro_rollout import LIFT_HOLD_STEPS
 from .motion_trace import MotionTracing
@@ -58,11 +58,7 @@ def _prepare(
     cube = int(rng.choice(candidates))
     prefix = _TurnPrefix(sim)
     others = [idx for idx in range(CUBE_COUNT) if idx != cube]
-    slots = rng.permutation(CUBE_COUNT)[:staged_count].tolist()
-    staged_cubes = rng.permutation(others)[:staged_count].tolist()
-    occupied = dict(zip(slots, staged_cubes, strict=True))
-    for slot, idx in occupied.items():
-        prefix._stage(idx, slot)
+    occupied = _stage_prefix(prefix, rng, others, staged_count)
 
     prefix.capture_turn = True
     try:

@@ -110,6 +110,17 @@ class _PlacementPrefix(MotionTracing, Expert):
         return history.observe()
 
 
+def _stage_prefix(
+    prefix: _PlacementPrefix, rng: np.random.Generator, cubes: list[int], count: int
+) -> dict[int, int]:
+    slots = rng.permutation(CUBE_COUNT)[:count].tolist()
+    staged_cubes = rng.permutation(cubes)[:count].tolist()
+    occupied = dict(zip(slots, staged_cubes, strict=True))
+    for slot, cube in occupied.items():
+        prefix._stage(cube, slot)
+    return occupied
+
+
 def _staging_disturbed(
     probe: Expert, occupied: dict[int, int], supported: set[int], touched: set[int]
 ) -> bool:
