@@ -29,6 +29,7 @@ from so101_diamond.placement_routing import (
     ASSEMBLY_RECOVERY_TICK_LIMIT,
     LATE_ASSEMBLY_TICK_LIMIT,
     LIFT_RECOVERY_TICK_LIMIT,
+    MIDPOINT_RECOVERY_TICK_LIMIT,
     PLACEMENT_RETRY_DELAY,
     PLACEMENT_TICK_LIMIT,
     SPECIALIST_RETRY_DELAY,
@@ -36,6 +37,7 @@ from so101_diamond.placement_routing import (
     AssemblyRecoveryRouting,
     LateAssemblyRouting,
     LiftRecoveryRouting,
+    MidpointRecoveryRouting,
     PlacementRouting,
     TurnRouting,
     estimated_staged_count,
@@ -488,6 +490,93 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(route.trigger(retry_at), "rejections")
         route.record_motion(rejected=False)
         self.assertIsNone(route.trigger(retry_at))
+
+    def test_midpoint_recovery_requires_released_stall_and_returns_at_a_slot_gain(self):
+        rollout = self._rollout()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
+        primary = self._primary(_late_poses((0, 90, 90, 90)))
+        midpoint = self._specialist(2, count=1)
+
+        def predict(step, jaw=0.33):
+            rollout.steps = step
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout, [observation], primary, None, 1, 3, midpoint_recovery=midpoint
+            )[0, 0, 0]
+
+        self.assertEqual(predict(0), 1)
+        self.assertEqual(predict(1), 1)
+        self.assertEqual(predict(ASSEMBLY_RECOVERY_STALL_TICKS), 1)
+        first_eligible = ASSEMBLY_RECOVERY_STALL_TICKS + 1
+        self.assertEqual(predict(first_eligible, jaw=0.24), 1)
+        self.assertEqual(predict(first_eligible + 1), 1)
+        self.assertEqual(predict(first_eligible + 1), 1)
+        self.assertEqual(predict(first_eligible + 2), 2)
+        self.assertEqual(route.entry_slots, frozenset({0}))
+
+        primary[0].poses = _late_poses((90, 0, 90, 90))
+        self.assertEqual(predict(520), 2)
+        self.assertEqual(predict(521), 2)
+
+        primary[0].poses = _late_poses((0, 0, 90, 90))
+        self.assertEqual(predict(530), 2)
+        self.assertEqual(predict(531, jaw=0.23), 2)
+        self.assertEqual(predict(532), 2)
+        self.assertEqual(predict(533), 1)
+        self.assertEqual(
+            route.report(534)["midpoint_recovery_intervals"],
+            [
+                {
+                    "start_step": first_eligible + 2,
+                    "end_step": 533,
+                    "reason": "slot_gain",
+                    "entry_slots": [0],
+                    "last_confirmed_slots": [0, 1],
+                }
+            ],
+        )
+
+    def test_midpoint_recovery_is_lower_priority_and_times_out_at_a_servo_tick(self):
+        rollout = self._rollout()
+        route = rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
+            previous_slots=frozenset({0}), previous_step=499, confirmed_slots=frozenset({0})
+        )
+        earlier = rollout.assembly_recovery_routing = AssemblyRecoveryRouting(started_at=400)
+        rollout.steps = 510
+        primary = self._primary(_late_poses((0, 90, 90, 90)))
+        midpoint, old_recovery = (self._specialist(i, count=1) for i in (2, 3))
+        observation = {"observation.state": np.array([0, 0, 0, 0, 0, 0.33], dtype=np.float32)}
+        selected = _predict_assembly_handoff(
+            rollout,
+            [observation],
+            primary,
+            None,
+            1,
+            3,
+            assembly_recovery=old_recovery,
+            assembly_recovery_motions_per_query=1,
+            midpoint_recovery=midpoint,
+        )
+        self.assertEqual(selected[0, 0, 0], 3)
+        self.assertIsNone(route.started_at)
+        midpoint[0].predict_motion_chunk.assert_not_called()
+
+        earlier.started_at = None
+        route.start(510, frozenset({0}))
+        deadline = 510 + MIDPOINT_RECOVERY_TICK_LIMIT
+        rollout.steps = deadline - 1
+        rollout.limit = deadline + 30
+        rollout.history = None
+        rollout._step_success = Mock(return_value=False)
+        rollout.sim = SimpleNamespace(limits=np.array([[-1, 1]] * 6), step=Mock(return_value=False))
+        with self.assertRaises(_PlacementTimeout):
+            rollout._send(np.zeros(6))
+        self.assertEqual(rollout.steps, deadline)
+        selected = _predict_assembly_handoff(
+            rollout, [observation], primary, None, 1, 3, midpoint_recovery=midpoint
+        )
+        self.assertEqual(selected[0, 0, 0], 1)
+        self.assertEqual(route.report(deadline)["midpoint_recovery_timeouts"], 1)
 
     def test_early_stall_recovery_requires_an_assembly_recovery_checkpoint(self):
         with (

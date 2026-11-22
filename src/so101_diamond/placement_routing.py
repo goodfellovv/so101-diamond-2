@@ -21,6 +21,7 @@ CALIBRATED_LIFT_HEIGHT_M = 0.065
 CALIBRATED_LIFT_JAW_RANGE_RAD = (0.14, 0.42)
 LATE_ASSEMBLY_TICK_LIMIT = 480
 ASSEMBLY_RECOVERY_TICK_LIMIT = 800
+MIDPOINT_RECOVERY_TICK_LIMIT = 400
 ASSEMBLY_RECOVERY_STALL_TICKS = 500
 ASSEMBLY_RECOVERY_REJECTIONS = 4
 SPECIALIST_RETRY_DELAY = 40
@@ -91,10 +92,10 @@ def estimated_cubes_staged(poses: np.ndarray, *, yaw_tolerance_deg: float | None
     )
 
 
-def estimated_staged_count(poses: np.ndarray) -> int:
+def _estimated_staged_slots(poses: np.ndarray) -> frozenset[int]:
     valid_poses = poses[np.isfinite(poses).all(axis=-1)]
     if not len(valid_poses):
-        return 0
+        return frozenset()
     centers = _centers(valid_poses)
     valid, blue_up = _blue_status(valid_poses)
     resting = np.abs(centers[:, 2] - HALF_CUBE) <= STAGED_HEIGHT_TOLERANCE_M
@@ -106,12 +107,14 @@ def estimated_staged_count(poses: np.ndarray) -> int:
         & (distances <= STAGED_XY_TOLERANCE_M)
         & (yaw_error <= np.deg2rad(STAGED_YAW_TOLERANCE_DEG))
     )
-    return int(len(np.unique(slots[staged])))
+    return frozenset(int(slot) for slot in slots[staged])
 
 
-def near_grasp_centers(
-    centers: np.ndarray, pinch: np.ndarray, target: np.ndarray
-) -> np.ndarray:
+def estimated_staged_count(poses: np.ndarray) -> int:
+    return len(_estimated_staged_slots(poses))
+
+
+def near_grasp_centers(centers: np.ndarray, pinch: np.ndarray, target: np.ndarray) -> np.ndarray:
     return (np.linalg.norm(centers[:, :2] - pinch[:2], axis=1) <= 0.014) & (
         np.linalg.norm(centers[:, :2] - target[:2], axis=1) <= 0.014
     )
@@ -402,3 +405,53 @@ class AssemblyRecoveryRouting(_TimedRouting):
         self.rejection_streak = 0
         self.retry_at = step + SPECIALIST_RETRY_DELAY
         self.started_for = None
+
+
+@dataclass
+class MidpointRecoveryRouting(_TimedRouting):
+    name = "midpoint_recovery"
+    tick_limit = MIDPOINT_RECOVERY_TICK_LIMIT
+    previous_slots: frozenset[int] | None = None
+    previous_step: int = -1
+    confirmed_slots: frozenset[int] = frozenset()
+    entry_slots: frozenset[int] = frozenset()
+    last_progress_at: int = 0
+
+    def observe(
+        self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float
+    ) -> frozenset[int] | None:
+        released = (
+            _SpecialistRouting.release_clearance(pinch, jaw)
+            and np.isfinite(poses).all()
+            and not _near_elevated(poses, pinch, height=0.030, radius=0.026).any()
+        )
+        slots = _estimated_staged_slots(poses) if released else None
+        stable = slots is not None and slots == self.previous_slots and step > self.previous_step
+        self.previous_slots, self.previous_step = slots, step
+        if not stable:
+            return None
+        if slots - self.confirmed_slots:
+            self.last_progress_at = step
+        self.confirmed_slots = slots
+        return slots
+
+    def can_enter(self, step: int, slots: frozenset[int] | None) -> bool:
+        return (
+            self.started_at is None
+            and slots is not None
+            and len(slots) in (1, 2)
+            and step >= self.retry_at
+            and step - self.last_progress_at >= ASSEMBLY_RECOVERY_STALL_TICKS
+        )
+
+    def start(self, step: int, slots: frozenset[int]) -> None:
+        self.started_at = step
+        self.entry_slots = slots
+
+    def finish(self, step: int, reason: str) -> None:
+        super().finish(step, reason)
+        self.intervals[-1].update(
+            entry_slots=sorted(self.entry_slots),
+            last_confirmed_slots=sorted(self.confirmed_slots),
+        )
+        self.last_progress_at = step

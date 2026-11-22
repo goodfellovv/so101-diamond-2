@@ -37,6 +37,7 @@ from .placement_routing import (
     AssemblyRecoveryRouting,
     LateAssemblyRouting,
     LiftRecoveryRouting,
+    MidpointRecoveryRouting,
     PlacementRouting,
     TurnRouting,
     near_grasp_centers,
@@ -148,6 +149,7 @@ class _LiftScore:
 class _MacroRollout(_Rollout):
     staged_handoff: dict | None = None
     first_physics_lift_step: int | None = None
+    midpoint_recovery_routing: MidpointRecoveryRouting | None = None
 
     def __init__(
         self,
@@ -284,6 +286,7 @@ class _MacroRollout(_Rollout):
             self.turn_routing,
             self.late_assembly_routing,
             self.assembly_recovery_routing,
+            self.midpoint_recovery_routing,
         )
         if any(route is not None and route.timed_out(self.steps) for route in routes):
             raise _SpecialistTimeout
@@ -734,6 +737,14 @@ def _predict_handoff(
     return _predict_specialist(rollout, observations, specialist, staged_motions_per_query)
 
 
+def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=False):
+    rollout.learned_query_boundaries = getattr(
+        primary[0].config, "use_learned_query_boundaries", False
+    )
+    rollout.staged_grasp_poses = None if compressing else estimate
+    return commands[:, :count]
+
+
 def _predict_assembly_handoff(
     rollout: _MacroRollout,
     observations: list[dict],
@@ -755,6 +766,8 @@ def _predict_assembly_handoff(
     late_assembly_motions_per_query: int = 3,
     assembly_recovery: tuple | None = None,
     assembly_recovery_motions_per_query: int = 3,
+    midpoint_recovery: tuple | None = None,
+    midpoint_recovery_motions_per_query: int = 1,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
@@ -766,6 +779,21 @@ def _predict_assembly_handoff(
 
     pinch = rollout._read_pinch()
     jaw = float(observations[0]["observation.state"][-1])
+    midpoint = rollout.midpoint_recovery_routing if midpoint_recovery is not None else None
+    if midpoint is not None:
+        if midpoint.timed_out(rollout.steps):
+            midpoint.finish(rollout.steps, "timeout")
+        if any(
+            route is not None and route.started_at is not None
+            for route in (
+                rollout.placement_routing,
+                rollout.turn_routing,
+                rollout.lift_recovery_routing,
+                rollout.late_assembly_routing,
+                rollout.assembly_recovery_routing,
+            )
+        ):
+            midpoint.previous_slots = None
     recovery = None
     if assembly_recovery is not None:
         recovery = rollout.assembly_recovery_routing
@@ -859,6 +887,15 @@ def _predict_assembly_handoff(
             )
         route.finish(rollout.steps, "released")
 
+    if midpoint is not None and midpoint.started_at is not None:
+        slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
+        if slots is not None and midpoint.entry_slots < slots:
+            midpoint.finish(rollout.steps, "slot_gain")
+            return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
+        return _predict_specialist(
+            rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
+        )
+
     compression_ready = staged_motions_per_query is not None and rollout.use_staged_cadence(
         estimate
     )
@@ -915,11 +952,17 @@ def _predict_assembly_handoff(
                 rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
             )
 
-    rollout.learned_query_boundaries = getattr(
-        primary[0].config, "use_learned_query_boundaries", False
+    if midpoint is not None and not (compression_ready or all_staged):
+        slots = midpoint.observe(rollout.steps, estimate, pinch, jaw)
+        if midpoint.can_enter(rollout.steps, slots):
+            midpoint.start(rollout.steps, slots)
+            return _predict_specialist(
+                rollout, observations, midpoint_recovery, midpoint_recovery_motions_per_query
+            )
+
+    return _primary_chunk(
+        rollout, primary, commands, estimate, motions_per_query, compressing=compression_ready
     )
-    rollout.staged_grasp_poses = None if compression_ready else estimate
-    return commands[:, :motions_per_query]
 
 
 _predict_placement_handoff = _predict_assembly_handoff
@@ -958,6 +1001,8 @@ def evaluate_macro(
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
     assembly_recovery_before_first_stage: bool = False,
+    midpoint_recovery_checkpoint: str | None = None,
+    midpoint_recovery_motions_per_query: int = 1,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
     recover_joint_target: bool = False,
@@ -1041,6 +1086,10 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
     ):
         raise ValueError("Assembly recovery requires assembly, batch size 1 and positive cadence")
+    if midpoint_recovery_checkpoint is not None and (
+        objective != "assembly" or batch_size != 1 or midpoint_recovery_motions_per_query < 1
+    ):
+        raise ValueError("Midpoint recovery requires assembly, batch size 1 and positive cadence")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -1138,6 +1187,15 @@ def evaluate_macro(
         if assembly_recovery_motions_per_query > recovery_policy.config.chunk_size:
             raise ValueError("Assembly recovery cadence exceeds the checkpoint's chunk length")
         assembly_recovery = recovery_policy, recovery_preprocess
+    midpoint_recovery = None
+    if midpoint_recovery_checkpoint is not None:
+        if not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
+            raise ValueError("Midpoint recovery requires RGB pose estimates from the primary ACT")
+        midpoint_policy, midpoint_preprocess, _ = _load_act(midpoint_recovery_checkpoint, device)
+        _validate_staged_policy(policy, midpoint_policy, label="midpoint recovery")
+        if midpoint_recovery_motions_per_query > midpoint_policy.config.chunk_size:
+            raise ValueError("Midpoint recovery cadence exceeds the checkpoint's chunk length")
+        midpoint_recovery = midpoint_policy, midpoint_preprocess
     specialist = None
     if staged_checkpoint is not None:
         staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
@@ -1156,6 +1214,7 @@ def evaluate_macro(
             lift_recovery,
             late_assembly,
             assembly_recovery,
+            midpoint_recovery,
         )
         if actor is not None
     ):
@@ -1202,6 +1261,8 @@ def evaluate_macro(
             rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
                 stall_before_first_stage=assembly_recovery_before_first_stage
             )
+        if midpoint_recovery is not None:
+            rollout.midpoint_recovery_routing = MidpointRecoveryRouting()
         return rollout
 
     active = [start(first, next(pending))]
@@ -1209,7 +1270,14 @@ def evaluate_macro(
     max_motions = max(motions_per_query, staged_motions_per_query or motions_per_query)
     routed = any(
         actor is not None
-        for actor in (placement, turn, lift_recovery, late_assembly, assembly_recovery)
+        for actor in (
+            placement,
+            turn,
+            lift_recovery,
+            late_assembly,
+            assembly_recovery,
+            midpoint_recovery,
+        )
     )
     with (
         mujoco.Renderer(first.model, first.image_size, first.image_size) as renderer,
@@ -1239,6 +1307,8 @@ def evaluate_macro(
                     late_assembly_motions_per_query=late_assembly_motions_per_query,
                     assembly_recovery=assembly_recovery,
                     assembly_recovery_motions_per_query=assembly_recovery_motions_per_query,
+                    midpoint_recovery=midpoint_recovery,
+                    midpoint_recovery_motions_per_query=midpoint_recovery_motions_per_query,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
                 )
@@ -1294,6 +1364,8 @@ def evaluate_macro(
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
                 if rollout.assembly_recovery_routing is not None:
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
+                if rollout.midpoint_recovery_routing is not None:
+                    result.update(rollout.midpoint_recovery_routing.report(rollout.steps))
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -1405,6 +1477,14 @@ def evaluate_macro(
             else {}
         ),
         **(
+            {
+                "midpoint_recovery_checkpoint": midpoint_recovery_checkpoint,
+                "midpoint_recovery_motions_per_query": midpoint_recovery_motions_per_query,
+            }
+            if midpoint_recovery_checkpoint is not None
+            else {}
+        ),
+        **(
             {"assembly_recovery_before_first_stage": True}
             if assembly_recovery_before_first_stage
             else {}
@@ -1511,6 +1591,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--assembly-recovery-motions-per-query", type=int, default=3)
     parser.add_argument(
+        "--midpoint-recovery-checkpoint",
+        help="ACT checkpoint for a stalled assembly with one or two released cubes",
+    )
+    parser.add_argument("--midpoint-recovery-motions-per-query", type=int, default=1)
+    parser.add_argument(
         "--assembly-recovery-before-first-stage",
         action="store_true",
         help="Route stalls to recovery only until RGB observes the first staged cube",
@@ -1567,6 +1652,8 @@ def run_cli(args: argparse.Namespace) -> None:
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
         assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
         assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
+        midpoint_recovery_checkpoint=args.midpoint_recovery_checkpoint,
+        midpoint_recovery_motions_per_query=args.midpoint_recovery_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
