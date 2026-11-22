@@ -54,6 +54,7 @@ def load_data(path: Path, split: str, device: str, carried, staged, *, act_path:
         native = "source_root" not in file
         seeds, status, joints = (file[key] for key in ("seed", "slot_status", "q"))
         reference = file["q_slot"] if act_path else None
+        keep = file["keep_q_verified"] if act_path else None
         if (
             seeds.ndim != 1
             or not len(seeds)
@@ -70,8 +71,13 @@ def load_data(path: Path, split: str, device: str, carried, staged, *, act_path:
             reference.shape != (len(seeds),)
             or reference.dtype.kind not in "iu"
             or not np.all((reference >= 0) & (reference < CUBE_COUNT))
+            or keep.shape != reference.shape
+            or keep.dtype != np.bool_
         ):
             raise ValueError(f"Invalid source command slots in {path}")
+        if reference is not None:
+            # The reference action keeps the complete Q continuation.
+            status[np.arange(len(seeds)), reference] = keep
         cameras = file["rgb"] if carried is not None or staged is not None else None
         if cameras is not None and (
             cameras.shape != (len(seeds), len(CAMERA_KEYS), IMAGE_SIZE, IMAGE_SIZE, 3)
