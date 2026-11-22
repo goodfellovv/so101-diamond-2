@@ -33,6 +33,7 @@ class DiamondACTConfig(ACTConfig):
     use_motion_macros: bool = False
     use_motion_history: bool = False
     use_spatial_motions: bool = False
+    use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
     use_held_placement_anchors: bool = False
@@ -98,35 +99,28 @@ class DiamondACTConfig(ACTConfig):
 
         if self.use_spatial_motions and not self.use_motion_macros:
             raise ValueError("Spatial motions require a motion chunk policy")
+        if self.use_joint_target_head and not self.use_spatial_motions:
+            raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:
             raise ValueError("Goal geometry requires spatial motions")
         if self.use_compression_anchors and not self.use_spatial_motions:
             raise ValueError("Compression anchors require spatial motions")
         if self.use_held_placement_anchors and not self.use_spatial_motions:
             raise ValueError("Held placement anchors require spatial motions")
-        if self.use_held_placement_yaw_anchor and (
-            not self.use_held_placement_anchors
-            or getattr(self, "use_spatial_joint_fallback", False)
-        ):
-            raise ValueError("Placement yaw requires held placement anchors and free yaw outputs")
+        if self.use_held_placement_yaw_anchor and not self.use_held_placement_anchors:
+            raise ValueError("Placement yaw requires held placement anchors")
         if self.held_placement_yaw_from_endpoint and not self.use_held_placement_yaw_anchor:
             raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
-        if self.use_learned_query_boundaries and (
-            not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
-        ):
-            raise ValueError("Learned query boundaries require an unused spatial output")
-        if self.use_grasp_frame_anchor and (
-            not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
-        ):
-            raise ValueError("Grasp frame anchoring requires an unused spatial output")
+        if self.use_learned_query_boundaries and not self.use_spatial_motions:
+            raise ValueError("Learned query boundaries require spatial motions")
+        if self.use_grasp_frame_anchor and not self.use_spatial_motions:
+            raise ValueError("Grasp frame anchoring requires spatial motions")
         if self.use_turn_frame_anchor and not self.use_spatial_motions:
             raise ValueError("Turn frame anchors require spatial motions")
         if self.use_turn_frame_residual and not self.use_turn_frame_anchor:
             raise ValueError("Turn frame residuals require turn frame anchors")
-        if self.use_phase_motion_heads and (
-            not self.use_spatial_motions or getattr(self, "use_spatial_joint_fallback", False)
-        ):
-            raise ValueError("Phase motion heads require spatial motions with an unused role slot")
+        if self.use_phase_motion_heads and not self.use_spatial_motions:
+            raise ValueError("Phase motion heads require spatial motions")
         if self.use_motion_history and not self.use_motion_macros:
             raise ValueError("Motion history requires a motion chunk policy")
         if self.motion_labels_path and not self.use_motion_macros:

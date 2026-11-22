@@ -95,6 +95,35 @@ class MotionController:
         frame = data.site_xmat[self.site].reshape(3, 3).copy()
         return position, frame, float(joints[-1])
 
+    def joint_path_above_table(self, target: np.ndarray, measured: np.ndarray) -> bool:
+        """Screen the interpolated joint path from issued and measured robot joints."""
+        model, data = self.model, self.kinematics
+        table = model.geom("table").id
+        shoulder = model.joint(JOINTS[0]).bodyid[0]
+        base = model.body_rootid[shoulder]
+        bodies = model.geom_bodyid
+        collidable = (model.geom_contype & model.geom_conaffinity[table]) | (
+            model.geom_conaffinity & model.geom_contype[table]
+        )
+        robot = np.flatnonzero(
+            (model.body_rootid[bodies] == base) & (bodies != base) & (collidable != 0)
+        ).tolist()
+        if not robot:
+            return False
+        for start in (self.target, measured):
+            delta = target - start
+            # Smoothstep changes the timing, and follows this same path in joint space.
+            segments = max(1, int(np.ceil(np.abs(delta).max() / 0.035)))
+            for fraction in np.linspace(0, 1, segments + 1):
+                data.qpos[self.joint_addresses] = start + fraction * delta
+                mujoco.mj_kinematics(model, data)
+                if any(
+                    mujoco.mj_geomDistance(model, data, table, geom, 0.002, None) < 0.001
+                    for geom in robot
+                ):
+                    return False
+        return True
+
     def _solve(self, position: np.ndarray, rotation: Rotation, initial: np.ndarray) -> np.ndarray:
         return self._solve_frame(position, rotation.as_matrix(), initial)
 

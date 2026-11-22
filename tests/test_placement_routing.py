@@ -19,7 +19,7 @@ from so101_diamond.macro_rollout import (
     _SpecialistRefresh,
 )
 from so101_diamond.motion import MotionFailure
-from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.motion_context import JOINT_TARGET_SIZE, MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import (
     ASSEMBLY_RECOVERY_STALL_TICKS,
     ASSEMBLY_RECOVERY_TICK_LIMIT,
@@ -336,7 +336,7 @@ class PlacementRoutingTest(TestCase):
     def test_turn_classifier_is_thresholded_and_replaces_only_eligible_entry(self):
         rollout = self._rollout()
         route = rollout.turn_routing = TurnRouting(second_turn_enabled=True)
-        primary = self._primary(_poses(held=True, blue_up=False))
+        primary = self._primary(_poses(held=True, blue_up=False), joint_target_head=True)
         primary[0].phase = TaskPhase.PICK
         first, second = (self._specialist(value) for value in (2, 3))
         scores = Mock(side_effect=[np.array([0.06, 0, 0, 0.94]), np.array([0.05, 0, 0, 0.95])])
@@ -350,7 +350,7 @@ class PlacementRoutingTest(TestCase):
                 "observation.images.overhead": frame,
                 "observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32),
             }
-            return _predict_assembly_handoff(
+            commands = _predict_assembly_handoff(
                 rollout,
                 [observation],
                 primary,
@@ -361,7 +361,11 @@ class PlacementRoutingTest(TestCase):
                 second_turn=second,
                 turn_observer=observer,
                 turn_classifier=classifier,
-            )[0, 0, 0]
+            )
+            actor = commands[0, 0, 0]
+            expected_width = MOTION_OUTPUT_SIZE + (JOINT_TARGET_SIZE if actor == 1 else 0)
+            self.assertEqual(commands.shape[-1], expected_width)
+            return actor
 
         self.assertEqual(query(0.20), 1)
         primary[0].phase = TaskPhase.TURN
@@ -381,6 +385,10 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(query(0.20), 2)
         self.assertEqual(scores.call_count, 2)
         self.assertIs(scores.call_args.args[0]["observation.images.overhead"], frame)
+        self.assertEqual(
+            primary[0].predict_motion_chunk_with_routing.call_args.kwargs,
+            {"with_joint_fallback": True},
+        )
         observer.assert_not_called()
         second[0].predict_motion_chunk.assert_not_called()
 
@@ -677,17 +685,21 @@ class PlacementRoutingTest(TestCase):
         return rollout
 
     @staticmethod
-    def _primary(poses):
+    def _primary(poses, *, joint_target_head=False):
         actor = SimpleNamespace(
-            config=SimpleNamespace(use_learned_query_boundaries=True),
+            config=SimpleNamespace(
+                use_learned_query_boundaries=True,
+                use_joint_target_head=joint_target_head,
+            ),
             poses=poses,
             phase=TaskPhase.PLACE,
         )
 
-        def predict(_batch):
+        def predict(_batch, *, with_joint_fallback=False):
             scores = torch.zeros(1, len(TaskPhase))
             scores[0, actor.phase] = 1
-            return torch.ones(1, 1, MOTION_OUTPUT_SIZE), torch.from_numpy(actor.poses[None]), scores
+            width = MOTION_OUTPUT_SIZE + (JOINT_TARGET_SIZE if with_joint_fallback else 0)
+            return torch.ones(1, 1, width), torch.from_numpy(actor.poses[None]), scores
 
         actor.predict_motion_chunk_with_routing = Mock(side_effect=predict)
         actor.predict_motion_chunk_with_poses = Mock(side_effect=lambda batch: predict(batch)[:2])

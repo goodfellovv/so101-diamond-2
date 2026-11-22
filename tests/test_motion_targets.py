@@ -10,13 +10,67 @@ from lerobot.lerobot_types import TransitionKey
 from lerobot.utils.constants import OBS_STATE
 
 from so101_diamond.cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
-from so101_diamond.macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_TARGET
+from so101_diamond.macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET
+from so101_diamond.motion_context import MOTION_HISTORY
 from so101_diamond.processor_diamond_act import _use_training_labels
 from so101_diamond.sim import DiamondSim
 from so101_diamond.waypoint_labels import TaskPhase
 
 
 class MotionTargetTest(TestCase):
+    def test_joint_endpoint_labels_align_without_changing_spatial_targets_or_history(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            params = np.zeros((4, 13))
+            params[:, :6] = np.arange(24).reshape(4, 6) / 20
+            params[1, 12] = 0.1
+            np.savez(
+                root / "macros.npz",
+                start=[0, 2, 3, 4],
+                stop=[2, 3, 4, 5],
+                episode_index=[0, 0, 0, 1],
+                kind=[0, 1, 0, 0],
+                steps=[2, 1, 1, 1],
+                settle=[0, 0, 0, 0],
+                params=params,
+            )
+            np.save(root / "phases.npy", np.array([[0, TaskPhase.PICK]] * 5, dtype=np.int8))
+            config = SimpleNamespace(
+                waypoint_labels_path=None,
+                joint_history_path=None,
+                active_phase_labels_path=root / "phases.npy",
+                pose_memory_path=None,
+                motion_labels_path=root / "macros.npz",
+                chunk_size=3,
+                use_motion_history=True,
+                use_spatial_motions=True,
+                use_phase_motion_heads=True,
+                use_grasp_frame_anchor=True,
+                use_learned_query_boundaries=True,
+                use_held_placement_yaw_anchor=True,
+            )
+            batch = {"index": torch.tensor([1, 3, 4]), OBS_STATE: torch.zeros(3, 6)}
+            preprocessor = SimpleNamespace()
+            _use_training_labels(preprocessor, config)
+            ordinary = preprocessor.to_transition(batch)
+            config.use_joint_target_head = True
+            _use_training_labels(preprocessor, config)
+            fallback = preprocessor.to_transition(batch)
+
+        original = ordinary[TransitionKey.COMPLEMENTARY_DATA]
+        extended = fallback[TransitionKey.COMPLEMENTARY_DATA]
+        self.assertNotIn(MACRO_JOINT_TARGET, original)
+        expected = torch.zeros(3, 3, 5)
+        expected[0, 0] = torch.from_numpy(params[0, :5]).float()
+        expected[0, 2] = expected[1, 0] = torch.from_numpy(params[2, :5]).float()
+        expected[2, 0] = torch.from_numpy(params[3, :5]).float()
+        torch.testing.assert_close(extended[MACRO_JOINT_TARGET], expected)
+        torch.testing.assert_close(extended[MACRO_TARGET], original[MACRO_TARGET])
+        torch.testing.assert_close(
+            fallback[TransitionKey.OBSERVATION][MOTION_HISTORY],
+            ordinary[TransitionKey.OBSERVATION][MOTION_HISTORY],
+        )
+
     def test_phase_multipliers_follow_future_macros_without_changing_targets(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

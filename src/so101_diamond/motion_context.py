@@ -6,6 +6,7 @@ from .cube_labels import POSITION_ORIGIN_M, POSITION_SCALE_M
 from .motion import CartesianLine, JointMove, Motion, PoseMove
 
 MOTION_OUTPUT_SIZE = 20
+JOINT_TARGET_SIZE = 5
 QUERY_BOUNDARY_INDEX = 3
 GRASP_FRAME_INDEX = 4
 MOTION_ROLE_INDEX = 5

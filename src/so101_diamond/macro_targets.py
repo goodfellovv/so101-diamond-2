@@ -10,6 +10,7 @@ from .motion_context import (
     GRASP_FRAME_INDEX,
     HISTORY_COUNT,
     HISTORY_WIDTH,
+    JOINT_TARGET_SIZE,
     MOTION_OUTPUT_SIZE,
     MOTION_ROLE_INDEX,
     PLACEMENT_YAW_GATE_INDEX,
@@ -21,6 +22,7 @@ from .waypoint_labels import TaskPhase
 
 MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
+MACRO_JOINT_TARGET = "diamond.motion_joint_target"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -47,6 +49,7 @@ class MacroTargets:
         phase_motion_heads: bool = False,
         placement_yaw_anchor: bool = False,
         turn_frame_anchor: bool = False,
+        joint_fallback: bool = False,
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
     ) -> None:
@@ -90,6 +93,12 @@ class MacroTargets:
         cartesian = kind == 1
         if np.any(params[cartesian, 12] <= 0):
             raise ValueError("Cartesian motion speeds must be positive")
+        self.joint_targets = None
+        if joint_fallback:
+            if not spatial:
+                raise ValueError("Joint target fallback requires spatial motions")
+            self.joint_targets = np.zeros((n, JOINT_TARGET_SIZE), dtype=np.float32)
+            self.joint_targets[joint] = params[joint, :JOINT_TARGET_SIZE]
 
         self.targets = np.zeros((n, MOTION_OUTPUT_SIZE), dtype=np.float32)
         self.targets[np.arange(n), kind] = 1
@@ -164,12 +173,12 @@ class MacroTargets:
         return int(self.stop[-1])
 
     def chunk(self, indices: torch.Tensor) -> torch.Tensor:
-        target, _ = self.chunk_with_command_multipliers(indices)
+        target, _, _ = self.supervision(indices)
         return target
 
-    def chunk_with_command_multipliers(
+    def supervision(
         self, indices: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         frames = indices.numpy()
         if np.any(frames < 0) or np.any(frames >= len(self)):
             raise ValueError("Motion supervision received an out-of-range frame index")
@@ -191,7 +200,11 @@ class MacroTargets:
         multiplier = None
         if self.command_multipliers is not None:
             multiplier = torch.from_numpy(np.where(valid, self.command_multipliers[rows], 0))
-        return torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1)), multiplier
+        joints = None
+        if self.joint_targets is not None:
+            joints = torch.from_numpy(np.where(valid[..., None], self.joint_targets[rows], 0))
+        weighted = torch.from_numpy(np.concatenate((target, weight[..., None]), axis=-1))
+        return weighted, multiplier, joints
 
     def history(self, indices: torch.Tensor) -> torch.Tensor:
         current = np.searchsorted(self.stop, indices.numpy(), side="right")
