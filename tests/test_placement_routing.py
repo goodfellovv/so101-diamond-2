@@ -10,8 +10,8 @@ from scipy.spatial.transform import Rotation
 from so101_diamond.cube_labels import encode_cube_poses
 from so101_diamond.macro_rollout import (
     STAGING_CENTERS,
+    _load_held_classifiers,
     _load_lift_observer,
-    _load_turn_classifier,
     _MacroRollout,
     _PlacementTimeout,
     _predict_assembly_handoff,
@@ -341,7 +341,7 @@ class PlacementRoutingTest(TestCase):
         first, second = (self._specialist(value) for value in (2, 3))
         scores = Mock(side_effect=[np.array([0.06, 0, 0, 0.94]), np.array([0.05, 0, 0, 0.95])])
         with patch("so101_diamond.held_orientation.load_held_orientation", return_value=scores):
-            classifier = _load_turn_classifier("held.safetensors", "cpu", 0.95)
+            _, classifier = _load_held_classifiers("cpu", turn_checkpoint="held.safetensors")
         observer = Mock(return_value=primary[0].poses)
         frame = np.zeros((2, 2, 3), dtype=np.uint8)
 
@@ -391,6 +391,53 @@ class PlacementRoutingTest(TestCase):
         )
         observer.assert_not_called()
         second[0].predict_motion_chunk.assert_not_called()
+
+    def test_placement_classifier_accepts_place_or_turn_and_shares_predictions(self):
+        path = "held.safetensors"
+        scores = Mock(
+            side_effect=[
+                np.array([0.05, 0.95, 0, 0]),
+                np.array([0, 0.95, 0, 0.05]),
+                np.array([0, 0.01, 0, 0.99]),
+                np.array([0.06, 0.94, 0, 0]),
+            ]
+        )
+        with patch(
+            "so101_diamond.held_orientation.load_held_orientation", return_value=scores
+        ) as load:
+            placement_gate, turn_gate = _load_held_classifiers(
+                "cpu", placement_checkpoint=path, turn_checkpoint=path, turn_threshold=0.04
+            )
+        load.assert_called_once_with(path, "cpu")
+        placement, first, second = (self._specialist(value) for value in (2, 3, 4))
+
+        def query(phase, jaw=0.20, *, held=False):
+            rollout = self._rollout()
+            rollout.turn_routing = TurnRouting(second_turn_enabled=True)
+            primary = self._primary(_poses(held=held), joint_target_head=True)
+            primary[0].phase = phase
+            observation = {"observation.state": np.array([0, 0, 0, 0, 0, jaw], dtype=np.float32)}
+            return _predict_assembly_handoff(
+                rollout,
+                [observation],
+                primary,
+                placement,
+                1,
+                3,
+                placement_classifier=placement_gate,
+                turn=first,
+                second_turn=second,
+                turn_classifier=turn_gate,
+            )[0, 0, 0]
+
+        self.assertEqual(query(TaskPhase.PICK), 1)
+        self.assertEqual(query(TaskPhase.PLACE, 0.33), 1)
+        scores.assert_not_called()
+        self.assertEqual(query(TaskPhase.PLACE), 2)
+        self.assertEqual(query(TaskPhase.TURN), 2)
+        self.assertEqual(query(TaskPhase.TURN), 3)
+        self.assertEqual(query(TaskPhase.PLACE, held=True), 1)
+        self.assertEqual(scores.call_count, 4)
 
     def test_late_assembly_requires_three_staged_cubes_and_clearance(self):
         route = LateAssemblyRouting()

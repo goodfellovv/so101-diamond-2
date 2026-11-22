@@ -53,7 +53,9 @@ UPWARD_LINE_MAX_DISTANCE_M = 0.035
 UPWARD_LINE_MIN_HEIGHT_M = 0.050
 JOINT_TARGET_MAX_POSITION_ERROR_M = 0.015
 JOINT_TARGET_MAX_HEIGHT_ERROR_M = 0.008
-TURN_ORIENTATION_THRESHOLD = 0.95
+HELD_ORIENTATION_THRESHOLD = 0.95
+
+type _HeldGate = Callable[[dict[str, np.ndarray]], bool]
 
 
 def decode_motion(
@@ -546,18 +548,40 @@ def _load_pose_observer(
 _load_lift_observer = _load_pose_observer
 
 
-def _load_turn_classifier(
-    checkpoint: str, device: str, threshold: float
-) -> Callable[[dict[str, np.ndarray]], bool]:
+def _load_held_classifiers(
+    device: str,
+    *,
+    placement_checkpoint: str | None = None,
+    turn_checkpoint: str | None = None,
+    turn_threshold: float = HELD_ORIENTATION_THRESHOLD,
+) -> tuple[_HeldGate | None, _HeldGate | None]:
+    if placement_checkpoint is None and turn_checkpoint is None:
+        return None, None
     from .held_orientation import HeldFace, load_held_orientation
 
-    classify = load_held_orientation(checkpoint, device)
+    models = {}
+    latest = {}
 
-    def accepts(observation: dict[str, np.ndarray]) -> bool:
-        probability = float(classify(observation)[HeldFace.DOWN])
-        return threshold <= probability <= 1
+    def gate(checkpoint: str | None, face: HeldFace, threshold: float) -> _HeldGate | None:
+        if checkpoint is None:
+            return None
+        if checkpoint not in models:
+            models[checkpoint] = load_held_orientation(checkpoint, device)
+        classify = models[checkpoint]
 
-    return accepts
+        def accepts(observation: dict[str, np.ndarray]) -> bool:
+            cached = latest.get(checkpoint)
+            if cached is None or cached[0] is not observation:
+                cached = latest[checkpoint] = (observation, classify(observation))
+            probability = float(cached[1][face])
+            return threshold <= probability <= 1
+
+        return accepts
+
+    return (
+        gate(placement_checkpoint, HeldFace.UP, HELD_ORIENTATION_THRESHOLD),
+        gate(turn_checkpoint, HeldFace.DOWN, turn_threshold),
+    )
 
 
 def _validate_staged_policy(primary, specialist, *, label: str = "staged") -> None:
@@ -622,10 +646,11 @@ def _predict_assembly_handoff(
     motions_per_query: int,
     placement_motions_per_query: int,
     *,
+    placement_classifier: _HeldGate | None = None,
     turn: tuple | None = None,
     second_turn: tuple | None = None,
     turn_observer: Callable[[list[dict]], np.ndarray] | None = None,
-    turn_classifier: Callable[[dict[str, np.ndarray]], bool] | None = None,
+    turn_classifier: _HeldGate | None = None,
     turn_motions_per_query: int = 3,
     lift_recovery: tuple | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -760,16 +785,17 @@ def _predict_assembly_handoff(
     elif phases is not None and np.isfinite(phases[0]).all():
         phase = int(phases[0].argmax())
         for route, actor, cadence in routes:
-            if isinstance(route, TurnRouting) and (
-                turn_classifier is not None or turn_observer is not None
-            ):
+            is_turn = isinstance(route, TurnRouting)
+            classifier = turn_classifier if is_turn else placement_classifier
+            observer = turn_observer if is_turn else None
+            if classifier is not None or observer is not None:
                 if not route.can_observe_entry(rollout.steps, phase, pinch, jaw):
                     continue
-                if turn_classifier is not None:
-                    eligible = turn_classifier(observations[0])
+                if classifier is not None:
+                    eligible = classifier(observations[0])
                 else:
                     eligible = route.can_enter(
-                        rollout.steps, phase, turn_observer(observations), pinch, jaw
+                        rollout.steps, phase, observer(observations), pinch, jaw
                     )
             else:
                 eligible = route.can_enter(rollout.steps, phase, estimate, pinch, jaw)
@@ -813,11 +839,12 @@ def evaluate_macro(
     staged_yaw_tolerance_deg: float | None = None,
     placement_checkpoint: str | None = None,
     placement_motions_per_query: int = 3,
+    placement_orientation_classifier: str | None = None,
     turn_checkpoint: str | None = None,
     second_turn_checkpoint: str | None = None,
     turn_observer_checkpoint: str | None = None,
     turn_orientation_classifier: str | None = None,
-    turn_orientation_threshold: float = TURN_ORIENTATION_THRESHOLD,
+    turn_orientation_threshold: float = HELD_ORIENTATION_THRESHOLD,
     turn_motions_per_query: int = 3,
     lift_recovery_checkpoint: str | None = None,
     lift_recovery_motions_per_query: int = 6,
@@ -862,6 +889,8 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or placement_motions_per_query < 1
     ):
         raise ValueError("Placement routing requires assembly, batch size 1 and positive cadence")
+    if placement_orientation_classifier is not None and placement_checkpoint is None:
+        raise ValueError("A placement orientation classifier requires a placement checkpoint")
     if turn_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or turn_motions_per_query < 1
     ):
@@ -927,11 +956,12 @@ def evaluate_macro(
             turn_observer = _load_pose_observer(
                 turn_observer_checkpoint, device, policy, label="turn"
             )
-    turn_classifier = None
-    if turn_orientation_classifier is not None:
-        turn_classifier = _load_turn_classifier(
-            turn_orientation_classifier, device, turn_orientation_threshold
-        )
+    placement_classifier, turn_classifier = _load_held_classifiers(
+        device,
+        placement_checkpoint=placement_orientation_classifier,
+        turn_checkpoint=turn_orientation_classifier,
+        turn_threshold=turn_orientation_threshold,
+    )
     placement = None
     if placement_checkpoint is not None:
         placement_policy, placement_preprocess, _ = _load_act(placement_checkpoint, device)
@@ -1062,6 +1092,7 @@ def evaluate_macro(
                     placement,
                     motions_per_query,
                     placement_motions_per_query,
+                    placement_classifier=placement_classifier,
                     turn=turn,
                     second_turn=second_turn,
                     turn_observer=turn_observer,
@@ -1150,6 +1181,14 @@ def evaluate_macro(
                 "placement_motions_per_query": placement_motions_per_query,
             }
             if placement_checkpoint is not None
+            else {}
+        ),
+        **(
+            {
+                "placement_orientation_classifier": placement_orientation_classifier,
+                "placement_orientation_threshold": HELD_ORIENTATION_THRESHOLD,
+            }
+            if placement_orientation_classifier is not None
             else {}
         ),
         **(
@@ -1262,6 +1301,10 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--placement-checkpoint", help="ACT checkpoint for holding and placing cubes"
     )
     parser.add_argument("--placement-motions-per-query", type=int, default=3)
+    parser.add_argument(
+        "--placement-orientation-classifier",
+        help="Held orientation safetensors for blue-up placement entry",
+    )
     parser.add_argument("--turn-checkpoint", help="ACT checkpoint for held-cube reorientation")
     parser.add_argument(
         "--second-turn-checkpoint", help="ACT checkpoint after RGB observes a side release"
@@ -1272,7 +1315,7 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help="Held orientation safetensors for first turn entry in place of the pose observer",
     )
     parser.add_argument(
-        "--turn-orientation-threshold", type=float, default=TURN_ORIENTATION_THRESHOLD
+        "--turn-orientation-threshold", type=float, default=HELD_ORIENTATION_THRESHOLD
     )
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
     parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
@@ -1319,6 +1362,7 @@ def run_cli(args: argparse.Namespace) -> None:
         staged_yaw_tolerance_deg=args.staged_yaw_tolerance_deg,
         placement_checkpoint=args.placement_checkpoint,
         placement_motions_per_query=args.placement_motions_per_query,
+        placement_orientation_classifier=args.placement_orientation_classifier,
         turn_checkpoint=args.turn_checkpoint,
         second_turn_checkpoint=args.second_turn_checkpoint,
         turn_observer_checkpoint=args.turn_observer_checkpoint,
