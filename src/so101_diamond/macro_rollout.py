@@ -24,7 +24,7 @@ from .motion import (
     PoseMove,
 )
 from .motion_context import MOTION_HISTORY, MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX, MotionHistory
-from .placement_routing import PlacementRouting, TurnRouting
+from .placement_routing import LiftRecoveryRouting, PlacementRouting, TurnRouting
 from .scene import CUBE_COUNT, GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
 from .waypoint_labels import TaskPhase
@@ -102,7 +102,11 @@ class _EpisodeDone(Exception):
         self.success = success
 
 
-class _SpecialistTimeout(Exception):
+class _SpecialistRefresh(Exception):
+    """Interrupt the active specialist chunk for a fresh observation."""
+
+
+class _SpecialistTimeout(_SpecialistRefresh):
     """Refresh the observation at an assembly specialist's last servo tick."""
 
 
@@ -171,6 +175,7 @@ class _MacroRollout(_Rollout):
         self.staged_yaw_tolerance_deg = staged_yaw_tolerance_deg
         self.placement_routing: PlacementRouting | None = None
         self.turn_routing: TurnRouting | None = None
+        self.lift_recovery_routing: LiftRecoveryRouting | None = None
         self.first_lift_only = objective == "first-lift"
         self.lift_score = _LiftScore(sim)
         self.motion_history = MotionHistory() if use_motion_history else None
@@ -222,6 +227,12 @@ class _MacroRollout(_Rollout):
             self.placement_routing is not None and self.placement_routing.timed_out(self.steps)
         ) or (self.turn_routing is not None and self.turn_routing.timed_out(self.steps)):
             raise _SpecialistTimeout
+        lift = self.lift_recovery_routing
+        if lift is not None and lift.started_at is not None:
+            if lift.timed_out(self.steps):
+                raise _SpecialistTimeout
+            if lift.refresh_on_ascent(self._read_pinch()[2], self.sim.state[-1]):
+                raise _SpecialistRefresh
 
     def _step_success(self, assembly_succeeded: bool) -> bool:
         lifted = self.lift_score.observe(self.sim)
@@ -306,7 +317,12 @@ class _MacroRollout(_Rollout):
                 self._execute(prediction)
             except (ValueError, MotionFailure):
                 self.controller_failures += 1
+                if self.lift_recovery_routing is not None:
+                    self.lift_recovery_routing.record_motion(rejected=True)
                 self._send(self.last_command)
+            else:
+                if self.lift_recovery_routing is not None:
+                    self.lift_recovery_routing.record_motion(rejected=False)
         except _EpisodeDone as done:
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
@@ -338,7 +354,7 @@ class _MacroRollout(_Rollout):
             recoveries = self.gripper_recoveries, self.line_recovery_attempts
             try:
                 result = self.run_motion(prediction)
-            except _SpecialistTimeout:
+            except _SpecialistRefresh:
                 self._sample_progress()
                 return None
             if (
@@ -474,6 +490,8 @@ def _predict_assembly_handoff(
     *,
     turn: tuple | None = None,
     turn_motions_per_query: int = 3,
+    lift_recovery: tuple | None = None,
+    lift_recovery_motions_per_query: int = 6,
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
@@ -485,6 +503,16 @@ def _predict_assembly_handoff(
 
     pinch = rollout._read_pinch()
     jaw = float(observations[0]["observation.state"][-1])
+    lift = None
+    if lift_recovery is not None:
+        lift = rollout.lift_recovery_routing
+        assert lift is not None
+        if lift.timed_out(rollout.steps):
+            lift.finish(rollout.steps, "timeout")
+        elif lift.started_at is not None and not lift.can_observe_lift(pinch, jaw):
+            return _predict_specialist(
+                rollout, observations, lift_recovery, lift_recovery_motions_per_query
+            )
     routes = []
     if placement is not None:
         assert rollout.placement_routing is not None
@@ -504,8 +532,18 @@ def _predict_assembly_handoff(
     count = motions_per_query
     if staged is None and staged_motions_per_query is not None:
         count = max(count, staged_motions_per_query)
-    commands, poses, phases = _predict_macro_outputs(*primary, observations, count, with_phase=True)
+    commands, poses, phases = _predict_macro_outputs(
+        *primary, observations, count, with_poses=True, with_phase=bool(routes)
+    )
     estimate = poses[0]
+    if lift is not None:
+        lifted = lift.observe_lift(rollout.steps, estimate, pinch, jaw)
+        if lift.started_at is not None:
+            if not lifted:
+                return _predict_specialist(
+                    rollout, observations, lift_recovery, lift_recovery_motions_per_query
+                )
+            lift.finish(rollout.steps, "lifted")
     if active is not None:
         route, actor, cadence = active
         if not route.released(estimate, pinch, jaw):
@@ -516,12 +554,17 @@ def _predict_assembly_handoff(
         if staged is not None:
             return _predict_specialist(rollout, observations, staged, staged_motions_per_query)
         motions_per_query = staged_motions_per_query
-    elif np.isfinite(phases[0]).all():
+    elif phases is not None and np.isfinite(phases[0]).all():
         phase = int(phases[0].argmax())
         for route, actor, cadence in routes:
             if route.can_enter(rollout.steps, phase, estimate, pinch, jaw):
                 route.started_at = rollout.steps
                 return _predict_specialist(rollout, observations, actor, cadence)
+    if lift is not None and rollout.staged_cadence_step is None and lift.can_enter(rollout.steps):
+        lift.start(rollout.steps, pinch[2])
+        return _predict_specialist(
+            rollout, observations, lift_recovery, lift_recovery_motions_per_query
+        )
 
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
@@ -550,6 +593,8 @@ def evaluate_macro(
     placement_motions_per_query: int = 3,
     turn_checkpoint: str | None = None,
     turn_motions_per_query: int = 3,
+    lift_recovery_checkpoint: str | None = None,
+    lift_recovery_motions_per_query: int = 6,
     recover_gripper: bool = False,
     recover_upward_line: bool = False,
 ) -> dict:
@@ -582,6 +627,10 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or turn_motions_per_query < 1
     ):
         raise ValueError("Turn routing requires assembly, batch size 1 and positive cadence")
+    if lift_recovery_checkpoint is not None and (
+        objective != "assembly" or batch_size != 1 or lift_recovery_motions_per_query < 1
+    ):
+        raise ValueError("Lift recovery requires assembly, batch size 1 and positive cadence")
     simulation = DiamondSim
     if objective == "compression":
         if group not in ("mixed", "blue_up"):
@@ -623,6 +672,15 @@ def evaluate_macro(
         if turn_motions_per_query > turn_policy.config.chunk_size:
             raise ValueError("Turn cadence exceeds the turn checkpoint's chunk length")
         turn = turn_policy, turn_preprocess
+    lift_recovery = None
+    if lift_recovery_checkpoint is not None:
+        if not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
+            raise ValueError("Lift recovery requires RGB pose estimates from the primary ACT")
+        lift_policy, lift_preprocess, _ = _load_act(lift_recovery_checkpoint, device)
+        _validate_staged_policy(policy, lift_policy, label="first-lift")
+        if lift_recovery_motions_per_query > lift_policy.config.chunk_size:
+            raise ValueError("Lift recovery cadence exceeds the checkpoint's chunk length")
+        lift_recovery = lift_policy, lift_preprocess
     specialist = None
     if staged_checkpoint is not None:
         staged_policy, staged_preprocess, _ = _load_act(staged_checkpoint, device)
@@ -658,6 +716,8 @@ def evaluate_macro(
             rollout.placement_routing = PlacementRouting()
         if turn is not None:
             rollout.turn_routing = TurnRouting()
+        if lift_recovery is not None:
+            rollout.lift_recovery_routing = LiftRecoveryRouting()
         return rollout
 
     active = [start(first, next(pending))]
@@ -670,7 +730,7 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
-            if placement is not None or turn is not None:
+            if placement is not None or turn is not None or lift_recovery is not None:
                 chunks = _predict_assembly_handoff(
                     active[0],
                     observations,
@@ -680,6 +740,8 @@ def evaluate_macro(
                     placement_motions_per_query,
                     turn=turn,
                     turn_motions_per_query=turn_motions_per_query,
+                    lift_recovery=lift_recovery,
+                    lift_recovery_motions_per_query=lift_recovery_motions_per_query,
                     staged=specialist,
                     staged_motions_per_query=staged_motions_per_query,
                 )
@@ -721,6 +783,8 @@ def evaluate_macro(
                     result.update(rollout.placement_routing.report(rollout.steps))
                 if rollout.turn_routing is not None:
                     result.update(rollout.turn_routing.report(rollout.steps))
+                if rollout.lift_recovery_routing is not None:
+                    result.update(rollout.lift_recovery_routing.report(rollout.steps))
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"
                 print(
@@ -755,6 +819,14 @@ def evaluate_macro(
         **(
             {"turn_checkpoint": turn_checkpoint, "turn_motions_per_query": turn_motions_per_query}
             if turn_checkpoint is not None
+            else {}
+        ),
+        **(
+            {
+                "lift_recovery_checkpoint": lift_recovery_checkpoint,
+                "lift_recovery_motions_per_query": lift_recovery_motions_per_query,
+            }
+            if lift_recovery_checkpoint is not None
             else {}
         ),
         **(
@@ -808,6 +880,8 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--placement-motions-per-query", type=int, default=3)
     parser.add_argument("--turn-checkpoint", help="ACT checkpoint for held-cube reorientation")
     parser.add_argument("--turn-motions-per-query", type=int, default=3)
+    parser.add_argument("--lift-recovery-checkpoint", help="ACT checkpoint for first-lift recovery")
+    parser.add_argument("--lift-recovery-motions-per-query", type=int, default=6)
     parser.add_argument(
         "--staged-yaw-tolerance-deg",
         type=float,
@@ -842,6 +916,8 @@ def run_cli(args: argparse.Namespace) -> None:
         placement_motions_per_query=args.placement_motions_per_query,
         turn_checkpoint=args.turn_checkpoint,
         turn_motions_per_query=args.turn_motions_per_query,
+        lift_recovery_checkpoint=args.lift_recovery_checkpoint,
+        lift_recovery_motions_per_query=args.lift_recovery_motions_per_query,
         recover_gripper=args.recover_gripper,
         recover_upward_line=args.recover_upward_line,
     )

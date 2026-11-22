@@ -11,6 +11,10 @@ from .waypoint_labels import TaskPhase
 
 PLACEMENT_TICK_LIMIT = 160
 TURN_TICK_LIMIT = 480
+LIFT_RECOVERY_TICK_LIMIT = 600
+LIFT_RECOVERY_REJECTIONS = 4
+LIFT_RECOVERY_HEIGHT_M = 0.055
+LIFT_RECOVERY_RADIUS_M = 0.026
 SPECIALIST_RETRY_DELAY = 40
 PLACEMENT_RETRY_DELAY = SPECIALIST_RETRY_DELAY
 
@@ -34,10 +38,8 @@ def _blue_status(poses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 @dataclass
-class _SpecialistRouting:
+class _TimedRouting:
     name: ClassVar[str]
-    task_phase: ClassVar[TaskPhase]
-    blue_up: ClassVar[bool]
     tick_limit: ClassVar[int]
     started_at: int | None = None
     retry_at: int = 0
@@ -45,6 +47,29 @@ class _SpecialistRouting:
 
     def timed_out(self, steps: int) -> bool:
         return self.started_at is not None and steps - self.started_at >= self.tick_limit
+
+    def finish(self, step: int, reason: str) -> None:
+        assert self.started_at is not None
+        self.intervals.append({"start_step": self.started_at, "end_step": step, "reason": reason})
+        self.started_at = None
+        if reason == "timeout":
+            self.retry_at = step + SPECIALIST_RETRY_DELAY
+
+    def report(self, step: int) -> dict:
+        if self.started_at is not None:
+            self.finish(step, "episode_end")
+        return {
+            f"{self.name}_handoffs": len(self.intervals),
+            f"{self.name}_timeouts": sum(
+                window["reason"] == "timeout" for window in self.intervals
+            ),
+            f"{self.name}_intervals": self.intervals,
+        }
+
+
+class _SpecialistRouting(_TimedRouting):
+    task_phase: ClassVar[TaskPhase]
+    blue_up: ClassVar[bool]
 
     @staticmethod
     def release_clearance(pinch: np.ndarray, jaw: float) -> bool:
@@ -65,24 +90,6 @@ class _SpecialistRouting:
         near = _near_elevated(poses, pinch, height=0.055, radius=0.020)
         valid, blue_up = _blue_status(poses)
         return bool(np.any(near & valid & (blue_up == self.blue_up)))
-
-    def finish(self, step: int, reason: str) -> None:
-        assert self.started_at is not None
-        self.intervals.append({"start_step": self.started_at, "end_step": step, "reason": reason})
-        self.started_at = None
-        if reason == "timeout":
-            self.retry_at = step + SPECIALIST_RETRY_DELAY
-
-    def report(self, step: int) -> dict:
-        if self.started_at is not None:
-            self.finish(step, "episode_end")
-        return {
-            f"{self.name}_handoffs": len(self.intervals),
-            f"{self.name}_timeouts": sum(
-                window["reason"] == "timeout" for window in self.intervals
-            ),
-            f"{self.name}_intervals": self.intervals,
-        }
 
 
 class PlacementRouting(_SpecialistRouting):
@@ -107,3 +114,56 @@ class TurnRouting(_SpecialistRouting):
         )
         valid, blue_up = _blue_status(poses)
         return bool(np.any(station & valid & blue_up))
+
+
+@dataclass
+class LiftRecoveryRouting(_TimedRouting):
+    name = "lift_recovery"
+    tick_limit = LIFT_RECOVERY_TICK_LIMIT
+    rejection_streak: int = 0
+    first_rgb_lift_step: int | None = None
+    previous_pinch_height: float | None = None
+    height_refreshes: int = 0
+
+    def record_motion(self, *, rejected: bool) -> None:
+        if self.started_at is None and self.first_rgb_lift_step is None:
+            self.rejection_streak = self.rejection_streak + 1 if rejected else 0
+
+    def can_enter(self, step: int) -> bool:
+        return (
+            self.first_rgb_lift_step is None
+            and self.rejection_streak >= LIFT_RECOVERY_REJECTIONS
+            and step >= self.retry_at
+        )
+
+    def start(self, step: int, pinch_height: float) -> None:
+        self.started_at = step
+        self.rejection_streak = 0
+        self.previous_pinch_height = pinch_height
+
+    @staticmethod
+    def can_observe_lift(pinch: np.ndarray, jaw: float) -> bool:
+        return jaw <= 0.25 and pinch[2] >= LIFT_RECOVERY_HEIGHT_M - LIFT_RECOVERY_RADIUS_M
+
+    def observe_lift(self, step: int, poses: np.ndarray, pinch: np.ndarray, jaw: float) -> bool:
+        if self.first_rgb_lift_step is None and self.can_observe_lift(pinch, jaw):
+            if _near_elevated(
+                poses, pinch, height=LIFT_RECOVERY_HEIGHT_M, radius=LIFT_RECOVERY_RADIUS_M
+            ).any():
+                self.first_rgb_lift_step = step
+        return self.first_rgb_lift_step is not None
+
+    def refresh_on_ascent(self, height: float, jaw: float) -> bool:
+        previous = self.previous_pinch_height
+        self.previous_pinch_height = height
+        if previous is not None and previous < LIFT_RECOVERY_HEIGHT_M <= height and jaw <= 0.25:
+            self.height_refreshes += 1
+            return True
+        return False
+
+    def report(self, step: int) -> dict:
+        return {
+            **super().report(step),
+            "first_rgb_lift_step": self.first_rgb_lift_step,
+            "lift_recovery_height_refreshes": self.height_refreshes,
+        }

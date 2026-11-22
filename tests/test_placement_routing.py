@@ -12,13 +12,17 @@ from so101_diamond.macro_rollout import (
     _PlacementTimeout,
     _predict_assembly_handoff,
     _predict_placement_handoff,
+    _SpecialistRefresh,
 )
+from so101_diamond.motion import MotionFailure
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import (
+    LIFT_RECOVERY_TICK_LIMIT,
     PLACEMENT_RETRY_DELAY,
     PLACEMENT_TICK_LIMIT,
     SPECIALIST_RETRY_DELAY,
     TURN_TICK_LIMIT,
+    LiftRecoveryRouting,
     PlacementRouting,
     TurnRouting,
 )
@@ -191,11 +195,81 @@ class PlacementRoutingTest(TestCase):
         self.assertEqual(turn_route.report(rollout.steps)["turn_timeouts"], 1)
         turn[0].predict_motion_chunk.assert_not_called()
 
+    def test_first_lift_recovery_requires_consecutive_rejections_and_exits_once(self):
+        rollout = self._rollout()
+        route = rollout.lift_recovery_routing = LiftRecoveryRouting()
+        rollout.macros = rollout.controller_failures = 0
+        rollout._send = Mock()
+        rollout.last_command = np.zeros(6)
+        failure = MotionFailure("unreachable")
+        rollout._execute = Mock(side_effect=[failure, failure, failure, None] + [failure] * 4)
+        for _ in range(3):
+            rollout.run_motion(np.zeros(MOTION_OUTPUT_SIZE))
+        self.assertFalse(route.can_enter(0))
+        rollout.run_motion(np.zeros(MOTION_OUTPUT_SIZE))
+        self.assertEqual(route.rejection_streak, 0)
+        for _ in range(4):
+            rollout.run_motion(np.zeros(MOTION_OUTPUT_SIZE))
+
+        primary = self._primary(_poses(held=False))
+        recovery = self._specialist(2, count=6)
+        observation = {"observation.state": np.array([0, 0, 0, 0, 0, 0.2], dtype=np.float32)}
+
+        def query():
+            return _predict_assembly_handoff(
+                rollout, [observation], primary, None, 1, 3, lift_recovery=recovery
+            )
+
+        self.assertEqual(query()[0, 0, 0], 2)
+        self.assertEqual(route.started_at, 0)
+        primary[0].predict_motion_chunk_with_routing.assert_not_called()
+        self.assertEqual(query()[0, 0, 0], 2)
+        primary[0].poses = _poses(held=True, blue_up=False)
+        rollout.steps = 90
+        self.assertEqual(query()[0, 0, 0], 1)
+        self.assertEqual(route.first_rgb_lift_step, 90)
+        self.assertEqual(route.intervals, [{"start_step": 0, "end_step": 90, "reason": "lifted"}])
+        primary[0].poses = _poses(held=False)
+        for _ in range(6):
+            route.record_motion(rejected=True)
+        self.assertEqual(query()[0, 0, 0], 1)
+
+    def test_first_lift_crossing_refreshes_before_the_timeout_and_timeout_has_cooldown(self):
+        rollout = self._rollout()
+        route = rollout.lift_recovery_routing = LiftRecoveryRouting()
+        route.start(0, 0.054)
+        rollout.limit = 900
+        rollout.history = None
+        rollout._step_success = Mock(return_value=False)
+        q = np.array([0, 0, 0, 0, 0, 0.2], dtype=np.float32)
+        rollout.sim = SimpleNamespace(
+            limits=np.array([[-1, 1]] * 6), state=q, step=Mock(return_value=False)
+        )
+        with self.assertRaises(_SpecialistRefresh):
+            rollout._send(np.zeros(6))
+        self.assertEqual(route.height_refreshes, 1)
+        self.assertIsNone(route.first_rgb_lift_step)
+        rollout._send(np.zeros(6))
+        rollout.steps = LIFT_RECOVERY_TICK_LIMIT - 1
+        with self.assertRaises(_PlacementTimeout):
+            rollout._send(np.zeros(6))
+
+        primary = self._primary(_poses(held=False))
+        recovery = self._specialist(2, count=6)
+        observation = {"observation.state": q}
+        chunks = _predict_assembly_handoff(
+            rollout, [observation], primary, None, 1, 3, lift_recovery=recovery
+        )
+        self.assertEqual(chunks[0, 0, 0], 1)
+        self.assertEqual(route.retry_at, LIFT_RECOVERY_TICK_LIMIT + SPECIALIST_RETRY_DELAY)
+        self.assertEqual(route.report(rollout.steps)["lift_recovery_timeouts"], 1)
+
     @staticmethod
     def _rollout():
         rollout = _MacroRollout.__new__(_MacroRollout)
         rollout.placement_routing = PlacementRouting()
         rollout.turn_routing = None
+        rollout.lift_recovery_routing = None
         rollout.staged_cadence_step = None
         rollout.staged_yaw_tolerance_deg = None
         rollout.steps = 0
@@ -216,12 +290,15 @@ class PlacementRoutingTest(TestCase):
             return torch.ones(1, 1, MOTION_OUTPUT_SIZE), torch.from_numpy(actor.poses[None]), scores
 
         actor.predict_motion_chunk_with_routing = Mock(side_effect=predict)
+        actor.predict_motion_chunk_with_poses = Mock(side_effect=lambda batch: predict(batch)[:2])
         return actor, lambda batch: batch
 
     @staticmethod
-    def _specialist(value):
+    def _specialist(value, *, count=3):
         actor = SimpleNamespace(
             config=SimpleNamespace(use_learned_query_boundaries=False),
-            predict_motion_chunk=Mock(return_value=torch.full((1, 3, MOTION_OUTPUT_SIZE), value)),
+            predict_motion_chunk=Mock(
+                return_value=torch.full((1, count, MOTION_OUTPUT_SIZE), value)
+            ),
         )
         return actor, lambda batch: batch
