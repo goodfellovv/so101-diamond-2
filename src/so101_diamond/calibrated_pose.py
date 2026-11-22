@@ -22,7 +22,34 @@ class _Refinement(NamedTuple):
     scores: Tensor
 
 
-class ProjectedRGBFeatures(nn.Module):
+class CameraProjection(nn.Module):
+    """Project world positions into the two fixed RGB views."""
+
+    def __init__(self):
+        super().__init__()
+        origins, axes, fovys = zip(*RGB_CAMERAS.values(), strict=True)
+        bases = np.stack([camera_axes(p, aim) for p, aim in zip(origins, axes, strict=True)])
+        bases[:, 1:] *= -1  # Image rows increase downwards and depth increases forwards.
+        self.register_buffer(
+            "camera_origins", torch.tensor(origins, dtype=torch.float32), persistent=False
+        )
+        self.register_buffer("camera_bases", torch.from_numpy(bases).float(), persistent=False)
+        self.register_buffer(
+            "focal", torch.from_numpy(1 / np.tan(np.deg2rad(fovys) / 2)).float(), persistent=False
+        )
+
+    def pixels(self, xyz: Tensor, image_shape: tuple[int, int]) -> tuple[Tensor, Tensor]:
+        h, w = image_shape
+        relative = xyz[:, None] - self.camera_origins[None, :, None, None, :]
+        camera = (relative[..., None, :] * self.camera_bases[None, :, None, None]).sum(-1)
+        depth = camera[..., 2:].clamp_min(0.03)
+        focal = self.focal[None, :, None, None, None]
+        projected = camera[..., :2] * focal / depth
+        units = projected.new_tensor([h, h])
+        return (units * projected + projected.new_tensor([w, h]) - 1) / 2, depth
+
+
+class ProjectedRGBFeatures(CameraProjection):
     """A shared image stem with metric sampling in the fixed camera views."""
 
     channels_per_view = 24
@@ -39,16 +66,7 @@ class ProjectedRGBFeatures(nn.Module):
             nn.GroupNorm(6, channels),
             nn.SiLU(),
         )
-        origins, axes, fovys = zip(*RGB_CAMERAS.values(), strict=True)
-        bases = np.stack([camera_axes(p, aim) for p, aim in zip(origins, axes, strict=True)])
-        bases[:, 1:] *= -1  # Image rows increase downwards and depth increases forwards.
-        self.register_buffer(
-            "camera_origins", torch.tensor(origins, dtype=torch.float32), persistent=False
-        )
-        self.register_buffer("camera_bases", torch.from_numpy(bases).float(), persistent=False)
-        self.register_buffer(
-            "focal", torch.from_numpy(1 / np.tan(np.deg2rad(fovys) / 2)).float(), persistent=False
-        )
+
         self.register_buffer(
             "position_origin", torch.from_numpy(POSITION_ORIGIN_M).float(), persistent=False
         )
@@ -57,17 +75,10 @@ class ProjectedRGBFeatures(nn.Module):
         self, points: Tensor, image_shape: tuple[int, int], feature_shape: tuple[int, int]
     ) -> Tensor:
         """Return sampling coordinates for normalized world points and the stride-2 stem."""
-        h, w = image_shape
         rows, cols = feature_shape
         xyz = self.position_origin + points.float() * POSITION_SCALE_M
-        relative = xyz[:, None] - self.camera_origins[None, :, None, None, :]
-        camera = (relative[..., None, :] * self.camera_bases[None, :, None, None]).sum(-1)
-        focal = self.focal[None, :, None, None, None]
-        projected = camera[..., :2] * focal / camera[..., 2:].clamp_min(0.03)
-        units = projected.new_tensor([h, h])
-        output = projected.new_tensor([cols, rows])
-        pixels = (units * projected + projected.new_tensor([w, h]) - 1) / 2
-        return (pixels + 1) / output - 1
+        pixels, _ = self.pixels(xyz, image_shape)
+        return (pixels + 1) / pixels.new_tensor([cols, rows]) - 1
 
     def _sample(
         self, features: Tensor, points: Tensor, image_shape: tuple[int, int], batch: int
