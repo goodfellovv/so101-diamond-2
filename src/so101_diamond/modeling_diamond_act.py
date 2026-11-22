@@ -16,6 +16,7 @@ from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
+from .goal_geometry import GoalGeometry
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_TARGET
 from .motion_anchors import MotionAnchors
@@ -131,6 +132,8 @@ class DiamondACTPolicy(ACTPolicy):
         target_logits = CUBE_COUNT + 1 + len(TaskPhase)
         if config.active_target_loss_weight:
             geometry_size += POSE_SIZE + target_logits
+        if config.use_goal_geometry:
+            geometry_size += GoalGeometry.output_size
         geometry_feature = PolicyFeature(FeatureType.ENV, (geometry_size,))
         model_config = replace(
             config, input_features={**config.input_features, OBS_ENV_STATE: geometry_feature}
@@ -178,6 +181,7 @@ class DiamondACTPolicy(ACTPolicy):
             PinchKinematics() if config.pinch_loss_weight or config.use_motion_macros else None
         )
         self.motion_anchors = MotionAnchors() if config.use_spatial_motions else None
+        self.goal_geometry = GoalGeometry() if config.use_goal_geometry else None
         self.active_target = None
         if config.active_target_loss_weight:
             self.active_target = nn.Sequential(
@@ -236,15 +240,18 @@ class DiamondACTPolicy(ACTPolicy):
                 values = values + 0.035 * torch.randn_like(values) * commands[..., -1:]
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
-        if self.active_target is None:
-            return geometry, None
-
-        logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
-        cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
-        selection = cubes.softmax(dim=1)
-        target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
-        geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
-        return geometry, (cubes, phases)
+        target_logits = None
+        if self.active_target is not None:
+            logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
+            cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
+            selection = cubes.softmax(dim=1)
+            target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
+            geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
+            target_logits = cubes, phases
+        if self.goal_geometry is not None:
+            pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
+            geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
+        return geometry, target_logits
 
     def _active_target_loss(
         self, poses: Tensor, labels: Tensor, active: Tensor, logits: tuple[Tensor, Tensor]
