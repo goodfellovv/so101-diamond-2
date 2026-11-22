@@ -33,6 +33,7 @@ SO101_BACKBONE_LR=0.000003, SO101_SEED=2026, SO101_PRECISION=bf16,
 SO101_EVAL_WORKERS=2 (concurrent domains, 1 or 2), SO101_CPU_THREADS=1,
 SO101_EVAL_SHARDS_PER_DOMAIN=1 (1 to 3), and SO101_PYTHON=python3.
 Use SO101_TEACHER_PROBABILITY=soft for the continuous active-target weights.
+SO101_HELD_POSE_LOSS_WEIGHT and SO101_SINGLE_HELD_PEAK override held-cube perception.
 SO101_EVAL_ACTOR=midpoint (default) or primary selects the actor under test.
 SO101_MIDPOINT_CADENCE=3, SO101_MIDPOINT_STALL_TICKS=350,
 SO101_MIDPOINT_TICKS=800, SO101_MIDPOINT_EXIT_POSES=primary,
@@ -76,6 +77,13 @@ train() {
     (set -o noclobber; : > "$run/train.log") || die "Training already started in $run"
     local teacher=${SO101_TEACHER_PROBABILITY:-0.5}
     if [[ "$teacher" == soft ]]; then teacher=null; fi
+    local -a perception=()
+    if [[ -n ${SO101_HELD_POSE_LOSS_WEIGHT:-} ]]; then
+        perception+=(--policy.dense_held_pose_loss_weight="$SO101_HELD_POSE_LOSS_WEIGHT")
+    fi
+    if [[ -n ${SO101_SINGLE_HELD_PEAK:-} ]]; then
+        perception+=(--policy.dense_single_held_peak="$SO101_SINGLE_HELD_PEAK")
+    fi
     cd -- "$checkout"
     "$python" "$here/record_training.py" "$run" \
         --config_path=configs/pose_act_waypoint.json \
@@ -84,6 +92,7 @@ train() {
         --policy.joint_history_path="$labels/joint-history.npy" \
         --policy.active_phase_labels_path="$labels/active-phases.npy" \
         --policy.active_target_teacher_probability="$teacher" \
+        "${perception[@]}" \
         --policy.optimizer_lr="${SO101_LR:-0.000012}" \
         --policy.optimizer_lr_backbone="${SO101_BACKBONE_LR:-0.000003}" \
         --policy.push_to_hub=false --accelerator.mixed_precision="${SO101_PRECISION:-bf16}" \
