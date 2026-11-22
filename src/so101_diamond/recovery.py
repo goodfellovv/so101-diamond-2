@@ -226,6 +226,7 @@ def _write_recovery(
     plan: RecoveryPlan,
     *,
     verify: Callable[[DiamondSim], bool] | None = None,
+    use_videos: bool = False,
 ) -> tuple[str, np.ndarray]:
     _restore(sim, start)
     history = JointHistory()
@@ -236,7 +237,11 @@ def _write_recovery(
     if contexts is None or not succeeded or not np.array_equal(_integration(sim), plan.terminal):
         raise RuntimeError("Recovery replay diverged from the accepted simulation")
     snapshot = _write_snapshot(root, episode, start)
-    dataset.save_episode()
+    if use_videos:
+        # Encode every staged PNG in order, without the streaming frame-drop queue or a fork.
+        dataset.save_episode(parallel_encoding=False)
+    else:
+        dataset.save_episode()
     return snapshot, contexts
 
 

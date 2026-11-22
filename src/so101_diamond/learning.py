@@ -118,7 +118,7 @@ def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator
         yield seed, next(name for name in groups if remaining[name])
 
 
-def _create_dataset(root: Path, repo_id: str):
+def _create_dataset(root: Path, repo_id: str, *, use_videos: bool = False):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
@@ -129,19 +129,39 @@ def _create_dataset(root: Path, repo_id: str):
     }
     for camera in CAMERAS:
         features[f"observation.images.{camera}"] = {
-            "dtype": "image",
+            "dtype": "video" if use_videos else "image",
             "shape": (IMAGE_SIZE, IMAGE_SIZE, 3),
             "names": ["height", "width", "channels"],
         }
 
+    options = {}
+    if use_videos:
+        from lerobot.configs.video import RGBEncoderConfig
+
+        options = {
+            "rgb_encoder": RGBEncoderConfig(
+                vcodec="h264",
+                pix_fmt="yuv444p",
+                g=12,
+                crf=15,
+                preset="veryfast",
+                extra_options={"bf": 0},
+            ),
+            "video_backend": "pyav",
+            "encoder_threads": 1,
+            "video_files_size_in_mb": 32,
+            "streaming_encoding": False,
+            "batch_encoding_size": 1,
+        }
     return LeRobotDataset.create(
         repo_id=repo_id,
         root=root,
         fps=FPS,
         robot_type="so101",
         features=features,
-        use_videos=False,
+        use_videos=use_videos,
         image_writer_threads=2,
+        **options,
     )
 
 
