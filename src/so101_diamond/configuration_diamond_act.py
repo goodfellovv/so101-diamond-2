@@ -48,6 +48,7 @@ class DiamondACTConfig(ACTConfig):
     motion_labels_path: str | None = None
     recovery_macro_weight: float = 1.0
     motion_phase_weights: list[float] | None = None
+    held_replan_boundary_weight: float = 1.0
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
 
@@ -135,6 +136,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("motion_labels_path requires use_motion_macros")
         if not 0 < self.recovery_macro_weight < math.inf:
             raise ValueError("Recovery motion weight must be positive and finite")
+        if not 1 <= self.held_replan_boundary_weight < math.inf:
+            raise ValueError("Held replan boundary weight must be finite and at least one")
+        if self.held_replan_boundary_weight != 1 and not self.use_spatial_motions:
+            raise ValueError("Held replan boundary weighting requires spatial motions")
         if self.motion_phase_weights is not None:
             if not self.use_motion_macros:
                 raise ValueError("motion_phase_weights requires use_motion_macros")
