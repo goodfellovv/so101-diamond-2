@@ -25,11 +25,16 @@ from so101_diamond.waypoint_labels import TaskPhase
 NATIVE = "native_seating_repair"
 AUGMENTED = "procedural_native_seating_repair"
 NEXT_SLOT = "native_next_slot"
+PREPARED_SLOT = "expert_prepared_next_slot"
+NEXT_OUTCOMES = (NEXT_SLOT, PREPARED_SLOT)
+PREPARED_SEED_OFFSETS = {"grid": 550_000, "continuous": 560_000}
+PREPARED_SEEDS_PER_STRATUM = 512
+PREPARED_FACES = ("blue_up", "blue_side", "blue_down")
 ADDITIONAL_LABELS = ("waypoints.npy", "desired-slot.npy")
 
 
 def _active_cube(row):
-    return row.get("target_cube", row["released_cube"])
+    return row["target_cube"] if "target_cube" in row else row["released_cube"]
 
 
 def _episode(row, trial, sources, outcome, max_steps=320):
@@ -132,18 +137,74 @@ def _is_sha256(value):
     return isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")
 
 
+def _prepared_episode(row, trial, windows, domain, max_steps):
+    seed, slot, cube = (row[key] for key in ("seed", "desired_slot", "target_cube"))
+    face = row["target_face"]
+    occupied = {int(cell): body for cell, body in trial["prior_staged"].items()}
+    if (
+        seed != row["source_seed"]
+        or seed != trial["seed"]
+        or seed not in windows[slot, face]
+        or row["event"] != PREPARED_SLOT
+        or row["domain"] != domain
+        or face != row["group"]
+        or face != trial["active_face"]
+        or face != trial["group"]
+        or slot != trial["desired_slot"]
+        or not 0 <= slot < CUBE_COUNT
+        or cube != trial["target_cube"]
+        or not 0 <= cube < CUBE_COUNT
+        or row["staged_cubes"] != CUBE_COUNT - 1
+        or sorted(occupied) != row["occupied_slots"]
+        or set(occupied) != set(range(CUBE_COUNT)) - {slot}
+        or set(occupied.values()) != set(range(CUBE_COUNT)) - {cube}
+        or not 0 < row["steps"] == trial["servo_ticks"] <= max_steps
+        or trial["outcome"] != "repaired"
+        or trial["terminal_slot"] != slot
+        or trial["stable_ticks"] < 15
+        or trial["prior_staging_retained"] is not True
+        or row["prefix_steps"] < 15
+        or row.get("variant") is not None
+        or not _is_sha256(row["preparation_tape_sha256"])
+    ):
+        raise ValueError(f"Prepared next-slot target or protection disagrees for seed {seed}")
+    origin = (seed, domain, PREPARED_SLOT)
+    identity = (origin, True, None)
+    return identity, row["preparation_tape_sha256"]
+
+
+def _prepared_windows(data, manifest):
+    windows = {}
+    domain = data["domain"]
+    seed_base = PREPARED_SEED_OFFSETS[domain]
+    for stratum in data["strata"]:
+        slot, face = stratum["slot"], stratum["face"]
+        first, stop = stratum["seed_start"], stratum["seed_stop"]
+        if (slot, face) in windows or not 0 <= slot < CUBE_COUNT or face not in PREPARED_FACES:
+            raise ValueError(f"Invalid prepared training stratum in {manifest}")
+        low = seed_base + (slot * len(PREPARED_FACES) + PREPARED_FACES.index(face)) * (
+            PREPARED_SEEDS_PER_STRATUM
+        )
+        if not low <= first < stop <= low + PREPARED_SEEDS_PER_STRATUM:
+            raise ValueError(f"Invalid prepared training seed range in {manifest}")
+        windows[slot, face] = range(first, stop)
+    return windows
+
+
 def _source(root, origins, identities):
     manifest = root / "generation.json"
     payload = manifest.read_bytes()
     data = json.loads(payload)
-    outcome, rows, cohorts = (data[key] for key in ("outcome", "episodes", "sources"))
+    outcome, rows = (data[key] for key in ("outcome", "episodes"))
+    cohorts = data.get("sources", [])
+    prepared = outcome == PREPARED_SLOT
     if (
-        outcome not in (NATIVE, AUGMENTED, NEXT_SLOT)
+        outcome not in (NATIVE, AUGMENTED, *NEXT_OUTCOMES)
         or data["split"] != "train"
         or data["official_score_eligible"] is not False
         or data["use_videos"] is not True
         or data["desired_slot_sidecar"] != ("desired-slot.npy" if rows else None)
-        or not cohorts
+        or (not prepared and not cohorts)
         or any(
             not _is_sha256(item[key])
             for item in cohorts
@@ -154,11 +215,13 @@ def _source(root, origins, identities):
 
     trials = data["trials"]
     max_steps = 320
-    if outcome == NEXT_SLOT:
+    if outcome in NEXT_OUTCOMES:
         max_steps = data["max_steps"]
         if not 15 < max_steps <= 800:
             raise ValueError(f"Invalid next-slot time limit in {manifest}")
+    if outcome == NEXT_SLOT:
         trials = [row | attempt for row in trials for attempt in row["attempts"]]
+    windows = _prepared_windows(data, manifest) if prepared else {}
     accepted = [trial for trial in trials if trial.get("admission") == "accepted"]
     indices = list(range(len(rows)))
     lengths = [row["steps"] for row in rows]
@@ -178,6 +241,7 @@ def _source(root, origins, identities):
         receipt_sha256=hashlib.sha256(payload).hexdigest(),
         parent_shard=data.get("parent_shard"),
         cohorts=cohorts,
+        prepared_strata=data.get("strata") if prepared else None,
     )
     if not rows:
         if any(
@@ -187,6 +251,7 @@ def _source(root, origins, identities):
                 "data",
                 "videos",
                 "snapshots",
+                "prefixes",
                 "macros.npz",
                 "joint-history.npy",
                 "active-phases.npy",
@@ -197,7 +262,10 @@ def _source(root, origins, identities):
         return None, audit, [], ()
 
     for row, trial in zip(rows, accepted, strict=True):
-        identity, frame = _episode(row, trial, cohorts, outcome, max_steps)
+        if prepared:
+            identity, frame = _prepared_episode(row, trial, windows, data["domain"], max_steps)
+        else:
+            identity, frame = _episode(row, trial, cohorts, outcome, max_steps)
         if origins.setdefault(identity[0], frame) != frame or identity in identities:
             raise ValueError(f"Conflicting origin observation or duplicate variant in {manifest}")
         identities.add(identity)
@@ -260,7 +328,7 @@ def _labels(source, stops, rows, accepted):
             phase[start:stop, 1]
         ):
             raise ValueError(f"Missing ordered repair snapshot or phases for {root / snapshot}")
-        if row["event"] == NEXT_SLOT:
+        if row["event"] in NEXT_OUTCOMES:
             selected = macros["episode_index"] == index
             lengths = macros["stop"][selected] - macros["start"][selected]
             if (
@@ -280,7 +348,9 @@ def _labels(source, stops, rows, accepted):
                 or not np.array_equal(file["motion_prehistory"], macros["prehistory"][index])
             ):
                 raise ValueError(f"Repair snapshot disagrees with measured history in {root}")
-            if row.get("variant") is None and not np.array_equal(
+            if row["event"] == PREPARED_SLOT:
+                _prepared_tape(root, index, row, trial, file, measured[-1])
+            elif row.get("variant") is None and not np.array_equal(
                 states[start], np.asarray(trial["frame_receipt"]["q_rad"], dtype=np.float32)
             ):
                 raise ValueError(f"Native snapshot starts at the wrong observation in {root}")
@@ -289,6 +359,35 @@ def _labels(source, stops, rows, accepted):
         if not np.array_equal(samples[np.maximum(offsets, 0)], history[start:stop]):
             raise ValueError(f"Exact repair joint histories are misaligned in {root / snapshot}")
     return waypoints, slots
+
+
+def _prepared_tape(root, index, row, trial, snapshot, measured_q):
+    filename = f"prefixes/episode-{index:06d}.npz"
+    if row["preparation_tape"] != filename:
+        raise ValueError(f"Unexpected ordered preparation tape in {root}")
+    path = root / filename
+    if hashlib.sha256(path.read_bytes()).hexdigest() != row["preparation_tape_sha256"]:
+        raise ValueError(f"Preparation tape hash differs in {path}")
+    with np.load(path, allow_pickle=False) as file:
+        actions, initial, assignments = (
+            file[key] for key in ("actions", "initial_state", "assignments")
+        )
+        if (
+            actions.shape != (row["prefix_steps"], len(JOINTS))
+            or actions.dtype != np.float32
+            or not np.isfinite(actions).all()
+            or initial.shape != snapshot["state"].shape
+            or not np.isfinite(initial).all()
+            or file["initial_goal_hold"].shape != ()
+            or file["initial_goal_hold"].item() < 0
+            or assignments.shape != (CUBE_COUNT - 1, 2)
+            or {str(slot): body for slot, body in assignments.tolist()} != trial["prior_staged"]
+            or not np.array_equal(file["measured_q"], measured_q)
+            or not np.array_equal(file["motion_prehistory"], snapshot["motion_prehistory"])
+        ):
+            raise ValueError(
+                f"Preparation tape disagrees with its exact terminal snapshot in {path}"
+            )
 
 
 def prepare(output, roots, *, link_videos):
