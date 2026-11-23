@@ -93,7 +93,17 @@ class _ShortRollout(_FailureWatch):
         )
 
 
-def _restore_rollout(sim, start, episode, occupied, limit, config=None, *, require_loose=True):
+def _restore_rollout(
+    sim,
+    start,
+    episode,
+    occupied,
+    limit,
+    config=None,
+    *,
+    require_loose=True,
+    rollout_type=_ShortRollout,
+):
     _restore(sim, start)
     if not np.array_equal(_integration(sim), start.integration) or not np.array_equal(
         sim.state, start.joint_history[-1]
@@ -101,7 +111,7 @@ def _restore_rollout(sim, start, episode, occupied, limit, config=None, *, requi
         raise ValueError("Saved integration state or current joint observation does not match")
     if require_loose and _loose_rejection(sim):
         raise ValueError("Saved snapshot does not contain only settled, loose cubes")
-    rollout = _ShortRollout(
+    rollout = rollout_type(
         sim,
         episode["seed"],
         episode["group"],
@@ -128,7 +138,7 @@ def _restore_rollout(sim, start, episode, occupied, limit, config=None, *, requi
     return rollout
 
 
-def _native(sim, manifest, episode, limit, *, require_loose=True):
+def _native(sim, manifest, episode, limit, *, require_loose=True, rollout_type=_ShortRollout):
     path = (manifest.parent / episode["witness"]).resolve()
     if not path.is_relative_to(manifest.parent):
         raise ValueError("Witness archive escapes its fixture root")
@@ -150,7 +160,15 @@ def _native(sim, manifest, episode, limit, *, require_loose=True):
     if len(occupied) != start.staged_count or set(occupied) != set(start.occupied_slots):
         raise ValueError("Invalid original staging slots")
     event = episode["physical_fault"]
-    native = _restore_rollout(sim, start, episode, occupied, limit, require_loose=require_loose)
+    native = _restore_rollout(
+        sim,
+        start,
+        episode,
+        occupied,
+        limit,
+        require_loose=require_loose,
+        rollout_type=rollout_type,
+    )
     initial_geometry = native.fault_geometry(event)
     for step, action in enumerate(actions, 1):
         native.steps, native.last_command = step, action
@@ -160,10 +178,28 @@ def _native(sim, manifest, episode, limit, *, require_loose=True):
     return start, occupied, initial_geometry, native.score(event)
 
 
-def _candidate(sim, start, episode, occupied, primary, cadence, limit, *, require_loose=True):
+def _candidate(
+    sim,
+    start,
+    episode,
+    occupied,
+    primary,
+    cadence,
+    limit,
+    *,
+    require_loose=True,
+    rollout_type=_ShortRollout,
+):
     policy, preprocess = primary
     candidate = _restore_rollout(
-        sim, start, episode, occupied, limit, policy.config, require_loose=require_loose
+        sim,
+        start,
+        episode,
+        occupied,
+        limit,
+        policy.config,
+        require_loose=require_loose,
+        rollout_type=rollout_type,
     )
     policy.reset()
     while True:

@@ -872,6 +872,46 @@ def _observer(args):
     return classify
 
 
+def _audit_query_hook(original, classify):
+    def audit_query(rollout, observations, primary, *args, **kwargs):
+        policy = primary[0]
+        predict = getattr(policy, "predict_motion_chunk_with_routing", None)
+        if predict is None:
+            predictions = original(rollout, observations, primary, *args, **kwargs)
+            rollout.audit_query(observations[0], classify)
+            return predictions
+        phase = q_poses = None
+
+        def record_phase(*args, **kwargs):
+            nonlocal phase, q_poses
+            result = predict(*args, **kwargs)
+            logits = result[2]
+            if logits is not None and logits.shape == (1, len(TaskPhase)):
+                row = logits[0].detach().float().cpu().numpy()
+                if np.isfinite(row).all():
+                    phase = dict(
+                        step=rollout.steps,
+                        argmax=TaskPhase(int(row.argmax())).name,
+                        place_logit=float(row[TaskPhase.PLACE]),
+                        turn_logit=float(row[TaskPhase.TURN]),
+                    )
+            poses = result[1]
+            if rollout.audit_turn and getattr(poses, "shape", None) == (
+                1,
+                macro_rollout.CUBE_COUNT,
+                macro_rollout.POSE_SIZE,
+            ):
+                q_poses = macro_rollout._pose_estimates(poses, 1)[0]
+            return result
+
+        with patch.object(policy, "predict_motion_chunk_with_routing", record_phase):
+            predictions = original(rollout, observations, primary, *args, **kwargs)
+        rollout.audit_query(observations[0], classify, phase, q_poses)
+        return predictions
+
+    return audit_query
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
@@ -944,41 +984,7 @@ def main():
         sample_every_ticks = args.sample_every_ticks
         audit_turn = args.audit_turn_follow_through
 
-    def audit_query(rollout, observations, primary, *args, **kwargs):
-        policy = primary[0]
-        predict = getattr(policy, "predict_motion_chunk_with_routing", None)
-        if predict is None:
-            predictions = original(rollout, observations, primary, *args, **kwargs)
-            rollout.audit_query(observations[0], classify)
-            return predictions
-        phase = q_poses = None
-
-        def record_phase(*args, **kwargs):
-            nonlocal phase, q_poses
-            result = predict(*args, **kwargs)
-            logits = result[2]
-            if logits is not None and logits.shape == (1, len(TaskPhase)):
-                row = logits[0].detach().float().cpu().numpy()
-                if np.isfinite(row).all():
-                    phase = dict(
-                        step=rollout.steps,
-                        argmax=TaskPhase(int(row.argmax())).name,
-                        place_logit=float(row[TaskPhase.PLACE]),
-                        turn_logit=float(row[TaskPhase.TURN]),
-                    )
-            poses = result[1]
-            if rollout.audit_turn and getattr(poses, "shape", None) == (
-                1,
-                macro_rollout.CUBE_COUNT,
-                macro_rollout.POSE_SIZE,
-            ):
-                q_poses = macro_rollout._pose_estimates(poses, 1)[0]
-            return result
-
-        with patch.object(policy, "predict_motion_chunk_with_routing", record_phase):
-            predictions = original(rollout, observations, primary, *args, **kwargs)
-        rollout.audit_query(observations[0], classify, phase, q_poses)
-        return predictions
+    audit_query = _audit_query_hook(original, classify)
 
     with patch.object(macro_rollout, "_predict_assembly_handoff", audit_query):
         by_seed = {}
