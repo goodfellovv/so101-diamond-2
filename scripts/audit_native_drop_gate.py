@@ -3,12 +3,14 @@
 import argparse
 import json
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import mujoco
 import numpy as np
-from carried_yaw_pilot import load_adjustment
+from carried_yaw_pilot import intended_slot, load_adjustment
 from collect_native_causal_recovery import FAULT_MAX_AGE, VARIANT, _FailureWatch
 from collect_native_down_turn import JAW_RELEASE_RAD, _native_prefixes
 from native_held_release import write_json
@@ -18,7 +20,9 @@ from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.learning import seeds
 from so101_diamond.motion import JointMove, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.scene import TURN_XY
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
+from so101_diamond.waypoint_labels import TaskPhase
 
 OFFSETS = {"grid": 945_000, "continuous": 946_000}
 HELD_MIN = 0.90
@@ -26,6 +30,21 @@ EMPTY_MAX = 0.20
 STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
 CLOSED_JAW_MAX = 0.25
+EARLY_LOSS_ALIGN_TICKS = 12
+STAGE_GAIN_TICKS = 320
+TURN_REGION_M = 0.020
+
+
+def _target_region(pinch):
+    slot = intended_slot(pinch)
+    near_turn = np.linalg.norm(pinch[:2] - TURN_XY) <= TURN_REGION_M
+    return dict(
+        pinch_xyz_m=pinch.tolist(),
+        region=("turn" if slot is None else "ambiguous")
+        if near_turn
+        else ("staging" if slot is not None else "unknown"),
+        slot=None if near_turn else slot,
+    )
 
 
 @dataclass
@@ -92,6 +111,13 @@ class _ShadowWatch(_FailureWatch):
         self.periodic_trace, self.periodic_activations = [], []
         self.classify = None
         self.last_closed_at = -FAULT_MAX_AGE
+        self.hold_started_at = self.opened_at = None
+        self.open_command = self.prior_target = self.q_phase = None
+        self.openings = []
+        self.audit_fk = copy(self.controller)
+        self.audit_fk.kinematics = mujoco.MjData(self.sim.model)
+        self._controller_execute = self.controller.execute
+        self.controller.execute = self._observe_executed_motion
 
     def _capture(self):
         pass
@@ -99,7 +125,14 @@ class _ShadowWatch(_FailureWatch):
     def _step_success(self, succeeded):
         success = super()._step_success(succeeded)
         if self.last_command[-1] >= JAW_RELEASE_RAD:
+            if self.hold_started_at is not None:
+                self.opened_at = self.steps
+                self.open_command = self.last_command.copy()
+                self.hold_started_at = None
             self.last_issued_open = self.steps
+        elif self.hold_started_at is None:
+            self.hold_started_at = self.steps
+            self.prior_target = None
         if self.periodic_detector is not None:
             self._audit_servo()
         if self.fault and self.fault["kind"] == "drop" and self.fault["step"] == self.steps:
@@ -107,6 +140,41 @@ class _ShadowWatch(_FailureWatch):
                 {**self.fault, "actor": self.actor, "physical_staged": len(self.stable)}
             )
         return success
+
+    def _observe_executed_motion(self, motion, **options):
+        before, hold = self.steps, self.hold_started_at
+        issued_closed = self.last_command[-1] < JAW_RELEASE_RAD
+        try:
+            return self._controller_execute(motion, **options)
+        finally:
+            if issued_closed and self.steps > before:
+                self._record_target(motion, before, hold)
+
+    def _record_target(self, motion, before, hold):
+        opening = self.opened_at is not None and before < self.opened_at <= self.steps
+        if isinstance(motion, JointMove):
+            position = self.audit_fk.forward_pose(motion.target)[0]
+        else:
+            position = motion.position
+        target = _target_region(position)
+        if opening:
+            self.openings.append(
+                dict(
+                    command_start=before,
+                    first_issued_open=self.opened_at,
+                    hold_started_at=hold,
+                    actor=self.actor,
+                    action=type(motion).__name__,
+                    target=target,
+                    preceding_closed_target=self.prior_target,
+                    opening_command=_target_region(
+                        self.audit_fk.forward_pose(self.open_command)[0]
+                    ),
+                    q_query_phase=self.q_phase if self.actor == "q" else None,
+                )
+            )
+        elif target["region"] in ("staging", "turn"):
+            self.prior_target = dict(step=before, action=type(motion).__name__, **target)
 
     def _audit_servo(self):
         jaw = float(self.sim.state[-1])
@@ -151,8 +219,9 @@ class _ShadowWatch(_FailureWatch):
                     self.last_open_intent = self.steps
         return super().run_motion(prediction)
 
-    def audit_query(self, observation, classify):
+    def audit_query(self, observation, classify, q_phase=None):
         self.classify = classify
+        self.q_phase = q_phase
         if self.adjust_primary:
             self.actor = "q"
         elif self.staged_cadence_step is not None:
@@ -198,10 +267,31 @@ class _ShadowWatch(_FailureWatch):
             result["drop_audit"] = _score(
                 [drop.copy() for drop in self.drops], self.activations, self.trace
             )
+            evidence_trace = self.trace
             if self.periodic_detector is not None:
                 dense = _score(self.drops, self.periodic_activations, self.periodic_trace)
                 result["periodic_drop_audit"] = dense
                 _compare_coverage(result["drop_audit"], dense)
+                evidence_trace = self.periodic_trace
+            _align_openings(result["drop_audit"], self.openings)
+            if "periodic_drop_audit" in result:
+                _align_openings(result["periodic_drop_audit"], self.openings)
+            for opening in self.openings:
+                opening["target_slot_outcome"] = _slot_outcome(
+                    evidence_trace,
+                    opening["target"]["slot"],
+                    opening["first_issued_open"],
+                    self.min_pinch_m,
+                )
+                prior = opening["preceding_closed_target"]
+                if prior is not None and prior["slot"] != opening["target"]["slot"]:
+                    opening["preceding_target_slot_outcome"] = _slot_outcome(
+                        evidence_trace,
+                        prior["slot"],
+                        opening["first_issued_open"],
+                        self.min_pinch_m,
+                    )
+            result["executed_openings"] = self.openings
         return result
 
 
@@ -245,7 +335,83 @@ def _score(drops, activations, trace):
             else:
                 status = "no_confirmed_release"
             drop["detector_status"] = status
+    available = {drops[index]["step"]: drops[index] for index in unmatched}
+    for event in activations:
+        if event["true_drop_step"] is not None or "duplicate_drop_step" in event:
+            continue
+        predicted = event["lost_at"]
+        nearby = (
+            tick
+            for tick in available
+            if predicted < tick <= min(predicted + EARLY_LOSS_ALIGN_TICKS, event["step"])
+        )
+        if (lead := min(nearby, default=None)) is not None:
+            event["lead_12_tick_drop_step"] = lead
+            available.pop(lead)["lead_12_tick_activation_step"] = event["step"]
     return {"physical_drops": drops, "activations": activations, "queries": trace}
+
+
+def _slot_outcome(trace, slot, issued, min_pinch):
+    if slot is None:
+        return None
+    before = None
+    previous = None
+    confirmed = None
+    for row in trace:
+        step, scores = row["step"], row.get("staged")
+        if not issued - FAULT_MAX_AGE <= step <= issued + STAGE_GAIN_TICKS:
+            continue
+        if scores is None or row["jaw"] < JAW_RELEASE_RAD or row["pinch_z"] < min_pinch:
+            continue
+        score = scores[slot]
+        if step < issued:
+            before = (step, score)
+        elif score < STAGED_MIN:
+            previous = None
+        elif previous is None:
+            previous = step
+        elif step > previous:
+            confirmed = step
+            break
+    prior = None
+    if before is not None:
+        if before[1] >= STAGED_MIN:
+            prior = "staged"
+        elif before[1] <= UNSTAGED_MAX:
+            prior = "not_staged"
+    return dict(
+        slot=slot,
+        prior_state=prior,
+        prior_sample_step=None if before is None else before[0],
+        prior_probability=None if before is None else before[1],
+        confirmed_staged_step=confirmed,
+        newly_staged_step=confirmed if prior == "not_staged" else None,
+    )
+
+
+def _align_openings(audit, openings):
+    def find(held, event, limit, actor):
+        return next(
+            (
+                row["first_issued_open"]
+                for row in openings
+                if row["actor"] == actor
+                and row["hold_started_at"] is not None
+                and row["hold_started_at"] <= held <= event <= row["first_issued_open"] <= limit
+            ),
+            None,
+        )
+
+    for event in audit["activations"]:
+        event["executed_opening_step"] = find(
+            event["held_at"],
+            event["lost_at"],
+            event["step"],
+            "q",
+        )
+    for drop in audit["physical_drops"]:
+        step = drop["step"]
+        drop["executed_opening_step"] = find(step, step, step + FAULT_MAX_AGE, drop["actor"])
 
 
 def _drop_evidence(drop, trace):
@@ -304,6 +470,12 @@ def _counts(audits):
             for event in events
         ),
         duplicate_activations=sum("duplicate_drop_step" in event for event in events),
+        lead_12_tick_matches=sum("lead_12_tick_drop_step" in event for event in events),
+        lead_12_tick_offsets=[
+            event["lead_12_tick_drop_step"] - event["lost_at"]
+            for event in events
+            if "lead_12_tick_drop_step" in event
+        ],
         latency_ticks=[
             event["step"] - event["true_drop_step"]
             for event in events
@@ -489,9 +661,33 @@ def main():
     class Watch(_ShadowWatch):
         sample_every_ticks = args.sample_every_ticks
 
-    def audit_query(rollout, observations, *args, **kwargs):
-        predictions = original(rollout, observations, *args, **kwargs)
-        rollout.audit_query(observations[0], classify)
+    def audit_query(rollout, observations, primary, *args, **kwargs):
+        policy = primary[0]
+        predict = getattr(policy, "predict_motion_chunk_with_routing", None)
+        if predict is None:
+            predictions = original(rollout, observations, primary, *args, **kwargs)
+            rollout.audit_query(observations[0], classify)
+            return predictions
+        phase = None
+
+        def record_phase(*args, **kwargs):
+            nonlocal phase
+            result = predict(*args, **kwargs)
+            logits = result[2]
+            if logits is not None and logits.shape == (1, len(TaskPhase)):
+                row = logits[0].detach().float().cpu().numpy()
+                if np.isfinite(row).all():
+                    phase = dict(
+                        step=rollout.steps,
+                        argmax=TaskPhase(int(row.argmax())).name,
+                        place_logit=float(row[TaskPhase.PLACE]),
+                        turn_logit=float(row[TaskPhase.TURN]),
+                    )
+            return result
+
+        with patch.object(policy, "predict_motion_chunk_with_routing", record_phase):
+            predictions = original(rollout, observations, primary, *args, **kwargs)
+        rollout.audit_query(observations[0], classify, phase)
         return predictions
 
     with patch.object(macro_rollout, "_predict_assembly_handoff", audit_query):
@@ -537,6 +733,9 @@ def main():
                 unstaged_max=UNSTAGED_MAX,
                 min_pinch_height_mm=args.min_pinch_height_mm,
                 fault_max_age_ticks=FAULT_MAX_AGE,
+                early_loss_lead_ticks=EARLY_LOSS_ALIGN_TICKS,
+                stage_gain_window_ticks=STAGE_GAIN_TICKS,
+                turn_region_m=TURN_REGION_M,
             ),
             "episodes": trials,
             "counts": dict(
