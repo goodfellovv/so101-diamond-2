@@ -141,6 +141,8 @@ class _PilotRollout(macro._MacroRollout):
     mode = "off"
     task = "repair"
     tick_budget = REPAIR_TICKS
+    compress_after_stage_three = False
+    stock_compression = "off"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -148,6 +150,8 @@ class _PilotRollout(macro._MacroRollout):
         self.tape, self.events = [], []
         self.latest_q = self.pending = self.repair = None
         self.entry = None
+        self.compression_marks = []
+        self.compression_pending = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -214,6 +218,7 @@ class _PilotRollout(macro._MacroRollout):
         self.pending = None
         pre_held, _, before, _, _ = self.gate.read(prior)
         prior_slots, current_slots = _known_slots(before), _known_slots(after)
+        stock_probe = self.stock_compression != "off"
         event.update(
             prior_query_tick=prior_tick,
             query_tick=self.steps,
@@ -226,7 +231,7 @@ class _PilotRollout(macro._MacroRollout):
         if (
             not (0.90 <= pre_held <= 1 and float(prior[STATE][-1]) <= 0.25)
             or prior_slots is None
-            or len(prior_slots) > 2
+            or len(prior_slots) > (3 if stock_probe else 2)
             or slot in prior_slots
             or before[slot, 0] < STAGED_MIN
         ):
@@ -235,6 +240,12 @@ class _PilotRollout(macro._MacroRollout):
             event["status"] = "prior_staging_changed_or_unknown"
         elif slot not in current_slots:
             event["status"] = "old_not_staged"
+        elif stock_probe:
+            if len(prior_slots) != 3:
+                event["status"] = "not_fourth_release"
+                return
+            reasons, signals = self.gate.veto(rgb, joints, slot)
+            self._nominate_compression(observation, "stock", slot, event, reasons, signals)
         elif self.task == "stage-three":
             if len(prior_slots) != 2:
                 event["status"] = "not_third_release"
@@ -285,7 +296,47 @@ class _PilotRollout(macro._MacroRollout):
             0 <= held <= 0.20 and height >= CLEAR_HEIGHT and staged is not None and len(staged) == 4
         ):
             return False
-        return self.gate.observer is None or not self.gate.veto(rgb, joints, self.repair["slot"])[0]
+        if self.gate.observer is None:
+            return True
+        slot = self.repair["slot"]
+        reasons, signals = self.gate.veto(rgb, joints, slot)
+        if self.compress_after_stage_three:
+            self._nominate_compression(
+                observation,
+                "stage_three",
+                slot,
+                {"post_held": held, "pinch_z_m": height, "slots_after": scores.tolist()},
+                reasons,
+                signals,
+            )
+        return not reasons
+
+    def _nominate_compression(self, observation, origin, slot, evidence, reasons, signals):
+        event = evidence | {
+            "origin": origin,
+            "slot": slot,
+            "query_tick": self.steps,
+            "jaw_rad": float(observation[STATE][-1]),
+            "actuators_before": self.controls.hexdigest(),
+            "seating": signals,
+            "veto_reasons": reasons,
+        }
+        self.compression_marks.append(event)
+        if reasons:
+            event["status"] = "last_seat_vetoed"
+        elif (
+            signals["present"] is None
+            or signals["present"] < 0.90
+            or any(value is None for value in signals.values())
+        ):
+            event["status"] = "last_seat_uncertain"
+        elif not self._read_pinch(self.fk.kinematics)[2] >= macro.STAGED_RELEASE_MIN_PINCH_Z_M:
+            event["status"] = "incumbent_clearance_unconfirmed"
+        else:
+            event["status"] = "candidate"
+            self.compression_pending = event
+        if origin == "stock":
+            evidence["status"] = event["status"]
 
     def _finish_repair(self, reason):
         if self.repair is not None:
@@ -350,6 +401,7 @@ class _PilotRollout(macro._MacroRollout):
                 "entry": self.entry,
                 "partial_macros": self.partial_macros,
                 "repair_rejections": self.repair_rejections,
+                "compression": self.compression_marks,
             }
         return result
 
@@ -366,6 +418,8 @@ def _run_b1(args, factory, gate, repair):
     Watch.gate, Watch.actor, Watch.mode = gate, repair, args.mode
     Watch.task = args.task
     Watch.tick_budget = args.stage_three_ticks if args.task == "stage-three" else REPAIR_TICKS
+    Watch.compress_after_stage_three = args.compress_after_stage_three
+    Watch.stock_compression = args.stock_compression
 
     def predict(policy, preprocess, observations, count, **kwargs):
         output = base_predict(policy, preprocess, observations, count, **kwargs)
@@ -411,6 +465,8 @@ def _run_b1(args, factory, gate, repair):
         }
         if rollout.repair is not None:
             if rollout.steps >= rollout.repair["deadline"]:
+                if rollout.compress_after_stage_three:
+                    rollout._stage_three_finished(observation)
                 rollout._finish_repair("horizon")
             elif rollout._stage_three_finished(observation):
                 rollout._finish_repair("clear_four_slot_observation")
@@ -425,6 +481,22 @@ def _run_b1(args, factory, gate, repair):
         else:
             output = base_handoff(rollout, observations, actor, *positional, **actors)
         trace.setdefault("selected", trace["calls"][-1]["actor"])
+        if rollout.compression_pending is not None:
+            event = rollout.compression_pending
+            rollout.compression_pending = None
+            if trace["selected"] != "q":
+                event["status"] = "native_specialist_selected"
+                event["native_actor"] = trace["selected"]
+            elif args.stock_compression == "shadow":
+                event["status"] = "shadow"
+            else:
+                event["status"] = "activated"
+                trace["selected"] = "observed_compression"
+                rollout.staged_cadence_step = rollout.steps
+                rollout.adjust_primary = False
+                output = macro._predict_specialist(
+                    rollout, observations, actors["staged"], actors["staged_motions_per_query"]
+                )
         if trace["selected"] not in ("q", "repair"):
             rollout._expire("native_specialist_selected")
             rollout.latest_q = None
@@ -475,12 +547,12 @@ def _evaluate(args):
         reroute_only=True,
     )
     gate = repair = None
-    if args.mode != "off":
+    if args.mode != "off" or args.stock_compression != "off":
         gate = _Gate(factory, args.seating_checkpoint, args.device)
     actor_checkpoint = (
         args.next_slot_checkpoint if args.task == "stage-three" else args.repair_checkpoint
     )
-    if gate is not None and actor_checkpoint is not None:
+    if args.mode != "off" and actor_checkpoint is not None:
         repair = _load_act(str(actor_checkpoint), args.device)[:2]
         if (
             not repair[0].config.use_desired_staging_slot
@@ -493,6 +565,8 @@ def _evaluate(args):
         seed_offset=args.seed_offset,
         mode=args.mode,
         task=args.task,
+        compress_after_stage_three=args.compress_after_stage_three,
+        stock_compression=args.stock_compression,
         incumbent="a4d990f",
         carried_observer=str(args.carried_yaw_checkpoint.resolve()),
         reroute=inputs,
@@ -506,6 +580,30 @@ def _evaluate(args):
         repair_checkpoint=str(actor_checkpoint.resolve()) if repair is not None else None,
     )
     write_json(args.report, report)
+
+
+def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
+    index = next(
+        (i for i, query in enumerate(tested["queries"]) if query["selected"] == dispatch),
+        len(stock["queries"]),
+    )
+    if index >= len(stock["queries"]):
+        raise ValueError(f"Intervention has no matched native query at seed {seed}")
+    baseline, first = stock["queries"][index], tested["queries"][index]
+    if (
+        stock["queries"][:index] != tested["queries"][:index]
+        or baseline["selected"] != "q"
+        or baseline["tick"] != first["tick"]
+        or first["tick"] != marker["query_tick"]
+        or baseline["observation"] != first["observation"]
+        or baseline["actuators_before"] != first["actuators_before"]
+        or baseline["actuators_before"] != marker["actuators_before"]
+        or not first["calls"]
+        or first["calls"][-1]["actor"] != actor
+        or (actor == "staged" and first["calls"][-1]["input"] != first["observation"])
+        or baseline["calls"] != first["calls"][:-1]
+    ):
+        raise ValueError(f"Intervention changed the native prefix at seed {seed}")
 
 
 def _verify(reference, candidate):
@@ -523,15 +621,29 @@ def _verify(reference, candidate):
         "assembly_recovery_checkpoint",
         "max_steps",
     )
-    if before["mode"] != "off" or any(before[key] != after[key] for key in config):
+    compression_pair = (
+        before["mode"] == after["mode"] == "active"
+        and before.get("task") == after.get("task") == "stage-three"
+        and not before.get("compress_after_stage_three", False)
+        and after.get("compress_after_stage_three")
+        and all(
+            before[key] == after[key]
+            for key in ("repair_tick_limit", "seating_checkpoint", "repair_checkpoint")
+        )
+    )
+    native_reference = before["mode"] == "off" and before.get("stock_compression", "off") == "off"
+    if not (compression_pair or native_reference) or any(
+        before[key] != after[key] for key in config
+    ):
         raise ValueError(
-            "Expected paired B1 parity reports with matching frozen settings and off reference"
+            "Expected matched B1 settings and a stock-off or matched stage-three reference"
         )
     stage_three = after.get("task") == "stage-three"
     limit = after.get("repair_tick_limit", REPAIR_TICKS)
     if not 1 <= limit <= 3600 or (not stage_three and limit != REPAIR_TICKS):
         raise ValueError("Unexpected pilot servo cap")
     gained = lost = activated = baseline_successes = successes = 0
+    compressed = shadow = 0
     coverage = {
         name: {"episodes": 0, "candidate_seeds": 0}
         for name in ("full_success", "failed_peak_three", "failed_other")
@@ -541,6 +653,22 @@ def _verify(reference, candidate):
             raise ValueError("Reset identities differ")
         stock, tested = (episode["repair_pilot"] for episode in (original, branch))
         entry = tested["entry"]
+        marks = tested.get("compression", ())
+        latches = [mark for mark in marks if mark["status"] == "activated"]
+        if len(latches) > 1:
+            raise ValueError("Expected at most one observed compression latch")
+        latch = next(iter(latches), None)
+        if latch is not None and not (
+            (latch["origin"] == "stock" and after.get("stock_compression") == "active")
+            or (
+                latch["origin"] == "stage_three"
+                and after.get("compress_after_stage_three") is True
+                and entry is not None
+            )
+        ):
+            raise ValueError("Observed compression latch is inconsistent with its experiment mode")
+        compressed += latch is not None
+        shadow += any(mark["status"] == "shadow" for mark in marks)
         if stage_three:
             group = (
                 "full_success"
@@ -553,7 +681,15 @@ def _verify(reference, candidate):
             coverage[group]["candidate_seeds"] += entry is not None or any(
                 event["status"] == "forced_abstention" for event in tested["opens"]
             )
-        if entry is None:
+        if entry is not None:
+            if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= limit:
+                raise ValueError(f"Illegal repair at seed {original['seed']}")
+            activated += 1
+        if not compression_pair and entry is not None:
+            _verify_prefix(stock, tested, entry, "repair", "repair", original["seed"])
+        elif latch is not None:
+            _verify_prefix(stock, tested, latch, "observed_compression", "staged", original["seed"])
+        else:
             if (
                 stock["actuator_sha256"] != tested["actuator_sha256"]
                 or stock["queries"] != tested["queries"]
@@ -562,32 +698,6 @@ def _verify(reference, candidate):
                 )
             ):
                 raise ValueError(f"Unactivated episode diverged at seed {original['seed']}")
-        else:
-            if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= limit:
-                raise ValueError(f"Illegal repair at seed {original['seed']}")
-            tick = entry["query_tick"]
-            index = next(
-                (i for i, query in enumerate(tested["queries"]) if query["selected"] == "repair"),
-                len(stock["queries"]),
-            )
-            if index >= len(stock["queries"]):
-                raise ValueError(f"Repair has no matched native query at seed {original['seed']}")
-            baseline, first = stock["queries"][index], tested["queries"][index]
-            if (
-                stock["queries"][:index] != tested["queries"][:index]
-                or baseline["selected"] != "q"
-                or baseline["tick"] != tick
-                or first["selected"] != "repair"
-                or first["tick"] != tick
-                or baseline["observation"] != first["observation"]
-                or baseline["actuators_before"] != first["actuators_before"]
-                or baseline["actuators_before"] != entry["actuators_before"]
-                or not first["calls"]
-                or first["calls"][-1]["actor"] != "repair"
-                or baseline["calls"] != first["calls"][:-1]
-            ):
-                raise ValueError(f"Repair changed the native prefix at seed {original['seed']}")
-            activated += 1
         gained += int(branch["success"] and not original["success"])
         lost += int(original["success"] and not branch["success"])
         baseline_successes += original["success"]
@@ -597,6 +707,8 @@ def _verify(reference, candidate):
             {
                 "paired": len(before["episodes"]),
                 "activated": activated,
+                "compression_latches": compressed,
+                "compression_shadow_seeds": shadow,
                 "baseline_successes": baseline_successes,
                 "successes": successes,
                 "gains": gained,
@@ -615,6 +727,8 @@ def main():
     evaluate.add_argument("--mode", choices=("off", "abstain", "active"), default="off")
     evaluate.add_argument("--task", choices=("repair", "stage-three"), default="repair")
     evaluate.add_argument("--stage-three-ticks", type=int, default=STAGE_THREE_TICKS)
+    evaluate.add_argument("--compress-after-stage-three", action="store_true")
+    evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -634,6 +748,16 @@ def main():
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
+        if args.compress_after_stage_three and (
+            args.task != "stage-three" or args.mode != "active" or args.seating_checkpoint is None
+        ):
+            parser.error(
+                "Stage-three compression requires an active stage-three ACT and seating observer"
+            )
+        if args.stock_compression != "off" and (
+            args.mode != "off" or args.seating_checkpoint is None
+        ):
+            parser.error("Stock compression requires --mode off and the fixed seating observer")
         if args.task == "stage-three":
             if not 1 <= args.stage_three_ticks <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
