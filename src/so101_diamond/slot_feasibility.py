@@ -32,6 +32,7 @@ def feasibility_features(
     *,
     carried: nn.Module | None = None,
     staged: nn.Module | None = None,
+    reference_slots: Tensor | None = None,
 ) -> Tensor:
     """Encode sensor observations and fixed candidate geometry for the shared scorer."""
     slots = joints.new_tensor(STAGING_CENTERS)
@@ -62,5 +63,9 @@ def feasibility_features(
         occupancy = staged(images, joints).softmax(-1)
         local.append(occupancy)
         context.append(occupancy.flatten(1))
+    if reference_slots is not None:
+        local.append((slots - slots[reference_slots, None]) / 0.050)
+        original = torch.arange(CUBE_COUNT, device=joints.device) == reference_slots[:, None]
+        local.append(original[..., None].to(joints.dtype))
     shared = torch.cat(context, dim=-1)[:, None, :].expand(-1, CUBE_COUNT, -1)
     return torch.cat((shared, *local), dim=-1)

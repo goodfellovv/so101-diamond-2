@@ -79,6 +79,9 @@ def _load_feasibility(path, staged_path, device):
         needs_staged = json.loads(meta.get("staged", "false"))
         if not isinstance(needs_staged, bool) or needs_staged != (staged_path is not None):
             raise ValueError("The slot scorer metadata and --staged-slots-checkpoint disagree")
+        act_path = json.loads(meta.get("act_path", "false"))
+        if not isinstance(act_path, bool):
+            raise ValueError("Expected a boolean ACT path feature flag")
         scorer = SlotFeasibility(int(meta["features"]))
         scorer.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
     staged = None
@@ -93,7 +96,7 @@ def _load_feasibility(path, staged_path, device):
                 {name: checkpoint.get_tensor(name) for name in checkpoint.keys()}
             )
         staged.to(device).eval()
-    return scorer.to(device).eval(), staged
+    return scorer.to(device).eval(), staged, act_path
 
 
 def load_adjustment(
@@ -116,12 +119,12 @@ def load_adjustment(
         model = carried_pose.CarriedPose(rotation_classes=True, **options)
         model.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
     model.to(device).eval()
-    scorer, staged = None, None
+    scorer, staged, act_path = None, None, False
     metadata = {"geometry_scorer": geometry_scorer, "render_size": IMAGE_SIZE}
     if feasibility_path is not None:
         if not geometry_scorer:
             raise ValueError("Slot feasibility requires the geometric 144-pixel carried head")
-        scorer, staged = _load_feasibility(feasibility_path, staged_path, device)
+        scorer, staged, act_path = _load_feasibility(feasibility_path, staged_path, device)
         metadata["slot_feasibility"] = {
             "checkpoint": str(feasibility_path),
             "staged_slots_checkpoint": str(staged_path) if staged_path is not None else None,
@@ -130,13 +133,15 @@ def load_adjustment(
             "minimum_score_gain": _MIN_SCORE_GAIN,
             "minimum_carry_height_m": _MIN_CARRY_HEIGHT_M,
             "minimum_transfer_height_m": _MIN_TRANSFER_HEIGHT_M,
+            **({"act_path": True} if act_path else {}),
         }
     return partial(
-        _new_adjustment, model, device, compensate, scorer, staged, reroute_only=reroute_only
+        _new_adjustment, model, device, compensate, scorer, staged,
+        reroute_only=reroute_only, act_path=act_path,
     ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False):
+def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False, act_path=False):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -209,7 +214,10 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
             and not (isinstance(motion, PoseMove) and motion.gripper >= STAGED_RELEASE_MIN_JAW_RAD)
         ):
             scored = True
-            features = feasibility_features(joints, rgb, carried=model, staged=staged)
+            reference = torch.tensor([q_slot], device=device, dtype=torch.long) if act_path else None
+            features = feasibility_features(
+                joints, rgb, carried=model, staged=staged, reference_slots=reference
+            )
             probabilities = scorer(features)[0].sigmoid().cpu().numpy()
             if not np.isfinite(probabilities).all():
                 return prediction, "invalid_feasibility_scores", trace
