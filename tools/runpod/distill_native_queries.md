@@ -29,7 +29,7 @@ root=$PWD
 src="$root/source-paired-native-query-distill-round8"
 py="$root/venv/bin/python"
 q="$root/input/baseline/q"
-queries="$root/runs/native-paired-success-query-export-round8/queries"
+queries="$root/runs/native-paired-query-export-round8/dataset"
 run="$root/runs/native-paired-query-distill-1200-round8"
 export PYTHONPATH="$src/src:$src/tools/runpod"
 export TORCH_HOME="$root/input/torch-cache"
@@ -44,6 +44,8 @@ flock "$root/transport/.serial-act-train.lock" nice -n 14 "$py" \
     "$src/tools/runpod/distill_native_queries.py" "$queries" "$q" "$run"
 ```
 
-`loss.json` records measured 100-step means for total, Q and P108 losses. `schedule.json` records the warm Q-control check. At steps 600 and 1200, the trainer checks the unchanged tensors against Q byte-for-byte and atomically commits a native inference `pretrained_model`, native LeRobot AdamW state, and the RNG state for the query sampler. `checkpoints.json` marks completed saves. The separate `q-control.json` reports endpoint, signed orientation, kind and jaw drift on the two untouched families. Benchmark the predeclared `policy/checkpoints/001200/pretrained_model` as `q` in a separate B1 actor bundle with the original `compression`, `recovery` and `final-correction` checkpoints. The 600-step save is retained for recovery. The optimizer artifact belongs to this query training loop.
+`loss.json` records measured 100-step means for total, Q and P108 losses. `schedule.json` records the warm Q-control check. At steps 600 and 1200, the trainer checks the unchanged tensors against Q byte-for-byte and atomically commits a native inference `pretrained_model`, native LeRobot AdamW state, and the RNG state for the query sampler. `checkpoints.json` marks completed saves.
+
+Each checkpoint directory contains `q-control.json`, which reports endpoint, signed orientation, kind and jaw drift on the two untouched families. Benchmark the predeclared `policy/checkpoints/001200/pretrained_model` as `q` in a separate B1 actor bundle with the original `compression`, `recovery` and `final-correction` checkpoints. The 600-step save is retained for recovery. The optimizer artifact belongs to this query training loop.
 
 Verify the final checkpoint against Q on one paired, unseen validation cohort. Keep the same B1 controller, RGB rerouter, recovery and compaction rules and 3600-tick horizon in each arm. Report paired strict successes and losses, with physical lifts and staging progress as secondary measurements. Keep the independent test set outside checkpoint selection.
