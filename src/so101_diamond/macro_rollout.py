@@ -114,6 +114,10 @@ class _SpecialistTimeout(_SpecialistRefresh):
     """Refresh the observation at an assembly specialist's last servo tick."""
 
 
+class _PrimaryRedirectRefresh(_SpecialistRefresh):
+    """Discard the triggering primary command and reobserve before execution."""
+
+
 _PlacementTimeout = _SpecialistTimeout
 
 
@@ -296,6 +300,7 @@ class _MacroRollout(_Rollout):
             self.late_assembly_routing,
             self.assembly_recovery_routing,
             self.midpoint_recovery_routing,
+            getattr(self.primary_adjustment, "explicit_placement_route", None),
         )
         if any(route is not None and route.timed_out(self.steps) for route in routes):
             raise _SpecialistTimeout
@@ -550,6 +555,9 @@ class _MacroRollout(_Rollout):
                 self._send(self.last_command)
             else:
                 self._record_recovery_motion(rejected=False)
+        except _PrimaryRedirectRefresh:
+            self.macros -= 1
+            raise
         except _EpisodeDone as done:
             self._sample_progress()
             result = _episode_result(self.sim, self.seed, self.group, done.success, self.steps)
@@ -596,6 +604,9 @@ class _MacroRollout(_Rollout):
                 start_jaw = max(self.last_command[-1], self.sim.state[-1])
             try:
                 result = self.run_motion(prediction)
+            except _PrimaryRedirectRefresh:
+                self.primary_adjustment.record_discarded_primary(pending + 1)
+                return None
             except _SpecialistRefresh:
                 self._sample_progress()
                 return None
@@ -1441,11 +1452,16 @@ def evaluate_macro(
     ):
         while active:
             observations = [rollout.observe(renderer) for rollout in active]
+            locked_commands = None
             if primary_adjustment_factory is not None:
                 rollout = active[0]
                 rollout.adjust_primary = False
                 rollout.primary_observe = partial(rollout.sim.observe, renderer=renderer)
-            if routed:
+                if locked_carry := getattr(rollout.primary_adjustment, "locked_carry", None):
+                    locked_commands = locked_carry(rollout, observations, (policy, preprocess))
+            if locked_commands is not None:
+                chunks = locked_commands
+            elif routed:
                 chunks = _predict_assembly_handoff(
                     active[0],
                     observations,
@@ -1527,6 +1543,8 @@ def evaluate_macro(
                 if rollout.midpoint_recovery_routing is not None:
                     result.update(rollout.midpoint_recovery_report())
                 if rollout.primary_adjustment is not None:
+                    if finish := getattr(rollout.primary_adjustment, "finish_episode", None):
+                        finish(rollout)
                     result["slot_reroute"] = rollout.primary_adjustment.report()
                 by_seed[rollout.seed] = result
                 status = "success" if result["success"] else "failure"

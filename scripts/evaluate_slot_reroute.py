@@ -2,19 +2,30 @@
 
 import argparse
 import json
+from functools import partial
 from pathlib import Path
 
+import numpy as np
 from carried_yaw_pilot import load_adjustment
-from native_held_release import write_json
+from native_held_release import _check_policy, write_json
 
-from so101_diamond.learning import _summary, seeds
+from so101_diamond.learning import _load_act, _summary, seeds
 from so101_diamond.macro_rollout import (
     STAGED_RELEASE_MIN_JAW_RAD,
     STAGED_RELEASE_MIN_PINCH_Z_M,
+    _predict_macro_batch,
+    _predict_specialist,
+    _PrimaryRedirectRefresh,
+    _validate_staged_policy,
     evaluate_macro,
 )
+from so101_diamond.motion_context import DESIRED_STAGING_SLOT
+from so101_diamond.placement_routing import PlacementRouting
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
+
+EXPLICIT_CADENCE = 6
+STAGED_PROBABILITY_MIN = 0.75
 
 
 class AssemblyReroute:
@@ -39,9 +50,15 @@ class AssemblyReroute:
                 self.decisions.append({"step": step, **decision})
         changed = reason == "applied" and adjusted.tobytes() != prediction.tobytes()
         self.redirected_commands += redirected
+        if redirected and changed and self._start_explicit_carry(detail, step):
+            self.last_redirect = None
+            raise _PrimaryRedirectRefresh
         self.changed_commands += changed
         self.last_redirect = (step, self.carry_resets) if redirected and changed else None
         return adjusted
+
+    def _start_explicit_carry(self, detail, step):
+        return False
 
     def _refresh_after_motion(self, start_step, end_step, start_jaw, end_jaw, pending):
         if self.last_redirect != (start_step, self.carry_resets) or (
@@ -67,14 +84,171 @@ class AssemblyReroute:
         }
 
 
+class ExplicitSlotReroute(AssemblyReroute):
+    def __init__(self, factory, actor, *, min_staged, refresh_after_redirect=False):
+        super().__init__(factory, refresh_after_redirect=refresh_after_redirect)
+        self.actor = actor
+        self.min_staged = min_staged
+        self.explicit_placement_route = PlacementRouting()
+        self.carry = None
+        self.activations = []
+        self.actor_macro_start = None
+        self.insufficient_staging = 0
+
+    def _start_explicit_carry(self, detail, step):
+        scores = detail.get("staged_probabilities", ())
+        staged_count = sum(score >= STAGED_PROBABILITY_MIN for score in scores)
+        if staged_count < self.min_staged:
+            self.insufficient_staging += 1
+            return False
+        slot = detail["locked_slot"]
+        if type(slot) is not int or not 0 <= slot < CUBE_COUNT:
+            raise RuntimeError("A changed redirect requires a valid locked slot")
+        self.carry = {
+            "start_step": step,
+            "goal_slot": slot,
+            "q_slot": detail.get("q_slot"),
+            "staged_probabilities": scores,
+            "staged_count": staged_count,
+            "actor_queries": 0,
+            "actor_macro_attempts": 0,
+            "discarded_q_macros": 0,
+            "release_step": None,
+            "end_step": None,
+            "end_reason": None,
+        }
+        self.actor_macro_start = None
+        self.explicit_placement_route.started_at = step
+        self.activations.append(self.carry)
+        return True
+
+    def apply(self, prediction, joints, observe, limits, remaining, step):
+        # After timeout, let Q continue the same carry until sensor-confirmed release.
+        if self.carry is not None:
+            return prediction
+        return super().apply(prediction, joints, observe, limits, remaining, step)
+
+    def record_discarded_primary(self, count):
+        self.carry["discarded_q_macros"] = count
+
+    def _finish(self, rollout, reason):
+        self.explicit_placement_route.finish(rollout.steps, reason)
+        self.carry["end_step"] = rollout.steps
+        self.carry["end_reason"] = reason
+        if self.actor_macro_start is not None:
+            self.carry["actor_macro_attempts"] = rollout.macros - self.actor_macro_start
+
+    def locked_carry(self, rollout, observations, primary):
+        if self.carry is None:
+            return None
+        route = self.explicit_placement_route
+        if route.timed_out(rollout.steps):
+            self._finish(rollout, "timeout")
+        observation = observations[0]
+        jaw = float(observation["observation.state"][-1])
+        if jaw >= STAGED_RELEASE_MIN_JAW_RAD:
+            pinch = rollout._read_pinch()
+            if route.release_clearance(pinch, jaw):
+                _, poses = _predict_macro_batch(*primary, observations, 1, with_poses=True)
+                if route.released(poses[0], pinch, jaw):
+                    if route.started_at is not None:
+                        self._finish(rollout, "released")
+                    self.carry["release_step"] = rollout.steps
+                    self.carry = None
+                    return None
+        if route.started_at is None:
+            return None
+        if self.actor_macro_start is None:
+            _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
+            self.actor_macro_start = rollout.macros
+        self.carry["actor_queries"] += 1
+        goal = np.asarray(self.carry["goal_slot"], dtype=np.int64)
+        return _predict_specialist(
+            rollout, [observation | {DESIRED_STAGING_SLOT: goal}], self.actor, EXPLICIT_CADENCE
+        )
+
+    def finish_episode(self, rollout):
+        route = self.explicit_placement_route
+        if route.started_at is not None:
+            self._finish(rollout, "timeout" if route.timed_out(rollout.steps) else "episode_end")
+
+    def report(self):
+        return super().report() | {
+            "explicit_slot": {
+                "activations": self.activations,
+                "insufficient_staging": self.insufficient_staging,
+            }
+        }
+
+
+def _reroute_counts(episodes):
+    rerouting = [row["slot_reroute"] for row in episodes]
+    explicit = [row["explicit_slot"] for row in rerouting if "explicit_slot" in row]
+    actor_report = {}
+    if explicit:
+        events = [event for row in explicit for event in row["activations"]]
+        actor_report = {
+            "explicit_activations": len(events),
+            "episodes_with_explicit_activation": sum(bool(row["activations"]) for row in explicit),
+            "explicit_releases": sum(event["end_reason"] == "released" for event in events),
+            "explicit_timeouts": sum(event["end_reason"] == "timeout" for event in events),
+            "explicit_actor_macro_attempts": sum(event["actor_macro_attempts"] for event in events),
+            "explicit_discarded_q_macros": sum(event["discarded_q_macros"] for event in events),
+            "explicit_rejected_staging": sum(row["insufficient_staging"] for row in explicit),
+        }
+    return {
+        "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
+        "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
+        "episodes_with_refresh": sum(row.get("redirect_refreshes", 0) > 0 for row in rerouting),
+        "redirect_refreshes": sum(row.get("redirect_refreshes", 0) for row in rerouting),
+        "discarded_queued_macros": sum(row.get("discarded_queued_macros", 0) for row in rerouting),
+        **actor_report,
+        **{
+            key: sum(row[key] for row in rerouting)
+            for key in (
+                "scored_carries",
+                "locked_carries",
+                "redirected_commands",
+                "changed_commands",
+                "carry_resets",
+            )
+        },
+    }
+
+
+def _validate_coverage(report, domain, expected):
+    if (
+        report["objective"] != "assembly"
+        or report["domain"] != domain
+        or [row["seed"] for row in report["episodes"]] != list(expected)
+    ):
+        raise ValueError(f"Missing or mismatched strict assembly outcomes for {domain}")
+
+
+def _candidate_counts(report, domain, expected):
+    _validate_coverage(report, domain, expected)
+    rows = report["episodes"]
+    if any(
+        row["domain"] != domain or row["group"] != FACE_NAMES[index % len(FACE_NAMES)]
+        for index, row in enumerate(rows)
+    ):
+        raise ValueError(f"Candidate coverage disagrees with the requested {domain} conditions")
+    successes = sum(row["success"] for row in rows)
+    return {
+        "episodes": len(rows),
+        "candidate_successes": successes,
+        "candidate_successes_by_3600": successes,
+        "candidate_successes_after_3600": 0,
+        "candidate_reached_four_stages": sum(
+            row["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for row in rows
+        ),
+        **_reroute_counts(rows),
+    }
+
+
 def paired_counts(baseline, candidate, domain, expected):
     for report in (baseline, candidate):
-        if (
-            report["objective"] != "assembly"
-            or report["domain"] != domain
-            or [row["seed"] for row in report["episodes"]] != list(expected)
-        ):
-            raise ValueError(f"Missing or mismatched strict assembly outcomes for {domain}")
+        _validate_coverage(report, domain, expected)
     pairs = list(zip(baseline["episodes"], candidate["episodes"], strict=True))
     conditions = ("domain", "seed", "group", "arm_profile")
     if any(
@@ -82,7 +256,6 @@ def paired_counts(baseline, candidate, domain, expected):
         for first, second in pairs
     ):
         raise ValueError(f"Unpaired initial conditions in {domain}")
-    rerouting = [row["slot_reroute"] for _, row in pairs]
     return {
         "episodes": len(pairs),
         "baseline_successes": sum(a["success"] for a, _ in pairs),
@@ -95,21 +268,7 @@ def paired_counts(baseline, candidate, domain, expected):
         "candidate_reached_four_stages": sum(
             b["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for _, b in pairs
         ),
-        "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
-        "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
-        "episodes_with_refresh": sum(row.get("redirect_refreshes", 0) > 0 for row in rerouting),
-        "redirect_refreshes": sum(row.get("redirect_refreshes", 0) for row in rerouting),
-        "discarded_queued_macros": sum(row.get("discarded_queued_macros", 0) for row in rerouting),
-        **{
-            key: sum(row[key] for row in rerouting)
-            for key in (
-                "scored_carries",
-                "locked_carries",
-                "redirected_commands",
-                "changed_commands",
-                "carry_resets",
-            )
-        },
+        **_reroute_counts(candidate["episodes"]),
     }
 
 
@@ -178,6 +337,17 @@ def evaluate(args):
     bundle = args.bundle.resolve()
     primary = str(bundle / "q")
     refresh = getattr(args, "refresh_after_redirect", False)
+    candidate_only = getattr(args, "candidate_only", False)
+    if candidate_only and args.baseline_dir is not None:
+        raise ValueError("Candidate-only and cached stock baseline reports are mutually exclusive")
+    explicit_path = getattr(args, "explicit_slot_checkpoint", None)
+    explicit_min_staged = getattr(args, "explicit_min_staged", 0)
+    explicit_actor = None
+    if explicit_path is not None:
+        explicit_actor = _load_act(str(explicit_path), args.device)[:2]
+        _check_policy(explicit_actor[0], EXPLICIT_CADENCE)
+        if not getattr(explicit_actor[0].config, "use_desired_staging_slot", False):
+            raise ValueError("Explicit-slot checkpoint must accept a desired staging slot")
     b1 = {
         "batch_size": 1,
         "objective": "assembly",
@@ -219,11 +389,30 @@ def evaluate(args):
         feasibility_path=args.slot_feasibility_checkpoint,
         staged_path=args.staged_slots_checkpoint,
         reroute_only=True,
+        trace_staging=explicit_actor is not None,
     )
+    if explicit_actor is None:
+        adjustment_factory = partial(AssemblyReroute, factory, refresh_after_redirect=refresh)
+        explicit_settings = {}
+    else:
+        adjustment_factory = partial(
+            ExplicitSlotReroute,
+            factory,
+            explicit_actor,
+            min_staged=explicit_min_staged,
+            refresh_after_redirect=refresh,
+        )
+        explicit_settings = {
+            "explicit_slot_checkpoint": str(explicit_path),
+            "explicit_min_staged": explicit_min_staged,
+            "explicit_staged_probability_min": STAGED_PROBABILITY_MIN,
+            "explicit_motions_per_query": EXPLICIT_CADENCE,
+            "explicit_timeout_ticks": PlacementRouting.tick_limit,
+        }
     counts, reports = {}, {}
     for domain, requested in requests.items():
         baseline = baselines.get(domain)
-        if baseline is None:
+        if baseline is None and not candidate_only:
             baseline = evaluate_macro(
                 primary, args.device, "mixed", requested, 3600, domain=domain, **b1
             )
@@ -234,13 +423,15 @@ def evaluate(args):
             requested,
             3600,
             domain=domain,
-            primary_adjustment_factory=lambda: AssemblyReroute(
-                factory, refresh_after_redirect=refresh
-            ),
+            primary_adjustment_factory=adjustment_factory,
             **b1,
         )
-        counts[domain] = paired_counts(baseline, candidate, domain, requested)
-        reports[domain] = {"baseline": baseline, "candidate": candidate}
+        if baseline is None:
+            counts[domain] = _candidate_counts(candidate, domain, requested)
+            reports[domain] = {"candidate": candidate}
+        else:
+            counts[domain] = paired_counts(baseline, candidate, domain, requested)
+            reports[domain] = {"baseline": baseline, "candidate": candidate}
     overall = {key: sum(counts[domain][key] for domain in domains) for key in counts[domains[0]]}
     return {
         "objective": "assembly",
@@ -251,12 +442,14 @@ def evaluate(args):
             "group": "mixed",
             "max_steps": 3600,
             **b1,
+            **({"candidate_only": True} if candidate_only else {}),
             "carried_yaw_checkpoint": str(args.carried_yaw_checkpoint),
             "compensate_carried_center": args.compensate_carried_center,
             "reroute_only": True,
             "refresh_after_redirect": refresh,
             "reroute_reset_jaw_rad": STAGED_RELEASE_MIN_JAW_RAD,
             **metadata,
+            **explicit_settings,
         },
         "domains": counts,
         "overall": overall,
@@ -270,6 +463,18 @@ def main() -> None:
     parser.add_argument("--carried-yaw-checkpoint", type=Path, required=True)
     parser.add_argument("--slot-feasibility-checkpoint", type=Path, required=True)
     parser.add_argument("--staged-slots-checkpoint", type=Path, required=True)
+    parser.add_argument(
+        "--explicit-slot-checkpoint",
+        type=Path,
+        help="Replace a changed slot redirect with a goal-conditioned ACT carry",
+    )
+    parser.add_argument(
+        "--explicit-min-staged",
+        type=int,
+        choices=range(CUBE_COUNT),
+        default=0,
+        help="Minimum RGB-confirmed staged cubes to replace the legacy redirect",
+    )
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument(
         "--refresh-after-redirect",
@@ -282,6 +487,7 @@ def main() -> None:
         help="evaluate only the candidate using validated existing domain baseline reports",
     )
     parser.add_argument("--domain", choices=("both", *PLACEMENT_DOMAINS), default="both")
+    parser.add_argument("--candidate-only", action="store_true", help="Skip the stock B1 rollout")
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
     parser.add_argument("--grid-offset", type=int, default=35000)
     parser.add_argument("--continuous-offset", type=int, default=36000)
@@ -291,6 +497,8 @@ def main() -> None:
         "--compensate-carried-center", action=argparse.BooleanOptionalAction, default=True
     )
     args = parser.parse_args()
+    if args.explicit_min_staged and args.explicit_slot_checkpoint is None:
+        parser.error("--explicit-min-staged requires --explicit-slot-checkpoint")
     for offset in (args.grid_offset, args.continuous_offset):
         try:
             seeds(args.split, offset, args.episodes_per_domain)

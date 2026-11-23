@@ -97,7 +97,14 @@ def _load_feasibility(path, staged_path, device):
 
 
 def load_adjustment(
-    path, device, *, compensate=False, feasibility_path=None, staged_path=None, reroute_only=False
+    path,
+    device,
+    *,
+    compensate=False,
+    feasibility_path=None,
+    staged_path=None,
+    reroute_only=False,
+    trace_staging=False,
 ):
     from safetensors import safe_open
 
@@ -132,11 +139,20 @@ def load_adjustment(
             "minimum_transfer_height_m": _MIN_TRANSFER_HEIGHT_M,
         }
     return partial(
-        _new_adjustment, model, device, compensate, scorer, staged, reroute_only=reroute_only
+        _new_adjustment,
+        model,
+        device,
+        compensate,
+        scorer,
+        staged,
+        reroute_only=reroute_only,
+        trace_staging=trace_staging,
     ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False):
+def _new_adjustment(
+    model, device, compensate, scorer, staged, *, reroute_only=False, trace_staging=False
+):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -240,6 +256,8 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
             result[8:11] = (position - POSITION_ORIGIN_M) / POSITION_SCALE_M
         if scorer is not None:
             trace.update(locked_slot=locked_slot, rerouted=rerouted)
+        if trace_staging and staged is not None and rerouted:
+            trace["staged_probabilities"] = staged(rgb, joints).softmax(-1)[0, :, 2].tolist()
         return (
             result,
             reason,
