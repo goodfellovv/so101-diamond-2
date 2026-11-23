@@ -17,14 +17,17 @@ from native_held_release import write_json
 
 from so101_diamond import macro_rollout
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
+from so101_diamond.held_turn_demo import _released_at_turn
 from so101_diamond.learning import seeds
 from so101_diamond.motion import JointMove, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.placement_routing import TurnRouting
 from so101_diamond.scene import TURN_XY
-from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
+from so101_diamond.sim import FACE_NAMES, HOLD_STEPS, PLACEMENT_DOMAINS
 from so101_diamond.waypoint_labels import TaskPhase
 
 OFFSETS = {"grid": 945_000, "continuous": 946_000}
+TURN_CONTROL_OFFSETS = {"grid": 949_000, "continuous": 949_500}
 HELD_MIN = 0.90
 EMPTY_MAX = 0.20
 STAGED_MIN = 0.75
@@ -33,6 +36,10 @@ CLOSED_JAW_MAX = 0.25
 EARLY_LOSS_ALIGN_TICKS = 12
 STAGE_GAIN_TICKS = 320
 TURN_REGION_M = 0.020
+BLUE_UP_POSTERIOR_MIN = 0.70
+BLUE_UP_DOT_MIN = 0.90
+TURN_HOLD_HEIGHT_M = 0.055
+TURN_TRUTH_BLUE_UP_MIN = 0.96
 
 
 def _target_region(pinch):
@@ -100,6 +107,7 @@ class DropGate:
 
 class _ShadowWatch(_FailureWatch):
     sample_every_ticks = 0
+    audit_turn = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -118,6 +126,9 @@ class _ShadowWatch(_FailureWatch):
         self.audit_fk.kinematics = mujoco.MjData(self.sim.model)
         self._controller_execute = self.controller.execute
         self.controller.execute = self._observe_executed_motion
+        self.turn_cases = []
+        self.turn_command = None
+        self.turn_release_case, self.turn_settle_ticks = None, 0
 
     def _capture(self):
         pass
@@ -133,6 +144,8 @@ class _ShadowWatch(_FailureWatch):
         elif self.hold_started_at is None:
             self.hold_started_at = self.steps
             self.prior_target = None
+        if self.audit_turn:
+            self._turn_tick()
         if self.periodic_detector is not None:
             self._audit_servo()
         if self.fault and self.fault["kind"] == "drop" and self.fault["step"] == self.steps:
@@ -144,11 +157,116 @@ class _ShadowWatch(_FailureWatch):
     def _observe_executed_motion(self, motion, **options):
         before, hold = self.steps, self.hold_started_at
         issued_closed = self.last_command[-1] < JAW_RELEASE_RAD
+        if self.audit_turn:
+            self.turn_command = self._turn_target(motion, issued_closed)
         try:
             return self._controller_execute(motion, **options)
         finally:
+            self.turn_command = None
             if issued_closed and self.steps > before:
                 self._record_target(motion, before, hold)
+
+    def _turn_target(self, motion, issued_closed):
+        if isinstance(motion, JointMove):
+            jaw = motion.target[-1]
+            position = self.audit_fk.forward_pose(motion.target)[0]
+        elif isinstance(motion, PoseMove):
+            jaw, position = motion.gripper, motion.position
+        else:
+            return None
+        if issued_closed == (jaw < JAW_RELEASE_RAD):
+            return None
+        target = _target_region(position)
+        if target["region"] != "turn":
+            return None
+        attached = np.flatnonzero(self.attached).tolist() if issued_closed else []
+        return dict(
+            command_start=self.steps,
+            action=type(motion).__name__,
+            actor=self.actor,
+            target=target,
+            opening=issued_closed,
+            q_query_phase=self.q_phase if self.actor == "q" else None,
+            physical_cube=attached[0] if len(attached) == 1 else None,
+        )
+
+    def _turn_tick(self):
+        step, command = self.steps, self.turn_command
+        case = self.turn_cases[-1] if self.turn_cases else None
+        if self.opened_at == step:
+            station_open = (
+                command is not None
+                and command["opening"]
+                and _target_region(self.audit_fk.forward_pose(self.last_command)[0])["region"]
+                == "turn"
+            )
+            if (
+                case is not None
+                and case["next_open"] is None
+                and (case["first_regrasp"] is not None or station_open)
+            ):
+                case["next_open"] = step
+                if case["first_regrasp"] is not None:
+                    self.turn_release_case, self.turn_settle_ticks = case, 0
+            if station_open:
+                self.turn_cases.append(
+                    dict(
+                        opening_step=step,
+                        opening=command.copy(),
+                        first_regrasp=None,
+                        next_open=None,
+                        physical_same_cube_lift_at=None,
+                        physical_same_cube_blue_up_hold_at=None,
+                        physical_same_cube_blue_up_released_at=None,
+                    )
+                )
+            return
+        if self.hold_started_at == step:
+            self.turn_release_case = None
+        if case is None or step - case["opening_step"] > STAGE_GAIN_TICKS or case["next_open"]:
+            return
+        if (
+            case["first_regrasp"] is None
+            and self.hold_started_at == step
+            and command is not None
+            and not command["opening"]
+        ):
+            case["first_regrasp"] = dict(
+                step=step,
+                **{key: value for key, value in command.items() if key != "physical_cube"},
+            )
+        # Physical identity and orientation are retrospective labels for this executed grasp.
+        cube = case["opening"]["physical_cube"]
+        regrasp = case["first_regrasp"]
+        if (
+            cube is not None
+            and regrasp is not None
+            and self.hold_started_at == regrasp["step"]
+            and self.lift_score.held[cube] >= macro_rollout.LIFT_HOLD_STEPS
+        ):
+            if case["physical_same_cube_lift_at"] is None:
+                case["physical_same_cube_lift_at"] = step
+            if (
+                case["physical_same_cube_blue_up_hold_at"] is None
+                and self.sim.cube_rotations.as_matrix()[cube, 2, 2] >= TURN_TRUTH_BLUE_UP_MIN
+            ):
+                case["physical_same_cube_blue_up_hold_at"] = step
+
+    def _measure_staging(self, supported, touched):
+        super()._measure_staging(supported, touched)
+        case = self.turn_release_case
+        if case is None or self.steps > case["opening_step"] + STAGE_GAIN_TICKS:
+            return
+        cube = case["opening"]["physical_cube"]
+        upright = (
+            cube is not None
+            and _released_at_turn(self.sim, cube, supported, touched)
+            and self.sim.cube_rotations.as_matrix()[cube, 2, 2] >= TURN_TRUTH_BLUE_UP_MIN
+        )
+        self.turn_settle_ticks = self.turn_settle_ticks + 1 if upright else 0
+        if self.turn_settle_ticks >= HOLD_STEPS:
+            case["physical_same_cube_blue_up_released_at"] = self.steps
+            self.turn_release_case = None
 
     def _record_target(self, motion, before, hold):
         opening = self.opened_at is not None and before < self.opened_at <= self.steps
@@ -219,7 +337,7 @@ class _ShadowWatch(_FailureWatch):
                     self.last_open_intent = self.steps
         return super().run_motion(prediction)
 
-    def audit_query(self, observation, classify, q_phase=None):
+    def audit_query(self, observation, classify, q_phase=None, q_poses=None):
         self.classify = classify
         self.q_phase = q_phase
         if self.adjust_primary:
@@ -232,7 +350,14 @@ class _ShadowWatch(_FailureWatch):
             self.actor = "early"
         else:
             self.actor = "other"
-        evidence = classify(observation) if self.actor == "q" else {"held": None}
+        evidence = classify(observation) if self.actor == "q" or self.audit_turn else {"held": None}
+        if self.audit_turn and q_poses is not None and np.isfinite(q_poses).all():
+            pinch = np.asarray(evidence["pinch_xyz_m"])
+            jaw = float(observation[STATE][-1])
+            if TurnRouting.side_release_clearance(pinch, jaw):
+                turn = TurnRouting()
+                evidence["turn_side_released"] = turn.side_released(q_poses, pinch, jaw)
+                evidence["turn_blue_up_released"] = turn.released(q_poses, pinch, jaw)
         self._sample(self.detector, self.trace, self.activations, observation, evidence, "query")
         if self.periodic_detector is not None:
             self._sample(
@@ -292,6 +417,12 @@ class _ShadowWatch(_FailureWatch):
                         self.min_pinch_m,
                     )
             result["executed_openings"] = self.openings
+            if self.audit_turn:
+                result["turn_follow_through"] = _score_turn_cases(
+                    self.turn_cases,
+                    evidence_trace,
+                    self.steps,
+                )
         return result
 
 
@@ -386,6 +517,134 @@ def _slot_outcome(trace, slot, issued, min_pinch):
         prior_probability=None if before is None else before[1],
         confirmed_staged_step=confirmed,
         newly_staged_step=confirmed if prior == "not_staged" else None,
+    )
+
+
+def _score_turn_cases(cases, trace, episode_steps):
+    for case in cases:
+        start = case["opening_step"]
+        end = min(start + STAGE_GAIN_TICKS, episode_steps)
+        attempt = case["first_regrasp"]
+        regrasp = attempt["step"] if attempt is not None else end + 1
+        release = case["next_open"] or end + 1
+        before = [row for row in trace if start <= row["step"] < min(regrasp, release, end + 1)]
+        during = [row for row in trace if regrasp <= row["step"] < min(release, end + 1)]
+        after = []
+        for row in trace:
+            if release <= row["step"] <= end:
+                if row["issued_jaw"] < JAW_RELEASE_RAD:
+                    break
+                after.append(row)
+
+        fresh = [
+            row
+            for row in during
+            if row.get("blue_up_posterior") is not None
+            and row["issued_jaw"] < JAW_RELEASE_RAD
+            and row["jaw"] <= CLOSED_JAW_MAX
+            and row["pinch_z"] >= TURN_HOLD_HEIGHT_M
+        ]
+        held = [row for row in fresh if row["held"] is not None and row["held"] >= HELD_MIN]
+        good = [row for row in held if row["blue_up_posterior"] >= BLUE_UP_POSTERIOR_MIN]
+
+        def sensed_at(rows, flag, source=None):
+            return next(
+                (
+                    row["step"]
+                    for row in rows
+                    if row.get(flag) and (source is None or row["source"] == source)
+                ),
+                None,
+            )
+
+        first_query = next((row["step"] for row in good if row["source"] == "query"), None)
+        first_servo = next((row["step"] for row in good if row["source"] == "servo"), None)
+        blue_after = sensed_at(after, "turn_blue_up_released")
+        side_after = sensed_at(after, "turn_side_released")
+        if first_query is not None:
+            outcome = "fresh_query_held_blue_up"
+        elif first_servo is not None:
+            outcome = "servo_only_held_blue_up"
+        elif blue_after is not None:
+            outcome = "blue_up_released_after_regrasp"
+        elif side_after is not None:
+            outcome = "side_released_after_regrasp"
+        elif attempt is None:
+            outcome = (
+                "blue_up_released_before_regrasp"
+                if sensed_at(before, "turn_blue_up_released") is not None
+                else "no_station_regrasp_observed"
+            )
+        elif not fresh:
+            outcome = "no_fresh_held_view"
+        else:
+            outcome = "regrasp_uncertain"
+        case["rgb"] = dict(
+            outcome=outcome,
+            side_released_before_at=sensed_at(before, "turn_side_released"),
+            blue_up_released_before_at=sensed_at(before, "turn_blue_up_released"),
+            side_released_after_at=side_after,
+            blue_up_released_after_at=blue_after,
+            fresh_query_held_blue_up_at=first_query,
+            servo_held_blue_up_at=first_servo,
+            highest_fresh_held_probability=max(
+                (row["held"] for row in fresh if row["held"] is not None),
+                default=None,
+            ),
+            highest_held_blue_up_posterior=max(
+                (row["blue_up_posterior"] for row in held),
+                default=None,
+            ),
+            fresh_queries=sum(row["source"] == "query" for row in fresh),
+            fresh_servo_samples=sum(row["source"] == "servo" for row in fresh),
+            clear_station_queries=sum("turn_side_released" in row for row in (*before, *after)),
+        )
+        case["observation_end"] = end
+    return cases
+
+
+def _turn_summary(trials, accepted):
+    labels, targets = Counter(), []
+    for trial in trials:
+        cases = trial["turn_follow_through"]
+        for case in cases:
+            if (
+                case["physical_same_cube_blue_up_hold_at"] is not None
+                or case["physical_same_cube_blue_up_released_at"] is not None
+            ):
+                physical = "healthy_first_regrasp"
+            elif case["opening"]["physical_cube"] is None:
+                physical = "unknown_opened_cube"
+            else:
+                physical = "no_same_cube_blue_up_lift_observed"
+            labels[f"{physical}/{case['rgb']['outcome']}"] += 1
+        if fixture := accepted.get(trial["seed"]):
+            repeated = trial["repeated_native"]["original_drop_exact_matches"]
+            drop = (repeated or {}).get("drop_audit") or {}
+            opening_tick = drop.get("executed_opening_step")
+            opening = next(
+                (
+                    item
+                    for item in trial["executed_openings"]
+                    if item["first_issued_open"] == opening_tick
+                ),
+                {},
+            )
+            if opening.get("target", {}).get("region") == "turn":
+                match = next((case for case in cases if case["opening_step"] == opening_tick), None)
+                targets.append(
+                    dict(
+                        seed=trial["seed"],
+                        physical_fault_step=drop["step"],
+                        fixture_step=fixture["prefix_steps"],
+                        opening_step=opening_tick,
+                        evidence=match,
+                    )
+                )
+    return dict(
+        opportunities=sum(len(trial["turn_follow_through"]) for trial in trials),
+        physical_vs_rgb=labels,
+        exact_original_turn_targets=targets,
     )
 
 
@@ -583,15 +842,24 @@ def _observer(args):
         views = np.stack([observation[key] for key in CAMERA_KEYS])
         rgb = torch.from_numpy(views).permute(0, 3, 1, 2)[None].to(args.device)
         joints = torch.from_numpy(observation[STATE])[None].to(args.device)
-        pinch, _ = carried.pinch(joints)
-        held, _, _ = carried.heads(carried.crop(rgb, pinch), joints)
+        pinch, frame = carried.pinch(joints)
+        held, _, classes = carried.heads(carried.crop(rgb, pinch), joints)
         scores = staged(rgb, joints).softmax(-1)[0, :, 2].cpu().numpy() if with_slots else None
         probability = held[0].sigmoid().item()
-        return {
+        evidence = {
             "held": probability if np.isfinite(probability) else None,
             "staged": scores.tolist() if scores is not None and np.isfinite(scores).all() else None,
             "pinch_z": float(pinch[0, 2]),
         }
+        if args.audit_turn_follow_through:
+            directions = (carried.orientations[:, :, 2] * frame[0, 2]).sum(dim=-1)
+            classes = classes.float().softmax(-1)[0]
+            blue_up = classes[directions >= BLUE_UP_DOT_MIN].sum().item()
+            evidence.update(
+                pinch_xyz_m=pinch[0].tolist(),
+                blue_up_posterior=blue_up if np.isfinite(blue_up) else None,
+            )
+        return evidence
 
     return classify
 
@@ -608,6 +876,11 @@ def main():
     parser.add_argument("--repeat-fixture-manifest", type=Path)
     parser.add_argument("--reference-audit", type=Path)
     parser.add_argument(
+        "--audit-turn-follow-through",
+        action="store_true",
+        help="audit the first actual station regrasp after an opening using frozen RGB evidence",
+    )
+    parser.add_argument(
         "--sample-every-ticks",
         type=int,
         default=0,
@@ -621,7 +894,7 @@ def main():
         parser.error("Use 1–32 episodes and pinch clearance in 40–80 mm")
     if not 0 <= args.sample_every_ticks <= FAULT_MAX_AGE // 2:
         parser.error("Use 0–60 ticks between samples")
-    original_trials, accepted, groups = {}, [], {}
+    original_trials, accepted, groups = {}, {}, {}
     if args.repeat_fixture_manifest:
         if args.seed_offset is not None:
             parser.error("Choose a seed offset or a repeated fixture manifest")
@@ -633,13 +906,14 @@ def main():
         ):
             parser.error("Use a native causal training manifest for this domain")
         original_trials = {row["seed"]: row for row in manifest["trials"]}
-        accepted = [row["seed"] for row in manifest["episodes"]]
+        accepted = {row["seed"]: row for row in manifest["episodes"]}
         try:
             candidates, groups = _repeat_requests(original_trials, accepted, args.episodes)
         except ValueError as error:
             parser.error(str(error))
     else:
-        offset = OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
+        offsets = TURN_CONTROL_OFFSETS if args.audit_turn_follow_through else OFFSETS
+        offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
         candidates = seeds("train", offset, args.episodes)
     reference_trials = {}
     if args.reference_audit is not None:
@@ -660,6 +934,7 @@ def main():
 
     class Watch(_ShadowWatch):
         sample_every_ticks = args.sample_every_ticks
+        audit_turn = args.audit_turn_follow_through
 
     def audit_query(rollout, observations, primary, *args, **kwargs):
         policy = primary[0]
@@ -668,10 +943,10 @@ def main():
             predictions = original(rollout, observations, primary, *args, **kwargs)
             rollout.audit_query(observations[0], classify)
             return predictions
-        phase = None
+        phase = q_poses = None
 
         def record_phase(*args, **kwargs):
-            nonlocal phase
+            nonlocal phase, q_poses
             result = predict(*args, **kwargs)
             logits = result[2]
             if logits is not None and logits.shape == (1, len(TaskPhase)):
@@ -683,11 +958,18 @@ def main():
                         place_logit=float(row[TaskPhase.PLACE]),
                         turn_logit=float(row[TaskPhase.TURN]),
                     )
+            poses = result[1]
+            if rollout.audit_turn and getattr(poses, "shape", None) == (
+                1,
+                macro_rollout.CUBE_COUNT,
+                macro_rollout.POSE_SIZE,
+            ):
+                q_poses = macro_rollout._pose_estimates(poses, 1)[0]
             return result
 
         with patch.object(policy, "predict_motion_chunk_with_routing", record_phase):
             predictions = original(rollout, observations, primary, *args, **kwargs)
-        rollout.audit_query(observations[0], classify, phase)
+        rollout.audit_query(observations[0], classify, phase, q_poses)
         return predictions
 
     with patch.object(macro_rollout, "_predict_assembly_handoff", audit_query):
@@ -712,6 +994,11 @@ def main():
             periodic_counts=_counts([trial["periodic_drop_audit"] for trial in trials]),
             marginal_by_actor=_marginal(trials),
         )
+    turn = (
+        {"turn_follow_through": _turn_summary(trials, accepted)}
+        if args.audit_turn_follow_through
+        else {}
+    )
     write_json(
         args.report,
         {
@@ -743,6 +1030,7 @@ def main():
                 **_counts(audits),
             ),
             **periodic,
+            **turn,
         },
     )
 
