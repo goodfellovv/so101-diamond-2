@@ -3,9 +3,11 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter
+from contextlib import ExitStack
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,6 +19,7 @@ from audit_native_next_slot_disturbance import (
     _origin,
     _select,
     _sources,
+    _Watch,
 )
 from native_held_release import _check_policy, write_json
 from probe_held_query import CONTROL_RECEIPT_ENCODING
@@ -35,7 +38,9 @@ from so101_diamond.learning import _load_act
 from so101_diamond.macro_rollout import decode_motion
 from so101_diamond.motion import PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.partial_demo import staged_assignments
 from so101_diamond.placement_routing import STAGING_CENTERS
+from so101_diamond.recovery import _integration, _write_snapshot
 from so101_diamond.scene import CUBE_COUNT, HALF_CUBE
 from so101_diamond.sim import ANGLE_TOLERANCE, DiamondSim
 
@@ -45,6 +50,7 @@ SLOT_THRESHOLD = 0.75
 PAD_RADIUS_M = 0.0102
 SEGMENT_SAMPLES = 9
 LOSS_REASONS = ("xy_tolerance", "height_tolerance", "rotation_tolerance", "no_table_support")
+RECEIPT_OUTCOME = "native_q_persistent_seat_loss_before_visual_full"
 
 
 def _digest(array):
@@ -236,23 +242,82 @@ def _score_queries(queries, limits, model, device):
             )
 
 
-def _evaluate(sim, row, start, rgb, staged, cubes, _vacancies, *, actor, model, device):
+def _archive_query(root, row, origin, staged, query, commands, sample, tape, states):
+    tick = query.tick
+    confirmed = tick + sample["label"]["confirmed_lead_ticks"]
+    witness = tape[tick:confirmed]
+    terminal, hold = states[confirmed - 1]
+    seed = row["seed"]
+    snapshot = _write_snapshot(root, seed, query.start)
+    path = Path("witnesses") / f"seed-{seed:06d}.npz"
+    (root / path.parent).mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        root / path,
+        rgb=query.rgb,
+        raw_query_commands=commands,
+        actions=witness,
+        terminal=terminal,
+        terminal_goal_hold=hold,
+    )
+    return {
+        **{key: row[key] for key in ("seed", "domain", "group", "arm_profile", "desired_slot")},
+        "source_episode_index": row["episode_index"],
+        "source_snapshot": row["snapshot"],
+        "source_integration_sha256": _digest(origin.integration),
+        "source_target_face": row.get("target_face"),
+        "event": RECEIPT_OUTCOME,
+        "snapshot": snapshot,
+        "staged_cubes": len(staged),
+        "occupied_slots": sorted(staged),
+        "protected_staged": staged,
+        "prefix_steps": query.start.step,
+        "q_prefix_controls_sha256": _digest(tape[:tick]),
+        "query_receipt": query.receipt,
+        "query_rgb_staged_slots": sample["predicted_occupied_slots"],
+        "raw_query_commands_sha256": _digest(commands),
+        "next_query_lead_ticks": sample["next_query_lead_ticks"],
+        "physical_label": sample["label"],
+        "witness": {
+            "path": path.as_posix(),
+            "ticks": len(witness),
+            "controls_sha256": _digest(witness),
+            "terminal_integration_sha256": _digest(terminal),
+        },
+    }
+
+
+def _evaluate(
+    sim, row, start, rgb, staged, cubes, _vacancies, *, actor, model, device, archive=None
+):
     trace = _PhysicalTrace(sim, staged)
     queries, query_ticks = [], []
+    snapshots, states = {}, []
+    watcher = _Watch(start, staged, rgb) if archive is not None else None
+
+    def observe(rollout):
+        trace.observe(rollout)
+        if watcher is not None:
+            states.append((_integration(sim), sim._hold))
 
     def query_observer(rollout, observation, commands):
         query_ticks.append(rollout.steps)
         q = observation[STATE]
         if q[-1] >= MIN_JAW_RAD:
+            index = rollout.queries + 1
+            pixels = np.stack([observation[key] for key in CAMERA_KEYS])
+            proposed = commands.copy()
             queries.append(
                 SimpleNamespace(
                     tick=rollout.steps,
-                    index=rollout.queries + 1,
-                    rgb=np.stack([observation[key] for key in CAMERA_KEYS]),
+                    index=index,
+                    rgb=pixels,
                     q=q.copy(),
-                    commands=commands.copy(),
+                    commands=proposed,
                 )
             )
+            # Physical staging gates the optional archive after the shadow inputs are recorded.
+            if watcher is not None and staged_assignments(rollout.scores[0].probe) == staged:
+                snapshots[index] = watcher._query(rollout, observation, pixels), proposed
 
     result = run_trial(
         sim,
@@ -267,7 +332,7 @@ def _evaluate(sim, row, start, rgb, staged, cubes, _vacancies, *, actor, model, 
         explicit=False,
         limit=MAX_STEPS,
         target_name="loose_cube",
-        step_observer=trace.observe,
+        step_observer=observe,
         query_observer=query_observer,
     )
     tape = np.asarray(trace.commands, dtype="<f8")
@@ -281,12 +346,29 @@ def _evaluate(sim, row, start, rgb, staged, cubes, _vacancies, *, actor, model, 
         samples.append(
             {"tick": tick, **shadow, "next_query_lead_ticks": before_requery, "label": label}
         )
-    return {
+    report = {
         "q": result,
         "servo_targets_sha256": _digest(tape),
         "measured_open_queries": len(queries),
         "queries": samples,
     }
+    if watcher is not None:
+        candidate = next(
+            (
+                sample
+                for sample in samples
+                if sample["eligible_before_visually_full"]
+                and sample["label"]["status"] == "persistent_loss"
+                and sample["query"] in snapshots
+            ),
+            None,
+        )
+        if candidate is not None:
+            query, commands = snapshots[candidate["query"]]
+            report["archived_training_receipt"] = _archive_query(
+                archive, row, start, staged, query, commands, candidate, tape, states
+            )
+    return report
 
 
 def _query_summary(samples):
@@ -371,17 +453,37 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--train-per-stratum", type=int, default=8)
     parser.add_argument("--selection-seed", type=int, default=2026)
+    parser.add_argument("--save-training-receipts", type=Path)
     args = parser.parse_args()
     if args.report.exists() or args.train_per_stratum < 1 or args.selection_seed < 0:
         parser.error("Use a new report, positive train count, and nonnegative selection seed")
+    target = args.save_training_receipts
+    if target is not None and (
+        args.cohort or target.exists() or target.resolve() == args.report.resolve()
+    ):
+        parser.error("Exact receipt export requires training sources and a new output directory")
     actor = _load_act(str(args.q), args.device)[:2]
     _check_policy(actor[0], CADENCE)
     if getattr(actor[0].config, "use_desired_staging_slot", False):
         parser.error("Open approach shadow requires the unconditioned native Q")
     model = _load_slots(args.staged_slots_checkpoint, args.device)
     rows, seen, receipts = [], set(), []
-    with DiamondSim() as sim, torch.inference_mode():
-        evaluate = partial(_evaluate, sim, actor=actor, model=model, device=args.device)
+    archived = []
+    with ExitStack() as stack:
+        archive = None
+        if target is not None:
+            target = target.resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            workspace = stack.enter_context(
+                TemporaryDirectory(prefix=".pre-loss-receipts-", dir=target.parent)
+            )
+            archive = Path(workspace) / target.name
+            archive.mkdir()
+        sim = stack.enter_context(DiamondSim())
+        stack.enter_context(torch.inference_mode())
+        evaluate = partial(
+            _evaluate, sim, actor=actor, model=model, device=args.device, archive=archive
+        )
         if args.cohort:
             for capture, score in args.cohort:
                 manifest = (capture / "generation.json").resolve()
@@ -439,6 +541,34 @@ def main():
                     | stratum
                     | evaluate(row, start, rgb, occupied, bodies, ())
                 )
+        if archive is not None:
+            entries = [row for row in rows if "archived_training_receipt" in row]
+            archived = [
+                row["archived_training_receipt"]
+                | {"source_manifest": row["source_manifest"], "episode_index": index}
+                for index, row in enumerate(entries)
+            ]
+            write_json(
+                archive / "generation.json",
+                {
+                    "outcome": RECEIPT_OUTCOME,
+                    "split": "train",
+                    "official_score_eligible": False,
+                    "fixtures_only": True,
+                    "q_checkpoint": str(args.q.resolve()),
+                    "staged_slots_checkpoint": str(args.staged_slots_checkpoint.resolve()),
+                    "label_window_ticks": WINDOW,
+                    "consecutive_loss_ticks": LOSS_TICKS,
+                    "staged_probability_threshold": SLOT_THRESHOLD,
+                    "issued_controls_encoding": CONTROL_RECEIPT_ENCODING,
+                    "sources": receipts,
+                    "requested_scenes": len(seen),
+                    "accepted_episodes": len(archived),
+                    "training_seeds": [row["seed"] for row in archived],
+                    "episodes": archived,
+                },
+            )
+            archive.rename(target)
     write_json(
         args.report,
         {
@@ -455,6 +585,7 @@ def main():
             if not args.cohort
             else None,
             "prepared_train_sources": bool(args.prepared_train_sources),
+            **({"training_receipts": len(archived), "receipt_root": str(target)} if target else {}),
             "requested_seed_families": len(seen),
             "cadence": CADENCE,
             "q_servo_cap": MAX_STEPS,
