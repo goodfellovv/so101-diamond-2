@@ -20,6 +20,7 @@ from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.learning import _load_act, seeds
 from so101_diamond.motion import CartesianLine, JointMove, MotionFailure, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
+from so101_diamond.placement_routing import ASSEMBLY_RECOVERY_TICK_LIMIT
 from so101_diamond.scene import TURN_XY
 from so101_diamond.sim import PLACEMENT_DOMAINS
 from so101_diamond.waypoint_labels import TaskPhase
@@ -34,6 +35,7 @@ STAGE_THREE_TASKS = ("stage-three", "stage-three-held")
 REPAIR_CADENCE = 6
 STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
+STAGED_GRASP_TRIGGER = "staged_grasp"
 
 
 def _array_hash(digest, value):
@@ -175,6 +177,7 @@ class _PilotRollout(macro._MacroRollout):
         self.held_arm = None
         self.hold_checks = []
         self.first_staged_grasp = None
+        self.staged_grasp_recovery_query = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -525,6 +528,10 @@ class _PilotRollout(macro._MacroRollout):
             }
             if self.first_staged_grasp is not None:
                 result["repair_pilot"]["first_staged_grasp"] = self.first_staged_grasp
+            if self.staged_grasp_recovery_query is not None:
+                result["repair_pilot"]["staged_grasp_recovery_query"] = (
+                    self.staged_grasp_recovery_query
+                )
         return result
 
 
@@ -534,6 +541,7 @@ def _run_b1(args, factory, gate, repair):
     trace, observation, policies = None, None, {}
     read_held_phase, phase_logits = False, None
     validated = False
+    protect = args.protect_staged_grasps or args.recover_after_staged_grasp
 
     class Watch(_PilotRollout):
         pass
@@ -634,6 +642,24 @@ def _run_b1(args, factory, gate, repair):
             trace["selected"] = "repair"
             output = rollout._repair_commands(observation)
         else:
+            first = rollout.first_staged_grasp
+            if (
+                args.recover_after_staged_grasp
+                and first is not None
+                and first["veto"]
+                and first["query"]["selected"] == "q"
+                and rollout.staged_grasp_recovery_query is None
+            ):
+                # The native veto first issues exactly one unchanged hold control.
+                route = rollout.assembly_recovery_routing
+                if (
+                    rollout.steps != first["tick"] + 1
+                    or route is None
+                    or route.started_at is not None
+                ):
+                    raise RuntimeError("Staged-grasp recovery is not at the fresh post-veto query")
+                route.start(rollout.steps, STAGED_GRASP_TRIGGER)
+                rollout.staged_grasp_recovery_query = len(rollout.tape)
             output = base_handoff(rollout, observations, actor, *positional, **actors)
         trace.setdefault("selected", trace["calls"][-1]["actor"])
         if rollout.compression_pending is not None:
@@ -688,8 +714,8 @@ def _run_b1(args, factory, gate, repair):
             assembly_recovery_before_first_stage=True,
             late_assembly_checkpoint=str(bundle / "final-correction"),
             late_assembly_motions_per_query=3,
-            protect_staged_grasps=args.protect_staged_grasps,
-            audit_staged_grasps=args.audit_staged_grasps or args.protect_staged_grasps,
+            protect_staged_grasps=protect,
+            audit_staged_grasps=args.audit_staged_grasps or protect,
             primary_adjustment_factory=lambda: AssemblyReroute(
                 factory, refresh_after_redirect=True
             ),
@@ -719,6 +745,8 @@ def _evaluate(args):
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
     report = _run_b1(args, factory, gate, repair)
+    if args.recover_after_staged_grasp:
+        report["recover_after_staged_grasp"] = True
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -765,7 +793,7 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
         raise ValueError(f"Intervention changed the native prefix at seed {seed}")
 
 
-def _verify_staged_grasp_prefix(original, branch):
+def _verify_staged_grasp_prefix(original, branch, reference_protected=False):
     stock, tested = (episode["repair_pilot"] for episode in (original, branch))
     receipt = tested["first_staged_grasp"]
     index = receipt["query_index"]
@@ -785,7 +813,7 @@ def _verify_staged_grasp_prefix(original, branch):
         )
     shadow = stock.get("first_staged_grasp")
     if shadow is not None:
-        matches = shadow == dict(receipt, veto=False)
+        matches = shadow == dict(receipt, veto=reference_protected)
     else:
         # The original shadow receipts hashed controls only at ACT query boundaries.
         digest = next(
@@ -804,6 +832,54 @@ def _verify_staged_grasp_prefix(original, branch):
             f"Staged-grasp veto changed the native actuator prefix at seed {original['seed']}"
         )
     return "exact_pre_veto"
+
+
+def _verify_staged_grasp_recovery(original, branch, reference_protected):
+    tested = branch["repair_pilot"]
+    first = tested["first_staged_grasp"]
+    tick, index = first["tick"] + 1, first["query_index"] + 1
+    entry = tested.get("staged_grasp_recovery_query")
+    windows = [
+        item
+        for item in branch["assembly_recovery_intervals"]
+        if item["trigger"] == STAGED_GRASP_TRIGGER
+    ]
+    seed = original["seed"]
+    if (
+        entry is None
+        and branch["steps"] == tick
+        and index == len(tested["queries"])
+        and not windows
+    ):
+        if (
+            reference_protected
+            and original["repair_pilot"]["actuator_sha256"] != tested["actuator_sha256"]
+        ):
+            raise ValueError(f"Terminal staged-grasp hold changed controls at seed {seed}")
+        return "terminal_after_hold"
+    if entry != index or index >= len(tested["queries"]) or len(windows) != 1:
+        raise ValueError(f"Expected one staged-grasp recovery after the hold at seed {seed}")
+    query, window = tested["queries"][index], windows[0]
+    elapsed = window["end_step"] - window["start_step"]
+    dispatched = query["selected"] == "assembly_recovery"
+    if (
+        query["tick"] != tick
+        or window["start_step"] != tick
+        or not 0 <= elapsed <= ASSEMBLY_RECOVERY_TICK_LIMIT
+        or query["calls"][0]["actor"] != "q"
+        or (dispatched and query["calls"][-1]["actor"] != "assembly_recovery")
+        or (not dispatched and (elapsed or window["reason"] != "staged"))
+    ):
+        raise ValueError(f"Invalid staged-grasp recovery trace at seed {seed}")
+    if reference_protected:
+        stock = original["repair_pilot"]["queries"][index]
+        if any(stock[key] != query[key] for key in ("tick", "actuators_before", "observation")) or (
+            stock["calls"][0] != query["calls"][0]
+        ):
+            raise ValueError(
+                f"Staged-grasp recovery changed the native hold or Q query at seed {seed}"
+            )
+    return "recovery_dispatched" if dispatched else "preempted_by_native_staging"
 
 
 def _verify(reference, candidate):
@@ -848,21 +924,27 @@ def _verify(reference, candidate):
     compressed = shadow = arms = 0
     grasp_audit = after.get("staged_grasps")
     grasp_protection = grasp_audit is not None and grasp_audit["protection"]
+    grasp_recovery = after.get("recover_after_staged_grasp", False)
+    reference_audit = before.get("staged_grasps") or {}
+    reference_protected = reference_audit.get("protection", False)
     if grasp_audit is not None and (
         not grasp_audit["audit"] or (grasp_audit["vetoes"] and not grasp_protection)
     ):
         raise ValueError("Expected staged-grasp audit counts for the selected mode")
+    if grasp_recovery and not grasp_protection:
+        raise ValueError("Staged-grasp recovery requires staged-grasp protection")
     if grasp_protection:
-        reference_audit = before.get("staged_grasps") or {}
         if (
             after["mode"] != "off"
             or after.get("stock_compression", "off") != "off"
             or not reference_audit.get("audit")
-            or reference_audit["protection"]
-            or reference_audit["vetoes"]
+            or before.get("recover_after_staged_grasp")
+            or (reference_protected and not grasp_recovery)
+            or (not reference_protected and reference_audit["vetoes"])
         ):
-            raise ValueError("Staged-grasp protection requires a matched shadow-only reference")
+            raise ValueError("Expected a matched staged-grasp shadow or plain-protection reference")
     grasp_prefixes = Counter()
+    grasp_recoveries = Counter()
     diagnostic_keys = {"repair_pilot", "staged_grasps", "first_staged_grasp_candidate_step"}
     hold_checks = Counter()
     coverage = {
@@ -923,7 +1005,11 @@ def _verify(reference, candidate):
         if vetoes:
             if not grasp_protection or entry is not None or latch is not None:
                 raise ValueError(f"Unexpected staged-grasp veto at seed {original['seed']}")
-            grasp_prefixes[_verify_staged_grasp_prefix(original, branch)] += 1
+            grasp_prefixes[_verify_staged_grasp_prefix(original, branch, reference_protected)] += 1
+            if grasp_recovery:
+                grasp_recoveries[
+                    _verify_staged_grasp_recovery(original, branch, reference_protected)
+                ] += 1
         elif not compression_pair and entry is not None:
             _verify_prefix(stock, tested, entry, "repair", "repair", original["seed"])
         elif latch is not None:
@@ -953,6 +1039,7 @@ def _verify(reference, candidate):
                 "losses": lost,
                 **({"staged_grasps": grasp_audit} if grasp_audit is not None else {}),
                 **({"staged_grasp_prefixes": dict(grasp_prefixes)} if grasp_protection else {}),
+                **({"staged_grasp_recoveries": dict(grasp_recoveries)} if grasp_recovery else {}),
                 **({"stage_three_coverage": coverage} if stage_three else {}),
                 **(
                     {"held_arms": arms, "hold_counts": dict(hold_checks)}
@@ -977,6 +1064,7 @@ def main():
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--audit-staged-grasps", action="store_true")
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
+    evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1008,7 +1096,9 @@ def main():
             args.mode != "off" or args.seating_checkpoint is None
         ):
             parser.error("Stock compression requires --mode off and the fixed seating observer")
-        if args.protect_staged_grasps and (args.mode != "off" or args.stock_compression != "off"):
+        if (args.protect_staged_grasps or args.recover_after_staged_grasp) and (
+            args.mode != "off" or args.stock_compression != "off"
+        ):
             parser.error("Staged-grasp protection requires --mode off and --stock-compression off")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
