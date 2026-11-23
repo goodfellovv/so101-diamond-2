@@ -15,7 +15,7 @@ from native_held_release import _read_start, write_json
 from so101_diamond import macro_rollout
 from so101_diamond.expert import Expert, ExpertFailure
 from so101_diamond.held_placement_eval import _cube_contacts, _staging_disturbed
-from so101_diamond.learning import SPLIT_SIZE, _create_dataset, seeds
+from so101_diamond.learning import SPLIT_SIZE, SPLIT_START, _create_dataset, seeds
 from so101_diamond.macro_labels import _save
 from so101_diamond.motion_trace import MotionTracing
 from so101_diamond.partial_demo import PartialAssemblyExpert, staged_assignments
@@ -36,7 +36,9 @@ from so101_diamond.sim import HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 from so101_diamond.waypoint_labels import WaypointTracing, traced_labels
 
 SEED_OFFSETS = {"grid": 830_000, "continuous": 840_000}
+VALIDATION_OFFSETS = {"grid": 241_000, "continuous": 251_000}
 PREFIX_STEPS = 3600
+WITNESS_STEPS = 320
 STALL_TICKS = 500
 FAULT_MAX_AGE = 120
 PLACEMENT_RADIUS_M = 0.030
@@ -250,8 +252,10 @@ def _plan(sim, start, occupied):
 
 
 def collect(args):
-    offset = SEED_OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
-    candidates = seeds("train", offset, args.max_attempts)
+    training = args.split == "train"
+    offsets = SEED_OFFSETS if training else VALIDATION_OFFSETS
+    offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
+    candidates = seeds(args.split, offset, args.max_attempts)
     started = perf_counter()
     pending, trials = _native_prefixes(args, candidates, watch=_FailureWatch, group="mixed")
     native_seconds = perf_counter() - started
@@ -279,21 +283,32 @@ def collect(args):
             _exact_replay(sim, start, actions, witness.terminal)
             if sim._hold != witness.terminal_hold:
                 raise RuntimeError(f"Native witness goal hold disagrees for seed {trial['seed']}")
-            attempted[stratum] += 1
-            try:
-                plan = _plan(sim, start, witness.occupied)
-            except ExpertFailure as error:
-                reason = str(error).split(":")[0]
-                rejected[reason] += 1
-                outcome.update(
-                    admission="teacher_rejected",
-                    teacher_reason=reason,
-                    teacher_attempt_seconds=perf_counter() - began,
-                )
-                continue
-            _exact_replay(sim, start, plan.actions, plan.terminal)
-            if not sim.succeeded:
-                raise RuntimeError("Teacher's exact replay missed the strict assembly goal")
+            teacher_evidence, teacher_row = {}, {}
+            if training:
+                attempted[stratum] += 1
+                try:
+                    plan = _plan(sim, start, witness.occupied)
+                except ExpertFailure as error:
+                    reason = str(error).split(":")[0]
+                    rejected[reason] += 1
+                    outcome.update(
+                        admission="teacher_rejected",
+                        teacher_reason=reason,
+                        teacher_attempt_seconds=perf_counter() - began,
+                    )
+                    continue
+                _exact_replay(sim, start, plan.actions, plan.terminal)
+                if not sim.succeeded:
+                    raise RuntimeError("Teacher's exact replay missed the strict assembly goal")
+                teacher_evidence = {
+                    "teacher_actions": plan.actions,
+                    "teacher_labels": plan.labels,
+                    "teacher_terminal": plan.terminal,
+                }
+                teacher_row = {
+                    "teacher": plan.teacher,
+                    "steps": len(plan.actions),
+                }
             index = len(episodes)
             snapshot = _write_snapshot(args.root, index, start)
             evidence = f"witnesses/episode-{index:06d}.npz"
@@ -303,11 +318,11 @@ def collect(args):
                     "native_actions": actions,
                     "native_terminal": witness.terminal,
                     "native_goal_hold": np.asarray(witness.terminal_hold),
-                    "teacher_actions": plan.actions,
-                    "teacher_labels": plan.labels,
-                    "teacher_terminal": plan.terminal,
+                    **teacher_evidence,
                 },
             )
+            if training:
+                teacher_row["correction_seconds"] = perf_counter() - began
             episodes.append(
                 {
                     "seed": trial["seed"],
@@ -320,17 +335,19 @@ def collect(args):
                     "occupied_slots": start.occupied_slots,
                     "occupied": witness.occupied,
                     "physical_fault": witness.fault,
-                    "teacher": plan.teacher,
-                    "steps": len(plan.actions),
                     "snapshot": snapshot,
                     "witness": evidence,
-                    "correction_seconds": perf_counter() - began,
+                    **teacher_row,
+                    **({} if training else {"witness_steps": len(actions)}),
                 }
             )
-            outcome.update(
-                admission="exact_teacher_recovery",
-                teacher_attempt_seconds=episodes[-1]["correction_seconds"],
-            )
+            if training:
+                outcome.update(
+                    admission="exact_teacher_recovery",
+                    teacher_attempt_seconds=teacher_row["correction_seconds"],
+                )
+            else:
+                outcome["admission"] = "exact_native_witness"
             quotas[stratum] += 1
     bundle = args.bundle.resolve()
     write_json(
@@ -338,7 +355,7 @@ def collect(args):
         {
             "outcome": OUTCOME,
             "variant": VARIANT,
-            "split": "train",
+            "split": args.split,
             "domain": args.domain,
             "fixtures_only": True,
             "checkpoint": str(bundle / "q"),
@@ -351,8 +368,16 @@ def collect(args):
                 "slot_feasibility_checkpoint": str(args.slot_feasibility_checkpoint),
                 "staged_slots_checkpoint": str(args.staged_slots_checkpoint),
             },
-            "train_seed_start": candidates.start,
-            "train_seed_stop": candidates.stop,
+            **(
+                {"train_seed_start": candidates.start, "train_seed_stop": candidates.stop}
+                if training
+                else {
+                    "heldout_seed_start": candidates.start,
+                    "heldout_seed_stop": candidates.stop,
+                    "training_seed_stop_exclusive": SPLIT_START["train"] + SPLIT_SIZE,
+                    "teacher_selection": False,
+                }
+            ),
             "requested_episodes": args.episodes,
             "quota_complete": len(episodes) == args.episodes,
             "per_stratum_cap": args.per_stratum_cap,
@@ -380,6 +405,8 @@ def collect(args):
 def render(args):
     manifest = args.source.resolve() / "generation.json"
     report = json.loads(manifest.read_text())
+    if report["split"] != "train":
+        raise ValueError("Only training corrections may be rendered as a dataset")
     rows = report["episodes"]
     seeds_seen = [row["seed"] for row in rows]
     low, high = report["train_seed_start"], report["train_seed_stop"]
@@ -447,12 +474,13 @@ def main():
     for name in ("carried-yaw", "slot-feasibility", "staged-slots"):
         capture.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     capture.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
+    capture.add_argument("--split", choices=("train", "validation"), default="train")
     capture.add_argument("--seed-offset", type=int)
     capture.add_argument("--max-attempts", type=int, default=16)
     capture.add_argument("--episodes", type=int, default=8)
     capture.add_argument("--per-stratum-cap", type=int, default=3)
     capture.add_argument("--device", default="cuda")
-    capture.set_defaults(witness_steps=320, min_pinch_height_mm=40)
+    capture.set_defaults(witness_steps=WITNESS_STEPS, min_pinch_height_mm=40)
     replay = sub.add_parser("render", help="render verified source fixtures as H.264 LeRobot data")
     replay.add_argument("source", type=Path)
     replay.add_argument("root", type=Path)
