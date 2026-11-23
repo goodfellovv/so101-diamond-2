@@ -102,8 +102,8 @@ def _place(sim, start, occupied, cube, slot, max_steps):
     return plan, None, opening + 1
 
 
-def _native_prefix(sim, path, row, trial, actor):
-    start, occupied, rgb = _origin(sim, path, row, trial)
+def _native_prefix(sim, path, row, trial, actor, source_restore=_origin):
+    start, occupied, rgb = source_restore(sim, path, row, trial)
     bodies = tuple(sorted(set(range(CUBE_COUNT)).difference(occupied.values())))
     capture = _HeldQuery(bodies, occupied)
     result = run_trial(
@@ -136,14 +136,26 @@ def _native_prefix(sim, path, row, trial, actor):
 
 
 def collect(root, args, actor):
-    groups, receipts = _sources(args.sources)
-    selected = _select(groups, args.per_stratum, args.selection_seed, stages=tuple(args.stages))
+    source_restore = _origin
+    prepared = getattr(args, "prepared_sources", None) is not None
+    if prepared:
+        from prepared_q_held_source import prepared_sources, restore_prepared
+
+        selected, receipts = prepared_sources(
+            args.prepared_sources, args.per_stratum, args.selection_seed
+        )
+        source_restore = restore_prepared
+    else:
+        groups, receipts = _sources(args.sources)
+        selected = _select(groups, args.per_stratum, args.selection_seed, stages=tuple(args.stages))
     episodes, plans, histories, prefixes, trials = [], [], [], [], []
     dataset = None
     with DiamondSim() as sim:
         try:
             for index, (path, row, source) in enumerate(selected):
-                occupied, evidence, captured = _native_prefix(sim, path, row, source, actor)
+                occupied, evidence, captured = _native_prefix(
+                    sim, path, row, source, actor, source_restore
+                )
                 identity = {
                     key: row[key]
                     for key in (
@@ -155,9 +167,24 @@ def collect(root, args, actor):
                         "occupied_slots",
                     )
                 }
+                source_context = (
+                    dict(
+                        source_kind="expert_prepared_train",
+                        source_vacancy=row["desired_slot"],
+                        source_target_face=row["target_face"],
+                        source_preparation_tape=row["preparation_tape"],
+                        source_preparation_tape_sha256=row["preparation_tape_sha256"],
+                    )
+                    if prepared
+                    else dict(
+                        native_opening_tick=row["native_opening_tick"],
+                        native_frame_tick=row["native_frame_tick"],
+                    )
+                )
                 trial = (
                     identity
                     | evidence
+                    | (source_context if prepared else {})
                     | dict(
                         source_manifest=str(path),
                         source_episode_index=row["episode_index"],
@@ -206,8 +233,7 @@ def collect(root, args, actor):
                             source_manifest=str(path),
                             source_episode_index=row["episode_index"],
                             source_snapshot=row["snapshot"],
-                            native_opening_tick=row["native_opening_tick"],
-                            native_frame_tick=row["native_frame_tick"],
+                            **source_context,
                             prefix_steps=held.step,
                             snapshot=snapshot,
                             native_q_prefix=prefix_path,
@@ -243,6 +269,7 @@ def collect(root, args, actor):
             official_score_eligible=False,
             use_videos=True,
             desired_slot_sidecar="desired-slot.npy" if episodes else None,
+            **({"source_kind": "expert_prepared_train"} if prepared else {}),
             q_checkpoint=str(args.q.resolve()),
             q_cadence=CADENCE,
             q_search_steps=HELD_SEARCH_LIMIT,
@@ -269,13 +296,29 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--q", type=Path, required=True)
-    parser.add_argument(
-        "--sources", type=Path, nargs="+", required=True, help="original native training roots"
+    source_options = parser.add_mutually_exclusive_group(required=True)
+    source_options.add_argument(
+        "--sources", type=Path, nargs="+", help="original native training roots"
+    )
+    source_options.add_argument(
+        "--prepared-sources", type=Path, nargs="+", help="balanced stage-three TRAIN roots"
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--stages", type=int, choices=(1, 2, 3), nargs="+", default=(1, 2, 3))
-    parser.add_argument("--per-stratum", type=int, default=8)
+    parser.add_argument(
+        "--stages",
+        type=int,
+        choices=(1, 2, 3),
+        nargs="+",
+        default=(1, 2, 3),
+        help="stage counts for the native input mode",
+    )
+    parser.add_argument(
+        "--per-stratum",
+        type=int,
+        default=8,
+        help="requests per stage/domain (native) or domain/vacancy/face (prepared)",
+    )
     parser.add_argument("--selection-seed", type=int, default=2026)
     parser.add_argument("--max-steps", type=int, default=220)
     args = parser.parse_args()
