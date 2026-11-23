@@ -379,8 +379,45 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
     }
 
 
+class _ProgressScore:
+    """Score sustained lifts and released staging after each executed action."""
+
+    def __init__(self, sim: DiamondSim) -> None:
+        from .held_placement_eval import _PlacementScore
+        from .macro_rollout import _LiftScore
+
+        self.lift = _LiftScore(sim)
+        probe = Expert(sim)
+        self.placements = [_PlacementScore(probe, cube, {}) for cube in range(len(sim.cubes))]
+        self.first_lift_step: int | None = None
+        self.first_staging_step: int | None = None
+        self.peak_staged = 0
+
+    def observe(self, sim: DiamondSim, step: int) -> None:
+        if self.lift.observe(sim) and self.first_lift_step is None:
+            self.first_lift_step = step
+        staged = {placement.slot for placement in self.placements if placement.observe()}
+        self.peak_staged = max(self.peak_staged, len(staged))
+        if staged and self.first_staging_step is None:
+            self.first_staging_step = step
+
+    def report(self) -> dict[str, int | None]:
+        return {
+            "first_physics_lift_step": self.first_lift_step,
+            "cubes_lifted": int(self.lift.lifted.sum()),
+            "peak_strict_staging_count": self.peak_staged,
+            "first_strict_staging_step": self.first_staging_step,
+        }
+
+
 def _evaluate_single(
-    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, domain: str
+    checkpoint: str,
+    device: str,
+    requests: list[tuple[int, str]],
+    limit: int,
+    domain: str,
+    *,
+    report_progress: bool = False,
 ) -> Iterator[dict]:
     history = JointHistory()
     act, reset_policy, observation_period = load_policy(checkpoint, device, joint_history=history)
@@ -389,6 +426,7 @@ def _evaluate_single(
             sim.reset(seed, name, domain=domain)
             reset_policy()
             history.reset(sim.state)
+            progress = _ProgressScore(sim) if report_progress else None
             observation = sim.observe()
             for step in range(limit):
                 # LeRobot ACT consumes its queued actions between consecutive observations.
@@ -396,9 +434,14 @@ def _evaluate_single(
                     observation = sim.observe()
                 success = sim.step(act(observation))
                 history.advance(sim.state)
+                if progress is not None:
+                    progress.observe(sim, step + 1)
                 if success:
                     break
-            yield _episode_result(sim, seed, name, success, step + 1)
+            result = _episode_result(sim, seed, name, success, step + 1)
+            if progress is not None:
+                result["progress"] = progress.report()
+            yield result
 
 
 @dataclass
@@ -408,6 +451,7 @@ class _Rollout:
     group: str
     steps: int = 0
     history: JointHistory | None = None
+    progress: _ProgressScore | None = None
 
     def observe(self, renderer: mujoco.Renderer | None = None) -> Observation:
         observation = self.sim.observe(renderer=renderer)
@@ -421,8 +465,13 @@ class _Rollout:
             if self.history is not None:
                 self.history.advance(self.sim.state)
             self.steps += 1
+            if self.progress is not None:
+                self.progress.observe(self.sim, self.steps)
             if success or self.steps == limit:
-                return _episode_result(self.sim, self.seed, self.group, success, self.steps)
+                result = _episode_result(self.sim, self.seed, self.group, success, self.steps)
+                if self.progress is not None:
+                    result["progress"] = self.progress.report()
+                return result
         return None
 
 
@@ -433,6 +482,8 @@ def _evaluate_batch(
     limit: int,
     batch_size: int,
     domain: str,
+    *,
+    report_progress: bool = False,
 ) -> Iterator[dict]:
     size = min(batch_size, len(requests))
     predict, reset_slot, use_history = _load_batch_policy(checkpoint, device, size)
@@ -454,7 +505,8 @@ def _evaluate_batch(
             history = JointHistory() if use_history else None
             if history is not None:
                 history.reset(sim.state)
-            active[slot] = _Rollout(sim, seed, name, history=history)
+            progress = _ProgressScore(sim) if report_progress else None
+            active[slot] = _Rollout(sim, seed, name, history=history, progress=progress)
 
     for slot in range(size):
         refill(slot)
@@ -488,15 +540,18 @@ def evaluate(
     batch_size: int = 1,
     *,
     domain: str = "grid",
+    report_progress: bool = False,
 ) -> dict:
     if batch_size < 1 or limit < 1 or not candidates:
         raise ValueError("Episodes, step limit and batch size must be positive")
     groups = FACE_NAMES if group == "mixed" else (group,)
     requests = list(zip(candidates, cycle(groups), strict=False))
     rollouts = (
-        _evaluate_single(checkpoint, device, requests, limit, domain)
+        _evaluate_single(checkpoint, device, requests, limit, domain, report_progress=report_progress)
         if batch_size == 1
-        else _evaluate_batch(checkpoint, device, requests, limit, batch_size, domain)
+        else _evaluate_batch(
+            checkpoint, device, requests, limit, batch_size, domain, report_progress=report_progress
+        )
     )
     by_seed = {}
     for result in rollouts:

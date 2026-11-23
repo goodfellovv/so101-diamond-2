@@ -81,6 +81,9 @@ def main() -> None:
         "--batch-size", type=_positive, default=1, help="independent rollouts per ACT batch"
     )
     test.add_argument("--report", required=True, type=Path)
+    test.add_argument(
+        "--report-progress", action="store_true", help="include physical lift and staging scores"
+    )
     args = parser.parse_args()
 
     try:
@@ -118,6 +121,7 @@ def main() -> None:
                 args.max_steps,
                 batch_size=args.batch_size,
                 domain=args.domain,
+                report_progress=args.report_progress,
             )
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, indent=2) + "\n")
