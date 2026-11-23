@@ -76,14 +76,14 @@ def _inputs(args):
     return original, anchors, dict(paired_report_sha256=report_sha, anchors_sha256=anchor_sha)
 
 
-def _wave(args, original, factory, pilot=None):
+def _wave(args, original, factory, pilot=None, *, rollout_class=_FullProbe):
     episodes, settings = [], None
     for group in FACE_NAMES:
         seeds = [seed for seed, row in sorted(original.items()) if row["group"] == group]
         if not seeds:
             continue
         report = _run_b1(
-            args, factory, None, None, signed_grasp=pilot, rollout_class=_FullProbe, probe_seeds=seeds,
+            args, factory, None, None, signed_grasp=pilot, rollout_class=rollout_class, probe_seeds=seeds,
         )
         if settings is None:
             settings = {key: report[key] for key in (
