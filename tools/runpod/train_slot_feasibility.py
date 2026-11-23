@@ -124,12 +124,14 @@ def evaluate(scores: torch.Tensor, status: torch.Tensor) -> dict:
     return results
 
 
-def evaluate_reroutes(scores: torch.Tensor, status: torch.Tensor, source: np.ndarray) -> dict:
+def evaluate_reroutes(
+    scores: torch.Tensor, status: torch.Tensor, source: np.ndarray, *, cutoff: float = 0.75
+) -> dict:
     source = torch.as_tensor(source, dtype=torch.long)
     original = scores.gather(-1, source[:, None]).squeeze(-1)
     alternatives = scores.scatter(1, source[:, None], -torch.inf)
     better, alternate = alternatives.max(dim=1)
-    accepted = (original < 0.5) & (better >= 0.75) & (better - original >= 0.25)
+    accepted = (original < 0.5) & (better >= cutoff) & (better - original >= 0.25)
     chosen = torch.where(accepted, alternate, source)
     control = status.gather(1, source[:, None]).squeeze(-1) == 1
     candidate = status.gather(1, chosen[:, None]).squeeze(-1) == 1
@@ -140,6 +142,32 @@ def evaluate_reroutes(scores: torch.Tensor, status: torch.Tensor, source: np.nda
         "gains": int((candidate & ~control).sum()),
         "losses": int((control & ~candidate).sum()),
     }
+
+
+def fit_scorer(x, truth, row_weights, device, epochs, *, progress=True):
+    torch.manual_seed(2026)
+    model = SlotFeasibility(x.shape[-1]).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+    batches = torch.utils.data.DataLoader(
+        torch.utils.data.TensorDataset(x, truth, row_weights), batch_size=48, shuffle=True
+    )
+    losses = []
+    for epoch in range(epochs):
+        total = 0.0
+        for rows, target, weight in batches:
+            errors = F.binary_cross_entropy_with_logits(
+                model(rows.to(device)), target.to(device), reduction="none"
+            ).mean(dim=-1)
+            denominator = weight.sum().item()
+            loss = (errors * weight.to(device)).sum() / denominator
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            total += loss.detach().item() * denominator
+        losses.append(total / row_weights.sum().item())
+        if progress and (epoch + 1) % 10 == 0:
+            print(f"epoch {epoch + 1}/{epochs}, train loss {losses[-1]:.4f}", flush=True)
+    return model, losses
 
 
 def main():
@@ -184,28 +212,7 @@ def main():
     x = torch.cat(features)
     truth = (torch.cat(labels) == 1).float()
     row_weights = torch.cat(weights)
-    torch.manual_seed(2026)
-    model = SlotFeasibility(x.shape[-1]).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
-    batches = torch.utils.data.DataLoader(
-        torch.utils.data.TensorDataset(x, truth, row_weights), batch_size=48, shuffle=True
-    )
-    losses = []
-    for epoch in range(args.epochs):
-        total = 0.0
-        for rows, target, weight in batches:
-            errors = F.binary_cross_entropy_with_logits(
-                model(rows.to(device)), target.to(device), reduction="none"
-            ).mean(dim=-1)
-            denominator = weight.sum().item()
-            loss = (errors * weight.to(device)).sum() / denominator
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            optimizer.step()
-            total += loss.detach().item() * denominator
-        losses.append(total / row_weights.sum().item())
-        if (epoch + 1) % 10 == 0:
-            print(f"epoch {epoch + 1}/{args.epochs}, train loss {losses[-1]:.4f}", flush=True)
+    model, losses = fit_scorer(x, truth, row_weights, device, args.epochs)
     with torch.no_grad():
         scores = model(validation_x.to(device)).sigmoid().cpu()
     result = {
