@@ -37,6 +37,9 @@ from so101_diamond.sim import DiamondSim, FPS, HOME
 HIGH_CLEARANCE_M = 0.050
 MAX_ROTATION_DEG = 22
 MAX_LINE_TICKS = 80
+SLEW_SAMPLE_COUNTS = (24, 48, 96, 160)
+SLEW_SEED = 887040
+SLEW_ANCHOR = (951, 16)
 NATIVE_POSITION_TOLERANCE_M = NATIVE_POSITION_RESIDUAL / POSITION_RESIDUAL_PER_METRE
 PROGRESS_WINDOW_TICKS = 320
 OPEN_JAW_RAD = 0.28
@@ -119,13 +122,16 @@ def _fit_frames(controller, position, frame, initial):
     return [controller.forward_pose(np.r_[joints, initial[-1]])[1] for joints in fits]
 
 
-def _frames(controller, requested_motion, failed_point, initial):
+def _frames(controller, requested_motion, failed_point, initial, *, measured_frame=None):
     requested = Rotation.from_matrix(requested_motion.frame)
     _, current, _ = controller.forward_pose(initial)
     starts = [current, *_fit_frames(controller, failed_point, requested_motion.frame, initial)]
     if not np.array_equal(failed_point, requested_motion.position):
         starts.extend(_fit_frames(controller, requested_motion.position, requested_motion.frame, initial))
     candidates = {}
+    if measured_frame is not None:
+        starts.insert(0, measured_frame)
+        candidates[requested_motion.frame.round(8).tobytes()] = (0.0, requested_motion.frame)
     for frame in starts:
         delta = (requested.inv() * Rotation.from_matrix(frame)).as_rotvec()
         degrees = float(np.rad2deg(np.linalg.norm(delta)))
@@ -137,7 +143,32 @@ def _frames(controller, requested_motion, failed_point, initial):
     return sorted(candidates.values(), key=lambda item: item[0])
 
 
-def _certify(live, requested, marker):
+def _execute_slew(controller, line, start, start_frame, steps):
+    origin = Rotation.from_matrix(start_frame)
+    delta = (origin.inv() * Rotation.from_matrix(line.frame)).as_rotvec()
+    for i in range(1, steps + 1):
+        fraction = i / steps
+        angular_fraction = fraction * fraction * (3 - 2 * fraction)
+        position = start + fraction * (line.position - start)
+        frame = (origin * Rotation.from_rotvec(angular_fraction * delta)).as_matrix()
+        joints = controller._solve_frame(position, frame, controller.target[:5])
+        controller.target = np.r_[joints, controller.target[-1]]
+        controller._step(controller.target)
+    for _ in range(line.settle):
+        controller._step(controller.target)
+
+
+def _fixed_frame_first_tick(controller, line, start, initial, steps):
+    first_xyz = start + (line.position - start) / steps
+    try:
+        joints = controller._solve_frame(first_xyz, line.frame, initial[:5])
+    except motion.MotionFailure:
+        return dict(status="strict_IK_rejected")
+    ratio = float(np.max(np.abs(joints - initial[:5]) * FPS / motion.SPEED[:5]))
+    return dict(status="solved", joint_speed_ratio=ratio)
+
+
+def _certify(live, requested, marker, *, measured_slew=False):
     support = live.lift_score.pad_support(live.sim)
     touched = np.flatnonzero(support)
     held = None
@@ -179,19 +210,37 @@ def _certify(live, requested, marker):
         route = live.assembly_recovery_routing
         if route is None or route.started_at is None:
             return dict(status="abstain", reason="native_recovery_inactive", **context), None
-        limit = min(MAX_LINE_TICKS, live.limit - live.steps - 1, route.started_at + route.tick_limit - live.steps - 1)
+        tick_cap = SLEW_SAMPLE_COUNTS[-1] + requested.settle if measured_slew else MAX_LINE_TICKS
+        limit = min(tick_cap, live.limit - live.steps - 1, route.started_at + route.tick_limit - live.steps - 1)
         expected_jaw = np.clip(np.float32(target_jaw), *sim.limits[-1])
         screen = motion.MotionController(sim.model, initial=initial, nominal=HOME, frequency=FPS,
                                          read_pinch=pinch, send=lambda _: None)
-        frames = _frames(screen, requested, failed_point, initial)
+        start_frame = None
+        if measured_slew:
+            if held is not None or min(initial[-1], sim.state[-1]) < OPEN_JAW_RAD:
+                return dict(status="abstain", reason="slew_requires_empty_open_jaw", **context), None
+            _, start_frame, _ = screen.forward_pose(sim.state)
+            context.update(
+                frame_profile="measured-slew", initial_measured_frame=start_frame.tolist(),
+                motion_history_representation="terminal frame and actual mean straight-line speed",
+                initial_arm_tracking_max_rad=float(np.max(np.abs(sim.state[:5] - initial[:5]))),
+            )
+        frames = _frames(screen, requested, failed_point, initial, measured_frame=start_frame)
+        if measured_slew:
+            distance = float(np.linalg.norm(requested.position - start))
+            native_steps = motion.line_steps(start, requested.position, FPS, speed)
+            profiles = [(FPS * distance / ticks, ticks) for ticks in SLEW_SAMPLE_COUNTS if ticks >= native_steps]
+        else:
+            scales = (1.0, 0.5) if is_line else (1.0,)
+            profiles = [(max(NATIVE_MIN_LINE_SPEED_M_S, speed * scale) if is_line else None, None) for scale in scales]
         saw_velocity_failure = False
-        for scale in ((1.0, 0.5) if is_line else (1.0,)):
-            if scale != 1.0 and not saw_velocity_failure:
+        first_rejected_sample = {}
+        for profile_index, (candidate_speed, slew_steps) in enumerate(profiles):
+            if profile_index and not measured_slew and (not saw_velocity_failure or candidate_speed >= speed):
                 break
-            candidate_speed = max(NATIVE_MIN_LINE_SPEED_M_S, speed * scale) if is_line else None
-            if scale != 1.0 and candidate_speed >= speed:
-                break
-            line_steps = motion.line_steps(start, requested.position, FPS, candidate_speed) if is_line else None
+            line_steps = slew_steps
+            if is_line and line_steps is None:
+                line_steps = motion.line_steps(start, requested.position, FPS, candidate_speed)
             min_ticks = (line_steps if is_line else requested.steps) + requested.settle
             if min_ticks > limit:
                 errors["native_motion_exceeds_assay_or_recovery_tick_bound"] += 1
@@ -246,19 +295,44 @@ def _certify(live, requested, marker):
                     if is_line else replace(requested, frame=frame)
                 )
                 try:
-                    controller.execute(corrected)
+                    if measured_slew:
+                        _execute_slew(controller, corrected, start, start_frame, line_steps)
+                    else:
+                        controller.execute(corrected)
                     if not actions or (is_line and len(actions) != min_ticks) or previous[-1] != expected_jaw:
                         raise motion.MotionFailure("incomplete_native_motion_or_jaw")
-                    issued_xyz = controller.forward_pose(previous)[0]
+                    issued_xyz, issued_frame, _ = controller.forward_pose(previous)
                     if np.linalg.norm(issued_xyz - requested.position) > NATIVE_POSITION_TOLERANCE_M + 1e-6:
                         raise motion.MotionFailure("commanded_xyz_endpoint_changed")
+                    if measured_slew:
+                        terminal_delta = Rotation.from_matrix(requested.frame.T @ issued_frame).magnitude()
+                        issued_angle = float(np.rad2deg(terminal_delta))
+                        if issued_angle > MAX_ROTATION_DEG + 1e-5:
+                            raise motion.MotionFailure("issued_terminal_rotation_outside_assay_bound")
                 except motion.MotionFailure as error:
                     reason = str(error)
-                    saw_velocity_failure |= reason in ("native_joint_speed_exceeded", "native_measured_joint_speed_exceeded")
-                    errors["strict_IK_rejected" if reason.startswith("Unreachable pinch pose") else reason] += 1
+                    saw_velocity_failure |= reason in (
+                        "native_joint_speed_exceeded", "native_measured_joint_speed_exceeded",
+                    )
+                    reason = "strict_IK_rejected" if reason.startswith("Unreachable pinch pose") else reason
+                    errors[reason] += 1
+                    if measured_slew and reason not in first_rejected_sample:
+                        first_rejected_sample[reason] = dict(
+                            path_ticks=line_steps, completed_ticks=len(actions), issued_joint_speed_ratio=max_ratio,
+                            measured_joint_speed_ratio=max_measured_ratio, target_deviation_deg=angle,
+                        )
                     continue
+                slew_info = {}
+                if measured_slew:
+                    slew_info = dict(
+                        issued_terminal_rotation_deviation_deg=issued_angle,
+                        same_duration_fixed_frame_first_tick=_fixed_frame_first_tick(
+                            screen, corrected, start, initial, line_steps,
+                        ),
+                        first_rejected_sample=first_rejected_sample,
+                    )
                 return dict(
-                    status="certified", **context, rotation_deviation_deg=angle,
+                    status="certified", **context, **slew_info, rotation_deviation_deg=angle,
                     speed_scale=candidate_speed / speed if is_line else 1.0,
                     ticks=len(actions), max_joint_speed_ratio=max_ratio, commanded_endpoint_m=issued_xyz.tolist(),
                     max_measured_joint_speed_ratio=max_measured_ratio,
@@ -270,6 +344,7 @@ def _certify(live, requested, marker):
     return dict(
         status="abstain", reason="no_certified_continuous_frame", **context,
         candidate_frames=len(frames), rejected_candidates=dict(errors),
+        **(dict(first_rejected_sample=first_rejected_sample) if measured_slew else {}),
     ), None
 
 
@@ -294,7 +369,9 @@ def _run(args, original, factory, markers, passive_cases):
                 )
                 if self.adjust_primary or type(requested).__name__ != args.motion_kind:
                     raise RuntimeError(f"Archived unadjusted recovery macro differs at {self.seed}")
-                certificates[self.seed], plan = _certify(self, requested, marker)
+                certificates[self.seed], plan = _certify(
+                    self, requested, marker, measured_slew=args.frame_profile == "measured-slew",
+                )
                 if plan is not None:
                     plans[self.seed] = plan
             return super().run_motion(prediction)
@@ -391,12 +468,16 @@ def main():
     parser.add_argument("--domain", choices=tuple(ROSTER), required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--motion-kind", choices=("CartesianLine", "PoseMove"), default="CartesianLine")
+    parser.add_argument("--frame-profile", choices=("fixed", "measured-slew"), default="fixed")
     parser.add_argument("--preflight-only", action="store_true")
     for name in ("carried-yaw", "staged-slots", "slot-feasibility"):
         parser.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output JSON")
+    measured_slew = args.frame_profile == "measured-slew"
+    if measured_slew and (args.motion_kind != "CartesianLine" or args.domain != "continuous"):
+        parser.error("Measured-slew is restricted to the fixed continuous CartesianLine case")
     if sha256_file(args.passive_audit) != args.audit_sha256:
         raise ValueError("The fixed passive train audit does not match its SHA256")
     vars(args).update(
@@ -414,6 +495,14 @@ def main():
     ):
         raise ValueError("Expected the sealed, exact passive train roster")
     markers = {row["seed"]: _marker(row, args.motion_kind) for row in cases}
+    if measured_slew:
+        anchor = markers[SLEW_SEED]
+        if anchor["status"] != "archived" or (anchor["tick"], anchor["query_index"]) != SLEW_ANCHOR:
+            raise ValueError("The fixed measured-slew train anchor differs")
+        markers = {
+            seed: marker if seed == SLEW_SEED else dict(status="outside_fixed_slew_family", archive_marker=marker)
+            for seed, marker in markers.items()
+        }
     selected = {seed: row for seed, row in archive.items() if markers[seed]["status"] == "archived"}
     if selected and not args.preflight_only:
         factory, _ = load_adjustment(
@@ -425,9 +514,11 @@ def main():
         completed = {}
     write_json(args.output, dict(
         split="train", domain=args.domain, official_score_eligible=False, audit_sha256=args.audit_sha256,
-        motion_kind=args.motion_kind, preflight_only=args.preflight_only, selected=len(selected), replayed=len(completed),
+        motion_kind=args.motion_kind, preflight_only=args.preflight_only,
+        selected=len(selected), replayed=len(completed),
         certified=sum(row["status"] == "certified" for row in completed.values()),
         cases=[dict(seed=seed, **completed.get(seed, marker)) for seed, marker in markers.items()],
+        **(dict(frame_profile=args.frame_profile, slew_sample_counts=SLEW_SAMPLE_COUNTS) if measured_slew else {}),
     ))
 
 
