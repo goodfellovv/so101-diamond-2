@@ -132,6 +132,7 @@ def _after(case, evidence, poses):
 class _Audit(macro_rollout._MacroRollout):
     earlier_contact = False
     seating_shadow = False
+    record_repair_context = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -183,7 +184,20 @@ class _Audit(macro_rollout._MacroRollout):
 
     def _seating_sample(self, kind, observation, poses=None):
         features = {key: observation[key] for key in (*CAMERA_KEYS, STATE)}
-        self.latest["_seating"].append((kind, self.steps, features, poses))
+        context = {}
+        if self.record_repair_context:
+            if self.history is None or self.motion_history is None:
+                raise RuntimeError(
+                    "Seating repair context requires Q's measured and executed history"
+                )
+            joints = self.history.samples()
+            if not np.array_equal(joints[-1], observation[STATE]):
+                raise RuntimeError("Seating repair joint history must end at the RGB observation")
+            context = {
+                "joint_history": joints,
+                "motion_prehistory": self.motion_history.observe(),
+            }
+        self.latest["_seating"].append((kind, self.steps, features, poses, context))
 
     def audit_query(self, poses):
         case = self.latest
@@ -321,7 +335,7 @@ def _write_seating(root, index, case, primary, classify):
     import torch
 
     rows = []
-    for kind, tick, observation, poses in case.pop("_seating"):
+    for kind, tick, observation, poses, context in case.pop("_seating"):
         close = case["next_issued_close_tick"]
         if close is not None and tick >= close:
             raise RuntimeError("Seating observation reached the next issued close")
@@ -340,6 +354,7 @@ def _write_seating(root, index, case, primary, classify):
                 "rgb": np.stack([observation[key] for key in CAMERA_KEYS]),
                 "q": observation[STATE],
                 "q_poses": poses if poses is not None else np.empty((0, 0), dtype=np.float32),
+                **context,
             },
         )
         rows.append(
@@ -357,6 +372,9 @@ def _write_seating(root, index, case, primary, classify):
 
 
 def _collect(args, root):
+    record_context = getattr(args, "record_repair_context", False)
+    if record_context and (args.split != "train" or not args.seating_shadow):
+        raise ValueError("Seating repair context requires train split and seating shadow")
     requested = seeds(args.split, args.seed_offset, args.seeds)
     exclusions = _excluded_cohorts(requested, args.exclude_seeds_from)
     original_load = native.load_adjustment
@@ -372,6 +390,7 @@ def _collect(args, root):
     class Watch(_Audit):
         earlier_contact = args.earlier_contact_witness
         seating_shadow = args.seating_shadow
+        record_repair_context = record_context
 
         def classify(self, observation):
             return classifier(observation)
@@ -465,6 +484,16 @@ def _collect(args, root):
                         "qualified_before_statuses": SEATING_PRESTATES,
                         "camera_keys": CAMERA_KEYS,
                         "excluded_cohorts": exclusions,
+                        **(
+                            {
+                                "repair_context": {
+                                    "features": ("joint_history", "motion_prehistory"),
+                                    "kinds": ("primary", "delayed"),
+                                }
+                            }
+                            if record_context
+                            else {}
+                        ),
                     }
                 }
                 if args.seating_shadow
@@ -993,6 +1022,7 @@ def main():
     collect.add_argument("--device", default="cuda")
     collect.add_argument("--earlier-contact-witness", action="store_true")
     collect.add_argument("--seating-shadow", action="store_true")
+    collect.add_argument("--record-repair-context", action="store_true")
     collect.add_argument("--exclude-seeds-from", type=Path, action="append", default=[])
     for name in ("carried-yaw", "slot-feasibility", "staged-slots"):
         collect.add_argument(f"--{name}-checkpoint", type=Path, required=True)
