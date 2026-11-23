@@ -1,0 +1,440 @@
+{
+  "archive_sha256": {
+    "native-stage3-train240-and-balanced-smoke16-verified.tar": "3bcc8f6e9da122c3f2a63e0c115ce78fbc084f1a1ee3ce4943cdb2f80c1cbd5f",
+    "next-slot-balanced192-and-native-stage2-144-verified.tar": "1c6ef6411fb4dfe58c03ff933bf9a5db0d49e71067f5132190bf3790e250e9b6",
+    "stage2-alternate-goal140-and-smoke8-verified.tar": "f0d6dc7cf665d989634e628ef62195169689a7a307afce793b281289991e7a0d"
+  },
+  "official_score_eligible": false,
+  "sign_definition": "World XY of the first column of the PICK descent frame immediately before an issued open-to-closed jaw macro. Signed alternate minus original angle from atan2(cross,dot), rounded to a cardinal angle within 5 degrees. Rotation by +90 degrees is CCW viewed from world +Z. Opposite signs on one axis are reported as 180 degrees.",
+  "split": "train",
+  "stage2_label_contrast": {
+    "alternate_manifest_sha256": "38df1f85575fb3f650f37b72bcce82b616f4a0c53622b1c404ac6e4ebd1318dc",
+    "byte_matched_original_snapshots_by_domain": {
+      "continuous": 80,
+      "grid": 60
+    },
+    "contrast": {
+      "angle_counts": {
+        "0": 29,
+        "180": 1,
+        "90": 26
+      },
+      "families_with_changed_axis": 17,
+      "pairs": 56,
+      "signed_angle_counts": {
+        "-90": 16,
+        "0": 29,
+        "180": 1,
+        "90": 10
+      },
+      "source_families": 31
+    },
+    "exclusions": {
+      "different_selected_cube": 84,
+      "same_cube_feasible_but_unexported": 75
+    },
+    "same_cube_families": 31,
+    "same_cube_pairs_by_domain": {
+      "continuous": 29,
+      "grid": 27
+    },
+    "source_manifest_sha256": {
+      "0": "1dc99d99f755d24ebf799adeb0bad03f285655e0784249b1436d7a3cf4d92b52",
+      "1": "9b29ca6600105a91809f188f18fe4e5ea7d834dfa5c8ba9be1bded64a46fdd84",
+      "2": "a069c653658f1d03cfe3b4f1c7ec53825561545eb4700657e1c525a699b3a6d1"
+    },
+    "subsets": {
+      "after_exact_common_turn_prefix": {
+        "by_domain": {
+          "continuous": {
+            "angle_counts": {
+              "0": 5,
+              "180": 0,
+              "90": 2
+            },
+            "families_with_changed_axis": 2,
+            "pairs": 7,
+            "signed_angle_counts": {
+              "-90": 2,
+              "0": 5,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 4
+          },
+          "grid": {
+            "angle_counts": {
+              "0": 6,
+              "180": 0,
+              "90": 5
+            },
+            "families_with_changed_axis": 3,
+            "pairs": 11,
+            "signed_angle_counts": {
+              "-90": 3,
+              "0": 6,
+              "180": 0,
+              "90": 2
+            },
+            "source_families": 6
+          }
+        },
+        "by_face": {
+          "blue_down": {
+            "angle_counts": {
+              "0": 0,
+              "180": 0,
+              "90": 1
+            },
+            "families_with_changed_axis": 1,
+            "pairs": 1,
+            "signed_angle_counts": {
+              "-90": 1,
+              "0": 0,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 1
+          },
+          "blue_side": {
+            "angle_counts": {
+              "0": 11,
+              "180": 0,
+              "90": 6
+            },
+            "families_with_changed_axis": 4,
+            "pairs": 17,
+            "signed_angle_counts": {
+              "-90": 4,
+              "0": 11,
+              "180": 0,
+              "90": 2
+            },
+            "source_families": 9
+          }
+        },
+        "by_reset_group": {
+          "blue_down": {
+            "angle_counts": {
+              "0": 6,
+              "180": 0,
+              "90": 2
+            },
+            "families_with_changed_axis": 2,
+            "pairs": 8,
+            "signed_angle_counts": {
+              "-90": 2,
+              "0": 6,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 4
+          },
+          "blue_side": {
+            "angle_counts": {
+              "0": 4,
+              "180": 0,
+              "90": 4
+            },
+            "families_with_changed_axis": 2,
+            "pairs": 8,
+            "signed_angle_counts": {
+              "-90": 2,
+              "0": 4,
+              "180": 0,
+              "90": 2
+            },
+            "source_families": 4
+          },
+          "blue_up": {
+            "angle_counts": {
+              "0": 1,
+              "180": 0,
+              "90": 1
+            },
+            "families_with_changed_axis": 1,
+            "pairs": 2,
+            "signed_angle_counts": {
+              "-90": 1,
+              "0": 1,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 2
+          }
+        },
+        "native_unmodified": {
+          "angle_counts": {
+            "0": 5,
+            "180": 0,
+            "90": 2
+          },
+          "families_with_changed_axis": 2,
+          "pairs": 7,
+          "signed_angle_counts": {
+            "-90": 2,
+            "0": 5,
+            "180": 0,
+            "90": 0
+          },
+          "source_families": 7
+        },
+        "native_unmodified_by_domain": {
+          "continuous": {
+            "angle_counts": {
+              "0": 3,
+              "180": 0,
+              "90": 1
+            },
+            "families_with_changed_axis": 1,
+            "pairs": 4,
+            "signed_angle_counts": {
+              "-90": 1,
+              "0": 3,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 4
+          },
+          "grid": {
+            "angle_counts": {
+              "0": 2,
+              "180": 0,
+              "90": 1
+            },
+            "families_with_changed_axis": 1,
+            "pairs": 3,
+            "signed_angle_counts": {
+              "-90": 1,
+              "0": 2,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 3
+          }
+        },
+        "overall": {
+          "angle_counts": {
+            "0": 11,
+            "180": 0,
+            "90": 7
+          },
+          "families_with_changed_axis": 5,
+          "pairs": 18,
+          "signed_angle_counts": {
+            "-90": 5,
+            "0": 11,
+            "180": 0,
+            "90": 2
+          },
+          "source_families": 10
+        }
+      },
+      "blue_up_original_pre_pick": {
+        "by_domain": {
+          "continuous": {
+            "angle_counts": {
+              "0": 7,
+              "180": 1,
+              "90": 14
+            },
+            "families_with_changed_axis": 8,
+            "pairs": 22,
+            "signed_angle_counts": {
+              "-90": 8,
+              "0": 7,
+              "180": 1,
+              "90": 6
+            },
+            "source_families": 12
+          },
+          "grid": {
+            "angle_counts": {
+              "0": 11,
+              "180": 0,
+              "90": 5
+            },
+            "families_with_changed_axis": 4,
+            "pairs": 16,
+            "signed_angle_counts": {
+              "-90": 3,
+              "0": 11,
+              "180": 0,
+              "90": 2
+            },
+            "source_families": 10
+          }
+        },
+        "by_face": {
+          "blue_up": {
+            "angle_counts": {
+              "0": 18,
+              "180": 1,
+              "90": 19
+            },
+            "families_with_changed_axis": 12,
+            "pairs": 38,
+            "signed_angle_counts": {
+              "-90": 11,
+              "0": 18,
+              "180": 1,
+              "90": 8
+            },
+            "source_families": 22
+          }
+        },
+        "by_reset_group": {
+          "blue_down": {
+            "angle_counts": {
+              "0": 1,
+              "180": 0,
+              "90": 1
+            },
+            "families_with_changed_axis": 1,
+            "pairs": 2,
+            "signed_angle_counts": {
+              "-90": 0,
+              "0": 1,
+              "180": 0,
+              "90": 1
+            },
+            "source_families": 2
+          },
+          "blue_side": {
+            "angle_counts": {
+              "0": 0,
+              "180": 1,
+              "90": 4
+            },
+            "families_with_changed_axis": 2,
+            "pairs": 5,
+            "signed_angle_counts": {
+              "-90": 3,
+              "0": 0,
+              "180": 1,
+              "90": 1
+            },
+            "source_families": 2
+          },
+          "blue_up": {
+            "angle_counts": {
+              "0": 17,
+              "180": 0,
+              "90": 14
+            },
+            "families_with_changed_axis": 9,
+            "pairs": 31,
+            "signed_angle_counts": {
+              "-90": 8,
+              "0": 17,
+              "180": 0,
+              "90": 6
+            },
+            "source_families": 18
+          }
+        },
+        "native_unmodified": {
+          "angle_counts": {
+            "0": 8,
+            "180": 0,
+            "90": 7
+          },
+          "families_with_changed_axis": 7,
+          "pairs": 15,
+          "signed_angle_counts": {
+            "-90": 6,
+            "0": 8,
+            "180": 0,
+            "90": 1
+          },
+          "source_families": 15
+        },
+        "native_unmodified_by_domain": {
+          "continuous": {
+            "angle_counts": {
+              "0": 4,
+              "180": 0,
+              "90": 5
+            },
+            "families_with_changed_axis": 5,
+            "pairs": 9,
+            "signed_angle_counts": {
+              "-90": 4,
+              "0": 4,
+              "180": 0,
+              "90": 1
+            },
+            "source_families": 9
+          },
+          "grid": {
+            "angle_counts": {
+              "0": 4,
+              "180": 0,
+              "90": 2
+            },
+            "families_with_changed_axis": 2,
+            "pairs": 6,
+            "signed_angle_counts": {
+              "-90": 2,
+              "0": 4,
+              "180": 0,
+              "90": 0
+            },
+            "source_families": 6
+          }
+        },
+        "overall": {
+          "angle_counts": {
+            "0": 18,
+            "180": 1,
+            "90": 19
+          },
+          "families_with_changed_axis": 12,
+          "pairs": 38,
+          "signed_angle_counts": {
+            "-90": 11,
+            "0": 18,
+            "180": 1,
+            "90": 8
+          },
+          "source_families": 22
+        }
+      }
+    }
+  },
+  "stage3_single_goal_inventory": {
+    "by_domain": {
+      "continuous": 237,
+      "grid": 195
+    },
+    "episodes": 432,
+    "manifests": {
+      "native-next-slot-stage3-train240-round8/shards/0": {
+        "episodes": 60,
+        "sha256": "183e160e0c0022d8954d5367e725ddcad9aac7a9529d38dd01086cfda3d771a8"
+      },
+      "native-next-slot-stage3-train240-round8/shards/1": {
+        "episodes": 60,
+        "sha256": "32062cb86cf999c302888b36d40e71a58df0b1c9289b005f10b592c691a60109"
+      },
+      "native-next-slot-stage3-train240-round8/shards/2": {
+        "episodes": 60,
+        "sha256": "51224b82cfb446065abd3a07eb8f4bced943c1372ae68a42b38c6a5ae2c594ef"
+      },
+      "native-next-slot-stage3-train240-round8/shards/3": {
+        "episodes": 60,
+        "sha256": "a804c4515dbf955fb9ea4fb90e2fada03f42b433023a7283ecf009cee5ff0a13"
+      },
+      "next-slot-balanced-vacancy192-round8/continuous": {
+        "episodes": 96,
+        "sha256": "657882416a7aa982e9ee66f0c7524462c43c679d653628f393798ad47ad564c4"
+      },
+      "next-slot-balanced-vacancy192-round8/grid": {
+        "episodes": 96,
+        "sha256": "ec55c0b7786fd8ac3cab80b5e4b86c12431f2b4c3f88ad425b23c8390953e807"
+      }
+    },
+    "paired_different_vacancies": 0,
+    "source_families": 228
+  }
+}
