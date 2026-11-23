@@ -413,10 +413,11 @@ class ReleaseAudit:
 
 class AuditedQ(_PilotRollout):
     corpus = None
+    audit_type = ReleaseAudit
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.release_audit = ReleaseAudit(self.sim, self.corpus[self.seed])
+        self.release_audit = self.audit_type(self.sim, self.corpus[self.seed])
         self.audit_prediction = None
         self.reset_sha = _digest(_integration(self.sim))
 
@@ -497,7 +498,7 @@ def _replay(sim, folder, row):
     return audit.report()
 
 
-def _rerun(args, rows, actor_receipts):
+def _rerun(args, rows, actor_receipts, *, rollout_class=AuditedQ):
     native = {
         role: args.bundle / role for role in ("q", "compression", "recovery", "final-correction")
     }
@@ -520,7 +521,7 @@ def _rerun(args, rows, actor_receipts):
     )
     cohort = {row["seed"]: row for row in rows}
 
-    class Watch(AuditedQ):
+    class Watch(rollout_class):
         corpus = cohort
 
     for group in FACE_NAMES:
@@ -550,6 +551,8 @@ def _rerun(args, rows, actor_receipts):
                 or any(actual.get(key) != expected[key] for key in keys)
             ):
                 raise ValueError(f"Exact stock-Q receipt differs for {row['seed']}")
+            audit["actuator_sha256"] = pilot["actuator_sha256"]
+            audit["reset_observation_sha256"] = pilot["queries"][0]["observation"]
             yield row, audit
 
 
