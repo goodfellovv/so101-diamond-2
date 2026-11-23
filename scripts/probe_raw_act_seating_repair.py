@@ -446,6 +446,7 @@ def assay(
     staged_count=None,
     held_continuation=False,
     audit_first_query=False,
+    evaluate_advance=None,
     limit=LIMIT,
 ):
     multiple_vacancies = staged_count in (1, 2)
@@ -529,14 +530,20 @@ def assay(
             item
             | receipt
             | {
-                "admission": "eligible_native_clear" if held_continuation else "paired_trial",
+                "admission": "eligible_native_clear"
+                if held_continuation or evaluate_advance is not None
+                else "paired_trial",
                 "protected_staged": staged,
                 "joint_history_sha256": sha256(start.joint_history.tobytes()).hexdigest(),
                 "motion_prehistory_sha256": sha256(motions.tobytes()).hexdigest(),
             }
         )
-        if held_continuation:
+        if held_continuation or evaluate_advance is not None:
             result["initial_integration_sha256"] = sha256(start.integration.tobytes()).hexdigest()
+        if evaluate_advance is not None:
+            yield result | evaluate_advance(row, start, rgb, staged, bodies, vacancies)
+            continue
+        if held_continuation:
             yield result | _native_held_pair(
                 sim,
                 row,
