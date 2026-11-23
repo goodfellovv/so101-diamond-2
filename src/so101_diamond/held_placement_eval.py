@@ -13,7 +13,7 @@ from .joint_history import JointHistory
 from .learning import _load_act, _summary, seeds
 from .macro_rollout import LIFT_HOLD_STEPS, _EpisodeDone, _LiftScore, _MacroRollout, _predict_macros
 from .motion import JointMove, MotionController, PoseMove
-from .motion_context import HISTORY_COUNT, MotionHistory
+from .motion_context import DESIRED_STAGING_SLOT, HISTORY_COUNT, MotionHistory
 from .motion_trace import MotionTracing
 from .partial_demo import staged_assignments
 from .scene import CUBE_COUNT
@@ -152,7 +152,9 @@ class _PlacementRollout(_MacroRollout):
         return success
 
 
-def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> dict:
+def _run_case(
+    policy, preprocess, prefix, cube, occupied, seed, group, args, *, desired_slot=None
+) -> dict:
     config = policy.config
     sim = prefix.sim
     rollout = _PlacementRollout(
@@ -178,9 +180,12 @@ def _run_case(policy, preprocess, prefix, cube, occupied, seed, group, args) -> 
         rollout.motion_history.records[:] = prefix.motion_prehistory(rollout.controller)
 
     policy.reset()
+    goal = np.asarray(desired_slot, dtype=np.int64) if desired_slot is not None else None
     while True:
-        observations = [rollout.observe()]
-        commands = _predict_macros(policy, preprocess, observations, args.motions_per_query)[0]
+        observation = rollout.observe()
+        if goal is not None:
+            observation[DESIRED_STAGING_SLOT] = goal
+        commands = _predict_macros(policy, preprocess, [observation], args.motions_per_query)[0]
         if (result := rollout.run_predictions(commands)) is not None:
             return {
                 "seed": seed,
