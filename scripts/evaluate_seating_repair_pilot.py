@@ -164,6 +164,7 @@ class _PilotRollout(macro._MacroRollout):
     compress_after_stage_three = False
     stock_compression = "off"
     audit_held_release_compression = False
+    prefer_held_compaction_over_late = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -502,7 +503,9 @@ class _PilotRollout(macro._MacroRollout):
             return True
         slot = self.repair["slot"]
         reasons, signals = self.gate.veto(rgb, joints, slot)
-        if self.compress_after_stage_three:
+        if self.compress_after_stage_three or (
+            self.prefer_held_compaction_over_late and self._audit_release_query()
+        ):
             self._nominate_compression(
                 observation,
                 "stage_three",
@@ -631,7 +634,10 @@ def _run_b1(args, factory, gate, repair):
     Watch.tick_budget = _tick_budget(args)
     Watch.compress_after_stage_three = args.compress_after_stage_three
     Watch.stock_compression = args.stock_compression
-    Watch.audit_held_release_compression = args.audit_held_release_compression
+    Watch.audit_held_release_compression = (
+        args.audit_held_release_compression or args.prefer_held_compaction_over_late
+    )
+    Watch.prefer_held_compaction_over_late = args.prefer_held_compaction_over_late
 
     def predict(policy, preprocess, observations, count, **kwargs):
         nonlocal phase_logits, release_q_poses
@@ -707,7 +713,7 @@ def _run_b1(args, factory, gate, repair):
         }
         if rollout.repair is not None:
             if rollout.steps >= rollout.repair["deadline"]:
-                if rollout.compress_after_stage_three:
+                if rollout.compress_after_stage_three or rollout.prefer_held_compaction_over_late:
                     rollout._stage_three_finished(observation)
                 rollout._finish_repair("horizon")
             elif rollout._stage_three_finished(observation):
@@ -732,13 +738,30 @@ def _run_b1(args, factory, gate, repair):
         if rollout.compression_pending is not None:
             event = rollout.compression_pending
             rollout.compression_pending = None
-            if trace["selected"] != "q":
+            late = rollout.late_assembly_routing
+            prefer_late = (
+                args.prefer_held_compaction_over_late
+                and capture_release_frame
+                and event["origin"] == "stage_three"
+                and trace["selected"] == "late_assembly"
+                and late is not None
+                and late.started_at == rollout.steps
+            )
+            if args.prefer_held_compaction_over_late and not prefer_late:
+                event["status"] = "no_fresh_late_dispatch"
+                event["native_actor"] = trace["selected"]
+            elif trace["selected"] != "q" and not prefer_late:
                 event["status"] = "native_specialist_selected"
                 event["native_actor"] = trace["selected"]
             elif args.stock_compression == "shadow":
                 event["status"] = "shadow"
             else:
                 event["status"] = "activated"
+                if prefer_late:
+                    event.update(native_actor="late_assembly", native_chunk=_digest(output))
+                    # The native route was just selected from this query. None of its
+                    # commands ran, so leave no timer that can interrupt compression.
+                    late.started_at = None
                 trace["selected"] = "observed_compression"
                 rollout.staged_cadence_step = rollout.steps
                 rollout.adjust_primary = False
@@ -814,6 +837,8 @@ def _evaluate(args):
     report = _run_b1(args, factory, gate, repair)
     if args.audit_held_release_compression:
         report["held_release_compaction_audit"] = True
+    if args.prefer_held_compaction_over_late:
+        report["prefer_held_compaction_over_late"] = True
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -836,7 +861,7 @@ def _evaluate(args):
     write_json(args.report, report)
 
 
-def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
+def _verify_prefix(stock, tested, marker, dispatch, actor, seed, *, native_actor="q"):
     index = next(
         (i for i, query in enumerate(tested["queries"]) if query["selected"] == dispatch),
         len(stock["queries"]),
@@ -846,7 +871,8 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
     baseline, first = stock["queries"][index], tested["queries"][index]
     if (
         stock["queries"][:index] != tested["queries"][:index]
-        or baseline["selected"] != "q"
+        or baseline["selected"] != native_actor
+        or (native_actor == "late_assembly" and baseline["chunk"] != marker["native_chunk"])
         or baseline["tick"] != first["tick"]
         or first["tick"] != marker["query_tick"]
         or baseline["observation"] != first["observation"]
@@ -948,12 +974,14 @@ def _verify(reference, candidate):
         "assembly_recovery_checkpoint",
         "max_steps",
     )
+    prefer_late = after.get("prefer_held_compaction_over_late", False)
     compression_pair = (
         before["mode"] == after["mode"] == "active"
         and before.get("task") == after.get("task")
         and after.get("task") in STAGE_THREE_TASKS
         and not before.get("compress_after_stage_three", False)
-        and after.get("compress_after_stage_three")
+        and not before.get("prefer_held_compaction_over_late", False)
+        and (after.get("compress_after_stage_three") or prefer_late)
         and all(
             before[key] == after[key]
             for key in ("repair_tick_limit", "seating_checkpoint", "repair_checkpoint")
@@ -966,6 +994,13 @@ def _verify(reference, candidate):
         raise ValueError(
             "Expected matched B1 settings and a stock-off or matched stage-three reference"
         )
+    if prefer_late and (
+        after.get("task") != "stage-three-held"
+        or after["mode"] != "active"
+        or after.get("compress_after_stage_three")
+        or after.get("stock_compression", "off") != "off"
+    ):
+        raise ValueError("Late preference requires a standalone active held-stage-three trial")
     stage_three = after.get("task") in STAGE_THREE_TASKS
     held_stage_three = after.get("task") == "stage-three-held"
     limit = after.get("repair_tick_limit", REPAIR_TICKS)
@@ -995,11 +1030,31 @@ def _verify(reference, candidate):
             (latch["origin"] == "stock" and after.get("stock_compression") == "active")
             or (
                 latch["origin"] == "stage_three"
-                and after.get("compress_after_stage_three") is True
                 and entry is not None
+                and (
+                    after.get("compress_after_stage_three") is True
+                    or (prefer_late and latch.get("native_actor") == "late_assembly")
+                )
             )
         ):
             raise ValueError("Observed compression latch is inconsistent with its experiment mode")
+        if prefer_late and latch is not None:
+            release = tested["held_release_compression"]
+            frame = release["observation"]
+            if (
+                not frame
+                or frame["tick"] != latch["query_tick"]
+                or frame["selected"] != "observed_compression"
+                or not frame["observer_can_request_compression"]
+                or frame["q_can_request_compression"] is not False
+                or (
+                    release["next_close_tick"] is not None
+                    and release["next_close_tick"] <= frame["tick"]
+                )
+            ):
+                raise ValueError(
+                    f"Late preference lacks a first pre-close release at seed {original['seed']}"
+                )
         compressed += latch is not None
         shadow += any(mark["status"] == "shadow" for mark in marks)
         if stage_three:
@@ -1024,7 +1079,15 @@ def _verify(reference, candidate):
         if not compression_pair and entry is not None:
             _verify_prefix(stock, tested, entry, "repair", "repair", original["seed"])
         elif latch is not None:
-            _verify_prefix(stock, tested, latch, "observed_compression", "staged", original["seed"])
+            _verify_prefix(
+                stock,
+                tested,
+                latch,
+                "observed_compression",
+                "staged",
+                original["seed"],
+                native_actor="late_assembly" if prefer_late else "q",
+            )
         else:
             if (
                 stock["actuator_sha256"] != tested["actuator_sha256"]
@@ -1072,6 +1135,7 @@ def main():
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--audit-held-release-compression", action="store_true")
+    evaluate.add_argument("--prefer-held-compaction-over-late", action="store_true")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1098,6 +1162,17 @@ def main():
         ):
             parser.error(
                 "Held release audit requires active stage-three-held and the seating observer"
+            )
+        if args.prefer_held_compaction_over_late and (
+            args.task != "stage-three-held"
+            or args.mode != "active"
+            or args.seating_checkpoint is None
+            or args.audit_held_release_compression
+            or args.compress_after_stage_three
+            or args.stock_compression != "off"
+        ):
+            parser.error(
+                "Late preference requires active stage-three-held and its seating observer"
             )
         if args.compress_after_stage_three and (
             args.task not in STAGE_THREE_TASKS
