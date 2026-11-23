@@ -39,6 +39,7 @@ MAX_HEIGHT = 0.055
 WINDOW = 40
 ROLE = {"q": 0, "late_assembly": 1}
 MAX_ROWS = 160
+UNDER_STAGED_FAMILIES = {"grid": 18, "continuous": 15}
 TEACHER_SHA = {
     "grid": "6eed1e7454a8d642c9efdf85e3b8b51b7037fb1471eccab5693287ff5579628b",
     "continuous": "7d11bb5e0adc2f0c0753495821fdeea4a8d665db47549c6fb719cadb9d7f339d",
@@ -365,6 +366,9 @@ def _join_teacher(sample, teachers):
         or not np.array_equal(np.asarray(before["measured_q_rad"], dtype=np.float32), sample.q)
     ):
         raise ValueError("Certified retreat motion does not match exact raw observation boundary")
+    if meta["risk"] != 1:
+        meta["paired_teacher_filtered_by_risk"] = True
+        return None
     motion = row["intervention"]
     meta["teacher_strict_success"] = row["success"]
     return motion
@@ -395,18 +399,21 @@ def _match(rows):
     return (positive + controls + auxiliary)[:MAX_ROWS]
 
 
+def _fit(family):
+    return (
+        int.from_bytes(sha256(f"clearance-risk-v1:{family}".encode()).digest()[:4], "big") % 5 != 0
+    )
+
+
 def _export(output, selected, teachers, receipt):
     rows, values, labels = [], [], []
     for item in selected:
         m = item.meta
         family = m["seed"] % 1_000_000
-        fit = (
-            int.from_bytes(sha256(f"clearance-risk-v1:{family}".encode()).digest()[:4], "big") % 5
-            != 0
-        )
-        m.update(seed_family=family, fit=fit)
+        m.update(seed_family=family, fit=_fit(family))
         paired = _join_teacher(item, teachers)
-        teacher = paired if paired is not None else item.local_teacher
+        local = item.local_teacher if m["risk"] == 1 else None
+        teacher = paired if paired is not None else local
         m["teacher_source"] = (
             "paired_full_rollout" if paired else "local_clone_only" if teacher else "none"
         )
@@ -464,6 +471,21 @@ def _export(output, selected, teachers, receipt):
         receipt.update(
             rows=len(rows),
             teacher_rows=sum(t is not None for t in labels),
+            movement_labels=dict(
+                required_risk=1,
+                positive_rows=sum(m["risk"] == 1 for m in rows),
+                valid_by_source=dict(
+                    Counter(m["teacher_source"] for m in rows if m["teacher_source"] != "none")
+                ),
+                known_full_rollout_filtered_by_risk=sum(
+                    m.get("paired_teacher_filtered_by_risk", False) for m in rows
+                ),
+                clone_refusals=dict(
+                    Counter(
+                        m["local_teacher_refusal"] for m in rows if "local_teacher_refusal" in m
+                    )
+                ),
+            ),
             label_counts=dict(Counter(m["label"] for m in rows)),
             counts_by_role_group=dict(Counter(f"{m['role']}/{m['fit']}/{m['risk']}" for m in rows)),
             output_sha256={
@@ -480,13 +502,33 @@ def _export(output, selected, teachers, receipt):
         path.rename(output)
 
 
+def _select(rows, domain, scope):
+    original = [r for r in rows if _understaged(r)]
+    remaining = [r for r in rows if not _understaged(r)]
+    families = {r["seed"] % 1_000_000 for r in rows}
+    prior = {r["seed"] % 1_000_000 for r in original}
+    complement = {r["seed"] % 1_000_000 for r in remaining}
+    if (
+        len(families) != len(rows)
+        or len(rows) != EPISODES
+        or len(prior) != UNDER_STAGED_FAMILIES[domain]
+        or prior & complement
+        or prior | complement != families
+    ):
+        raise ValueError("Frozen complement has duplicate, overlapping or missing seed families")
+    selected = {"under-staged": original, "remaining": remaining, "all": rows}[scope]
+    return selected, sorted(r["seed"] % 1_000_000 for r in selected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("--domain", choices=tuple(OFFSETS), required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--scope", choices=("under-staged", "all"), default="under-staged")
+    parser.add_argument(
+        "--scope", choices=("under-staged", "remaining", "all"), default="under-staged"
+    )
     parser.add_argument("--teacher", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--device", default="cuda")
@@ -497,7 +539,7 @@ def main():
     if any(_digest_file(path / "report.json") != REPORT_SHA[d] for d, path in paths.items()):
         parser.error("Expected the sealed train paired96 sources")
     stock = _read_gate_reports(list(paths.values()))[args.domain]
-    rows = [r for r in stock["rows"] if args.scope == "all" or _understaged(r)]
+    rows, families = _select(stock["rows"], args.domain, args.scope)
     teacher = _teacher(args.teacher, args.domain)
     receipt = dict(
         schema="native-low-clearance-risk-v1",
@@ -508,6 +550,10 @@ def main():
         source_sha256=_digest_file(Path(__file__)),
         paired_cohort_sha256=REPORT_SHA[args.domain],
         eligible_families=len(rows),
+        eligible_family_seeds=families,
+        fit_families=sum(_fit(seed) for seed in families),
+        validation_families=sum(not _fit(seed) for seed in families),
+        maximum_exported_rows=MAX_ROWS,
         teacher_report_sha256=TEACHER_SHA[args.domain] if args.teacher else None,
         horizon_ticks=WINDOW,
         valid_observation_open_age_ticks=[0, SETTLE_WINDOW - 1],
