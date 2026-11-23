@@ -10,6 +10,9 @@ from so101_diamond.scene import CUBE_COUNT
 
 DOWN_DOT = -0.80
 ALL_UP_DOT = 0.80
+RECOVERY_HOLD_LIMIT = 32
+RECOVERY_Q_QUERIES = 4
+RECOVERY_Q_ACTOR = "recovery_q"
 
 
 def choose_initial_primary(poses, *, all_up_enabled=False):
@@ -138,5 +141,119 @@ def verify_side(q, pooled, routed, *, digest):
             routed_successes=trial["success"],
             gains=trial["success"] and not stock["success"],
             losses=stock["success"] and not trial["success"],
+        )
+    return dict(counts)
+
+
+def verify_recovery_holds(reference, candidate):
+    """Check exact shadow parity or the first Q substitution against matched shadow."""
+    mode = candidate.get("recovery_holds")
+    if mode not in ("shadow", "active") or reference.get("recovery_holds", "off") != {
+        "shadow": "off",
+        "active": "shadow",
+    }[mode]:
+        raise ValueError("Compare shadow against off, or active against shadow")
+
+    def settings(report):
+        totals = {"episodes", "overall", "groups", "arm_profiles", "seed_offset", "recovery_holds"}
+        result = {key: value for key, value in report.items() if key not in totals}
+        result["initial_side_routing"] = {
+            key: value for key, value in result["initial_side_routing"].items() if key != "counts"
+        }
+        result["staged_grasps"] = {
+            key: result["staged_grasps"][key] for key in ("audit", "protection")
+        }
+        return result
+
+    if settings(reference) != settings(candidate):
+        raise ValueError("Recovery hold probe settings differ")
+    if not candidate["episodes"]:
+        raise ValueError("Recovery hold probe has no evaluated episodes")
+    controls = {row["seed"]: row for row in reference["episodes"]}
+    counts = Counter()
+    for branch in candidate["episodes"]:
+        seed = branch["seed"]
+        original = controls.pop(seed)
+        probe = branch["repair_pilot"]["recovery_holds"]
+        threshold, substitutions = probe["threshold"], probe["substitutions"]
+        stock, tested = (row["repair_pilot"]["queries"] for row in (original, branch))
+        stock_probe = original["repair_pilot"].get("recovery_holds", {})
+        if (
+            branch["initial_side_selection"] != original["initial_side_selection"]
+            or any(branch[key] != original[key] for key in ("domain", "group", "arm_profile"))
+            or (mode == "active" and threshold != stock_probe["threshold"])
+        ):
+            raise ValueError(f"Initial routing or threshold receipt differs at seed {seed}")
+        if threshold is not None:
+            first = threshold["query_index"] + 1
+            tick = threshold["tick"]
+            block = stock[max(0, first - RECOVERY_HOLD_LIMIT) : first]
+            window = next((
+                route for route in original["assembly_recovery_intervals"]
+                if route["start_step"] == threshold["route_start"]
+            ), None)
+            if (
+                original["initial_side_selection"]["actor"] != "pooled"
+                or len(block) != RECOVERY_HOLD_LIMIT
+                or any(q["selected"] != "assembly_recovery" for q in block)
+                or [q["tick"] for q in block] != list(range(tick - RECOVERY_HOLD_LIMIT, tick))
+                or window is None
+                or not window["start_step"] <= block[0]["tick"] < tick <= window["end_step"]
+            ):
+                raise ValueError(f"Invalid recovery hold threshold at seed {seed}")
+            marker = stock[first] if first < len(stock) else {
+                "tick": original["steps"],
+                "actuators_before": original["repair_pilot"]["actuator_sha256"],
+            }
+            if any(marker[key] != threshold[key] for key in ("tick", "actuators_before")):
+                raise ValueError(f"Recovery hold actuator prefix differs at seed {seed}")
+            expected = (
+                mode == "active"
+                and first < len(stock)
+                and tick < window["end_step"]
+                and marker["selected"] == "assembly_recovery"
+            )
+            if expected != bool(substitutions):
+                raise ValueError(f"Recovery probe did not follow native dispatch at seed {seed}")
+        seen = [i for i, q in enumerate(tested) if q["selected"] == RECOVERY_Q_ACTOR]
+        if substitutions != seen or (seen and (mode == "shadow" or threshold is None)):
+            raise ValueError(f"Unexpected recovery substitution at seed {seed}")
+        if seen:
+            if first >= len(stock) or first >= len(tested):
+                raise ValueError(f"Recovery substitution has no matched query at seed {seed}")
+            baseline, replacement = stock[first], tested[first]
+            if (
+                len(seen) > RECOVERY_Q_QUERIES
+                or seen != list(range(first, first + len(seen)))
+                or stock[:first] != tested[:first]
+                or any(baseline[key] != replacement[key] for key in (
+                    "tick", "actuators_before", "observation"
+                ))
+                or baseline["selected"] != "assembly_recovery"
+                or baseline["calls"][:-1] != replacement["calls"][:-1]
+                or any(
+                    tested[i]["calls"][-1]["actor"] != "q"
+                    or tested[i]["calls"][-1]["input"] != tested[i]["observation"]
+                    for i in seen
+                )
+            ):
+                raise ValueError(f"Recovery replacement changed the native prefix at seed {seed}")
+        else:
+            def stock_row(row):
+                pilot = row["repair_pilot"].copy()
+                pilot.pop("recovery_holds", None)
+                return row | {"repair_pilot": pilot}
+
+            if stock_row(branch) != stock_row(original):
+                raise ValueError(f"Recovery hold observation changed the rollout at seed {seed}")
+        counts.update(
+            pairs=1,
+            thresholds=threshold is not None,
+            substitutions=len(seen),
+            switched=bool(seen),
+            baseline_successes=original["success"],
+            candidate_successes=branch["success"],
+            gains=branch["success"] and not original["success"],
+            losses=original["success"] and not branch["success"],
         )
     return dict(counts)

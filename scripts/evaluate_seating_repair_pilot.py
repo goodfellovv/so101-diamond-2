@@ -13,7 +13,16 @@ import mujoco
 import numpy as np
 from carried_yaw_pilot import intended_slot, load_adjustment
 from evaluate_slot_reroute import AssemblyReroute
-from initial_face_b1 import ALL_UP_DOT, DOWN_DOT, choose_initial_side, verify_side
+from initial_face_b1 import (
+    ALL_UP_DOT,
+    DOWN_DOT,
+    RECOVERY_HOLD_LIMIT,
+    RECOVERY_Q_ACTOR,
+    RECOVERY_Q_QUERIES,
+    choose_initial_side,
+    verify_recovery_holds,
+    verify_side,
+)
 from native_held_release import write_json
 
 from so101_diamond import macro_rollout as macro
@@ -166,6 +175,7 @@ class _PilotRollout(macro._MacroRollout):
     tick_budget = REPAIR_TICKS
     compress_after_stage_three = False
     stock_compression = "off"
+    recovery_holds = "off"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -180,6 +190,10 @@ class _PilotRollout(macro._MacroRollout):
         self.first_staged_grasp = None
         self.staged_grasp_recovery_query = None
         self.initial_side = None
+        if self.recovery_holds != "off":
+            self.recovery_hold_probe = {"threshold": None, "substitutions": []}
+            self.recovery_hold_streak = 0
+            self.recovery_hold_route_start = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -509,6 +523,42 @@ class _PilotRollout(macro._MacroRollout):
             }
         return veto
 
+    def run_motion(self, prediction):
+        if self.recovery_holds == "off" or self.initial_side["actor"] != "pooled":
+            return super().run_motion(prediction)
+        probe = self.recovery_hold_probe
+        route = self.assembly_recovery_routing
+        query = self.tape[-1]
+        if probe["threshold"] is not None:
+            return super().run_motion(prediction)
+        if query["selected"] != "assembly_recovery" or route.started_at is None:
+            self.recovery_hold_streak = 0
+            return super().run_motion(prediction)
+        if self.recovery_hold_route_start != route.started_at:
+            self.recovery_hold_route_start = route.started_at
+            self.recovery_hold_streak = 0
+        before, failures, command = self.steps, self.controller_failures, self.last_command
+        try:
+            return super().run_motion(prediction)
+        finally:
+            if (
+                self.steps == before + 1
+                and self.controller_failures == failures + 1
+                and np.array_equal(self.last_command, command)
+            ):
+                self.recovery_hold_streak += 1
+                if self.recovery_hold_streak == RECOVERY_HOLD_LIMIT:
+                    probe["threshold"] = {
+                        "query_index": len(self.tape) - 1,
+                        "tick": self.steps,
+                        "route_start": route.started_at,
+                        "actuators_before": self.controls.hexdigest(),
+                        "command_rad": self.last_command.tolist(),
+                        "measured_q_rad": self.sim.state.tolist(),
+                    }
+            else:
+                self.recovery_hold_streak = 0
+
     def run_predictions(self, predictions):
         result = super().run_predictions(predictions)
         if result is not None:
@@ -536,6 +586,8 @@ class _PilotRollout(macro._MacroRollout):
                 )
             if self.initial_side is not None:
                 result["initial_side_selection"] = self.initial_side
+            if self.recovery_holds != "off":
+                result["repair_pilot"]["recovery_holds"] = self.recovery_hold_probe
         return result
 
 
@@ -544,6 +596,7 @@ def _run_b1(args, factory, gate, repair, *, side=None):
     base_predict = macro._predict_macro_outputs
     trace, observation, current, policies = None, None, None, {}
     read_held_phase, phase_logits = False, None
+    incumbent = None
     validated = False
     protect = args.protect_staged_grasps or args.recover_after_staged_grasp
 
@@ -555,6 +608,7 @@ def _run_b1(args, factory, gate, repair, *, side=None):
     Watch.tick_budget = _tick_budget(args)
     Watch.compress_after_stage_three = args.compress_after_stage_three
     Watch.stock_compression = args.stock_compression
+    Watch.recovery_holds = getattr(args, "recovery_holds", "off")
 
     def record(policy, observations, output):
         trace["calls"].append(
@@ -567,6 +621,19 @@ def _run_b1(args, factory, gate, repair, *, side=None):
 
     def predict(policy, preprocess, observations, count, **kwargs):
         nonlocal phase_logits
+        if Watch.recovery_holds == "active" and policies[id(policy)] == "assembly_recovery":
+            probe = current.recovery_hold_probe
+            threshold = probe["threshold"]
+            index = len(current.tape)
+            if (
+                threshold is not None
+                and len(probe["substitutions"]) < RECOVERY_Q_QUERIES
+                and index == threshold["query_index"] + 1 + len(probe["substitutions"])
+                and current.assembly_recovery_routing.started_at == threshold["route_start"]
+            ):
+                policy, preprocess = incumbent
+                trace["selected"] = RECOVERY_Q_ACTOR
+                probe["substitutions"].append(index)
         if read_held_phase and policies[id(policy)] == "q" and kwargs.get("with_poses"):
             # This Q already returns routing logits through its joint-target head.
             output = base_predict(
@@ -617,6 +684,7 @@ def _run_b1(args, factory, gate, repair, *, side=None):
 
     def handoff(rollout, observations, actor, *positional, **actors):
         nonlocal trace, observation, current, policies, validated, read_held_phase, phase_logits
+        nonlocal incumbent
         if not validated:
             if repair is not None:
                 macro._validate_staged_policy(actor[0], repair[0], label="seating repair")
@@ -646,8 +714,13 @@ def _run_b1(args, factory, gate, repair, *, side=None):
                     or not callable(getattr(side[0], "predict_motion_chunk_with_poses", None))
                 ):
                     raise ValueError("Expected the side ACT to match incumbent RGB/q motion inputs")
+            if Watch.recovery_holds == "active":
+                macro._validate_staged_policy(
+                    actors["assembly_recovery"][0], actor[0], label="recovery probe Q"
+                )
             validated = True
         current = rollout
+        incumbent = actor
         observation = observations[0]
         read_held_phase = rollout._awaiting_held() and observation[STATE][-1] <= 0.25
         phase_logits = None
@@ -806,6 +879,8 @@ def _evaluate(args):
         }
     if args.recover_after_staged_grasp:
         report["recover_after_staged_grasp"] = True
+    if args.recovery_holds != "off":
+        report["recovery_holds"] = args.recovery_holds
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -1125,6 +1200,7 @@ def main():
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
     evaluate.add_argument("--initial-side-checkpoint", type=Path)
+    evaluate.add_argument("--recovery-holds", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1141,12 +1217,18 @@ def main():
     side_verify = modes.add_parser("verify-initial-side")
     for name in ("q_recovery", "pooled", "live"):
         side_verify.add_argument(name, type=Path)
+    recovery_verify = modes.add_parser("verify-recovery-holds")
+    recovery_verify.add_argument("reference", type=Path)
+    recovery_verify.add_argument("candidate", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         _verify(args.off, args.candidate)
     elif args.command == "verify-initial-side":
         reports = (json.loads(path.read_text()) for path in (args.q_recovery, args.pooled, args.live))
         print(json.dumps(verify_side(*reports, digest=_digest), indent=2))
+    elif args.command == "verify-recovery-holds":
+        reports = (json.loads(path.read_text()) for path in (args.reference, args.candidate))
+        print(json.dumps(verify_recovery_holds(*reports), indent=2))
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
@@ -1168,6 +1250,8 @@ def main():
             parser.error("Staged-grasp protection requires --mode off and --stock-compression off")
         if args.initial_side_checkpoint is not None and not args.recover_after_staged_grasp:
             parser.error("Initial side selection requires --recover-after-staged-grasp")
+        if args.recovery_holds != "off" and args.initial_side_checkpoint is None:
+            parser.error("The recovery hold probe requires the initial side route")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
