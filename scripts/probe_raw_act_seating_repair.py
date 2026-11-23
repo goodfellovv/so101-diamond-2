@@ -249,6 +249,7 @@ def run_trial(
     step_observer=None,
     stop_before_query=None,
     audit_first_query=False,
+    query_observer=None,
 ):
     import torch
 
@@ -306,6 +307,8 @@ def run_trial(
             if cue_valid and rollout.first_measured_close_tick is None:
                 observation[REPAIR_PICKUP_CUE] = cue
             commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
+            if query_observer is not None:
+                query_observer(rollout, observation, commands)
             if audit_first_query and rollout.queries == 0:
                 first_query = _first_held_query(rollout, commands)
             before = rollout.steps
