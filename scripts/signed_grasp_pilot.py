@@ -7,10 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from so101_diamond.expert import CLEARANCE
+from so101_diamond.cube_labels import POSITION_SCALE_M
+from so101_diamond.expert import CLEARANCE, PICK_OFFSET
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.macro_rollout import STAGED_RELEASE_MIN_JAW_RAD, decode_motion
-from so101_diamond.motion import PoseMove
+from so101_diamond.motion import CartesianLine, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE, QUERY_BOUNDARY_INDEX
 from so101_diamond.placement_routing import STAGING_CENTERS
 from so101_diamond.signed_grasp import (
@@ -115,11 +116,51 @@ def _rotated_prefix(commands, motions, pick, heading):
     return result
 
 
+def _closed_lift(motions, pick, count, estimate, cube):
+    index = pick.close + 1
+    if index >= count or index >= len(motions):
+        return None
+    motion = motions[index]
+    if (
+        motion.position[2] < HIGH_PICK_M or motion.frame[2, 2] < MIN_UP
+        or np.linalg.norm(motion.position[:2] - motions[pick.close].position[:2]) > PICK_RADIUS_M
+        or associate(estimate, motion.position[:2]) != cube
+        or not (
+            isinstance(motion, CartesianLine)
+            or isinstance(motion, PoseMove) and motion.gripper <= MAX_CLOSED_RAD
+        )
+    ):
+        return None
+    return index
+
+
+def _compensated_lift(commands, motions, pick, lift, heading, limits, remaining):
+    edited = _rotated_prefix(commands, motions, Pick(pick.approach, lift, pick.descent), heading)
+    if edited is None:
+        return None
+    updated = _motions(edited, limits, remaining)
+    if len(updated) != len(edited):
+        return None
+    lower = [
+        i for i in range(pick.approach + 1, pick.close + 1)
+        if motions[i].position[2] < HIGH_PICK_M
+    ]
+    offsets = []
+    for i in [*lower, lift]:
+        delta = -PICK_OFFSET * (updated[i].frame[:2, 0] - motions[i].frame[:2, 0])
+        edited[i, 8:10] += delta / POSITION_SCALE_M
+        offsets.append(dict(index=i, delta_xy_m=delta.tolist()))
+    return edited, offsets
+
+
 class SignedGraspPilot:
-    def __init__(self, mode, head, staged, device):
+    def __init__(self, mode, head, staged, device, *, profile="close"):
         if staged is None:
             raise ValueError("Signed grasp requires the unchanged native RGB StagedSlots model")
         self.mode, self.head, self.staged, self.device = mode, head, staged, device
+        if profile not in ("close", "compensated-lift"):
+            raise ValueError(f"Unknown signed-grasp execution profile {profile!r}")
+        self.profile = profile
 
     def _state(self, rollout):
         if not hasattr(rollout, "signed_grasp"):
@@ -182,7 +223,26 @@ class SignedGraspPilot:
                 "ambiguous_native_axis" if raw_class is None else "same_axis"
             ] += 1
             return chunk
-        edited = _rotated_prefix(chunk[0], motions, pick, directions[predicted])
+        extra = {}
+        if self.profile == "compensated-lift":
+            lift = _closed_lift(motions, pick, chunk.shape[1], estimate, cube)
+            if lift is None:
+                state["counts"]["no_native_same_target_closed_lift"] += 1
+                return chunk
+            if rollout.learned_query_boundaries and chunk[0, pick.close, QUERY_BOUNDARY_INDEX] > 0:
+                state["counts"]["native_boundary_before_lift"] += 1
+                return chunk
+            corrected = _compensated_lift(
+                chunk[0], motions, pick, lift, directions[predicted],
+                rollout.sim.limits, rollout.limit - rollout.steps,
+            )
+            if corrected is None:
+                state["counts"]["incoherent_native_pick_frames"] += 1
+                return chunk
+            edited, offsets = corrected
+            extra = dict(profile=self.profile, lift_macro=lift, offsets=offsets, requested_refresh_after_lift=True)
+        else:
+            edited = _rotated_prefix(chunk[0], motions, pick, directions[predicted])
         if edited is None:
             state["counts"]["incoherent_native_pick_frames"] += 1
             return chunk
@@ -191,8 +251,9 @@ class SignedGraspPilot:
             actuators_before=trace["actuators_before"], original_calls=list(trace["calls"]),
             observation=trace["observation"], slot=int(goal), observed_vacancies=sorted(vacant),
             q_slot_hint=hint, native_class=raw_class, predicted_class=predicted,
-            scores=scores.tolist(), modified_macros=list(range(pick.approach, pick.close + 1)),
-            native_macros=int(chunk.shape[1]), requested_refresh_after_close=True,
+            scores=scores.tolist(), modified_macros=list(range(pick.approach, len(edited))),
+            native_macros=int(chunk.shape[1]), requested_refresh_after_close=not extra,
+            **extra,
         )
         state["counts"]["proposed"] += 1
         if self.mode == "shadow":
