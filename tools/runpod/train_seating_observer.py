@@ -28,6 +28,7 @@ from so101_diamond.seating_observer import (
 
 FORMAT = "seating_observer_v1"
 CLASSES = ("present", "blue_up", "visible", "strict")
+OBSERVATION_KINDS = ("primary", "delayed")
 FIELDS = {
     "rgb": (np.uint8, PATCH_SHAPE),
     "q": (np.float32, (len(JOINTS),)),
@@ -63,12 +64,19 @@ def load_archive(path):
             fields[key] = np.where(validity(bundle, f"{key}_valid", size), fields[key], -1)
         fields["delta_xyz_valid"] = validity(bundle, "delta_xyz_valid", size)
         fields["yaw_valid"] = validity(bundle, "yaw_valid", size)
-        fields["kind"] = bundle.get("kind", np.full(size, -1, dtype=np.int8))
+        kind = bundle.get("kind", np.full(size, -1, dtype=np.int8))
+    if kind.shape != (size,):
+        raise ValueError(f"{path}: expected one observation kind per row")
+    if kind.dtype.kind == "U":
+        if not np.isin(kind, OBSERVATION_KINDS).all():
+            raise ValueError(f"{path}: unrecognized observation kind")
+        kind = kind == OBSERVATION_KINDS[1]
+    if not np.isin(kind, (-1, 0, 1)).all():
+        raise ValueError(f"{path}: observation kind must be -1, 0, 1, primary or delayed")
+    fields["kind"] = kind.astype(np.int8, copy=False)
     if (
         not size
         or not np.isin(fields["split"], (0, 1)).all()
-        or fields["kind"].shape != (size,)
-        or not np.isin(fields["kind"], (-1, 0, 1)).all()
         or not ((fields["slot"] >= 0) & (fields["slot"] < CUBE_COUNT)).all()
         or any(not np.isfinite(fields[key]).all() for key in ("q", "delta_xyz_m", "yaw_cos_sin"))
     ):
@@ -190,7 +198,7 @@ def metrics(prediction, truth, visibility_trained):
         },
         "strict_by_observation": {
             name: decisions(truth["kind"] == kind)
-            for kind, name in enumerate(("primary", "delayed"))
+            for kind, name in enumerate(OBSERVATION_KINDS)
             if (truth["kind"] == kind).any()
         },
         "xy_error_mm": quantiles(error[pose_mask, :2].norm(dim=-1)),
