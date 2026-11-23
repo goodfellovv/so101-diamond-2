@@ -368,7 +368,6 @@ def main():
     root.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".next-slot-", dir=root.parent) as temporary:
         target = Path(temporary) / "raw"
-        target.mkdir()
         collect(target, args)
         target.rename(root)
 
