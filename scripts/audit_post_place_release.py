@@ -41,6 +41,7 @@ from so101_diamond.placement_routing import (
 from so101_diamond.recovery import _integration, _restore, _snapshot, _write_snapshot
 from so101_diamond.scene import HALF_CUBE
 from so101_diamond.sim import ANGLE_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
+from so101_diamond.staged_slots import PRESENT_HEIGHT_M, PRESENT_XY_M
 
 OBJECTIVE = "native_post_place_observation_audit"
 CLEAR_HEIGHT_M = 0.055
@@ -616,24 +617,31 @@ def _score_seating(sim, manifest, sample, cube, slot, before, staged):
     with np.load(path, allow_pickle=False) as file:
         if not np.array_equal(file["q"], sim.state):
             raise ValueError("Seating observation joints differ from exact replay")
+    delta = sim.cube_positions - np.r_[STAGING_CENTERS[slot], HALF_CUBE]
+    nearby = (np.linalg.norm(delta[:, :2], axis=1) <= PRESENT_XY_M) & (
+        abs(delta[:, 2]) <= PRESENT_HEIGHT_M
+    )
     row = {
         "tick": sample["tick"],
         "kind": sample["kind"],
         "prior_staging_retained": before.items() <= staged.items(),
         "q_pose_identity": _identity(sim, sample, cube),
         "released_cube": cube,
+        "target_prior_cube": before.get(slot),
+        "target_staged_cube": staged.get(slot),
+        "target_near_cubes": np.flatnonzero(nearby).tolist(),
     }
     if cube is None:
         return row | {"status": "unknown_released_cube"}
     body = sim.cubes[cube]
     supported, touched = _cube_contacts(sim)
-    position, rotation = sim.cube_positions[cube], sim.cube_rotations[cube]
+    rotation = sim.cube_rotations[cube]
     dof = int(sim.cube_joints[cube].dofadr[0])
     velocity = sim.data.qvel[dof : dof + 6]
     relative = sim.goal_rotations[slot].inv() * rotation
     frame = relative.as_matrix()
-    xy = np.linalg.norm(position[:2] - STAGING_CENTERS[slot])
-    height = abs(position[2] - HALF_CUBE)
+    xy = np.linalg.norm(delta[cube, :2])
+    height = abs(delta[cube, 2])
     angle = relative.magnitude()
     blue_up = rotation.as_matrix()[2, 2]
     speed, angular_speed = np.linalg.norm(velocity[:3]), np.linalg.norm(velocity[3:])
@@ -660,6 +668,8 @@ def _score_seating(sim, manifest, sample, cube, slot, before, staged):
         "table_supported": body in supported,
         "non_table_contact": body in touched,
         "free_and_resting": bool(resting),
+        "matches_strict_slot": bool(resting and staged.get(slot) == cube),
+        "delta_xyz_m": delta[cube].tolist(),
         "xy_error_m": float(xy),
         "height_error_m": float(height),
         "blue_up_dot": float(blue_up),
