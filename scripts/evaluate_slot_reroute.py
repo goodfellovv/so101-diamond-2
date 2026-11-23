@@ -16,18 +16,68 @@ from so101_diamond.macro_rollout import (
     STAGED_RELEASE_MIN_JAW_RAD,
     STAGED_RELEASE_MIN_PINCH_Z_M,
     _predict_macro_batch,
+    _predict_macros,
     _predict_specialist,
     _PrimaryRedirectRefresh,
     _validate_staged_policy,
+    decode_motion,
     evaluate_macro,
 )
-from so101_diamond.motion_context import DESIRED_STAGING_SLOT
-from so101_diamond.placement_routing import PlacementRouting
+from so101_diamond.motion import PoseMove
+from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_OUTPUT_SIZE
+from so101_diamond.placement_routing import STAGING_CENTERS, PlacementRouting
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 
 EXPLICIT_CADENCE = 6
 STAGED_PROBABILITY_MIN = 0.75
+ENTRY_PLAN_JAW_MAX_RAD = 0.25
+
+
+def _slot_observation(observation, slot):
+    return observation | {DESIRED_STAGING_SLOT: np.asarray(slot, dtype=np.int64)}
+
+
+def _entry_plan_report(commands, limits, remaining, slot, measured_jaw, command_jaw):
+    from held_carried_goal_yaw import MIN_UP_ALIGNMENT, STAGING_RADIUS_M
+
+    checks = []
+    jaw = command_jaw
+    for prediction in commands[:2]:
+        try:
+            motion = decode_motion(prediction[:MOTION_OUTPUT_SIZE], limits, remaining, spatial=True)
+        except ValueError as error:
+            checks.append({"valid": False, "decode_error": str(error)})
+            continue
+        if isinstance(motion, PoseMove):
+            jaw = motion.gripper
+        distance = float(np.linalg.norm(motion.position[:2] - STAGING_CENTERS[slot]))
+        alignment = float(motion.frame[2, 2])
+        checks.append(
+            {
+                "kind": type(motion).__name__,
+                "xy_error_mm": distance * 1_000,
+                "position_z_m": float(motion.position[2]),
+                "up_alignment": alignment,
+                "jaw_rad": float(jaw) if np.isfinite(jaw) else None,
+                "valid": bool(
+                    distance <= STAGING_RADIUS_M
+                    and alignment >= MIN_UP_ALIGNMENT
+                    and np.isfinite(jaw)
+                    and jaw <= ENTRY_PLAN_JAW_MAX_RAD
+                ),
+            }
+        )
+    start_closed = all(
+        np.isfinite(jaw) and jaw <= ENTRY_PLAN_JAW_MAX_RAD for jaw in (measured_jaw, command_jaw)
+    )
+    return {
+        "accepted": start_closed and len(checks) == 2 and all(check["valid"] for check in checks),
+        "start_measured_jaw_rad": measured_jaw if np.isfinite(measured_jaw) else None,
+        "start_command_jaw_rad": command_jaw if np.isfinite(command_jaw) else None,
+        "start_closed": start_closed,
+        "commands": checks,
+    }
 
 
 def _stable_staging_assignments(sim):
@@ -208,12 +258,13 @@ class ExplicitSlotReroute(AssemblyReroute):
                     self.carry["release_step"] = rollout.steps
                     self.carry = None
 
-    def _carry_commands(self, rollout, observations, primary):
+    def _carry_commands(self, rollout, observations, primary, *, commands=None):
         if self.carry is None or self.explicit_placement_route.started_at is None:
             return None
         observation = observations[0]
         if self.actor_macro_start is None:
-            _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
+            if commands is None:
+                _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
             self.actor_macro_start = rollout.macros
             if self.audit_placement:
                 pads = rollout.lift_score.pad_support(rollout.sim)
@@ -231,9 +282,12 @@ class ExplicitSlotReroute(AssemblyReroute):
         self.carry["actor_queries"] += 1
         rollout.adjust_primary = False
         rollout.explicit_prediction_adjustment = self.yaw_adjustment
-        goal = np.asarray(self.carry["goal_slot"], dtype=np.int64)
         return _predict_specialist(
-            rollout, [observation | {DESIRED_STAGING_SLOT: goal}], self.actor, EXPLICIT_CADENCE
+            rollout,
+            [_slot_observation(observation, self.carry["goal_slot"])],
+            self.actor,
+            EXPLICIT_CADENCE,
+            commands=commands,
         )
 
     def locked_carry(self, rollout, observations, primary):
@@ -268,6 +322,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         staged_counts=(2,),
         stage_three_unique_empty=False,
         audit_placement=False,
+        guard_plan=False,
     ):
         super().__init__(
             factory,
@@ -280,12 +335,15 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.shadow = shadow
         self.staged_counts = staged_counts
         self.stage_three_unique_empty = stage_three_unique_empty
+        self.guard_plan = guard_plan
         self.primary_selected = False
         self.checks = Counter()
         self.first_by_status = {}
         self.first_staged_hold = None
         self.first_eligible = None
         self.eligible_by_count = {}
+        self.plan_checks = Counter()
+        self.rejected_plans = {}
 
     def _start_explicit_carry(self, detail, step):
         return False
@@ -295,8 +353,24 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self._check_carry_end(rollout, observations, primary)
         return None
 
+    def _preview_plan(self, rollout, observation, primary, slot):
+        _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
+        chunk = _predict_macros(
+            *self.actor, [_slot_observation(observation, slot)], EXPLICIT_CADENCE
+        )
+        report = _entry_plan_report(
+            chunk[0],
+            rollout.sim.limits,
+            rollout.limit - rollout.steps,
+            slot,
+            float(observation["observation.state"][-1]),
+            float(rollout.last_command[-1]),
+        )
+        return chunk, report
+
     def select_fresh_primary(self, rollout, observations, primary):
         self.primary_selected = True
+        planned_chunk = None
         remaining = tuple(
             count for count in self.staged_counts if count not in self.eligible_by_count
         )
@@ -315,6 +389,16 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
             if evidence["status"] == "eligible":
                 scores = event["staged_probabilities"]
                 count = sum(score >= STAGED_PROBABILITY_MIN for score in scores)
+                plan = None
+                if self.guard_plan:
+                    planned_chunk, plan = self._preview_plan(
+                        rollout, observations[0], primary, event["goal_slot"]
+                    )
+                    status = "accepted" if plan["accepted"] else "rejected"
+                    self.plan_checks[status] += 1
+                    if not plan["accepted"]:
+                        self.rejected_plans.setdefault(count, event | {"plan": plan})
+                        return None
                 self.eligible_by_count[count] = event
                 if self.first_eligible is None:
                     self.first_eligible = event
@@ -322,7 +406,9 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                     self._begin_carry(rollout.steps, event["goal_slot"], None, scores, count)
                     if "goal_selection" in event:
                         self.carry["goal_selection"] = event["goal_selection"]
-        return self._carry_commands(rollout, observations, primary)
+                    if plan is not None:
+                        self.carry["entry_plan"] = plan
+        return self._carry_commands(rollout, observations, primary, commands=planned_chunk)
 
     def after_route(self, rollout):
         if self.explicit_placement_route.started_at is not None and not self.primary_selected:
@@ -339,6 +425,11 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 **(
                     {"first_eligible_by_staged_count": self.eligible_by_count}
                     if self.staged_counts != (2,)
+                    else {}
+                ),
+                **(
+                    {"plan_checks": dict(self.plan_checks), "rejected_plans": self.rejected_plans}
+                    if self.guard_plan
                     else {}
                 ),
             }
@@ -393,6 +484,10 @@ def _reroute_counts(episodes):
                 for event in row["activations"]
             ),
         )
+        if any("plan_checks" in row for row in fresh):
+            actor_report["fresh_plan_rejections"] = sum(
+                row["plan_checks"].get("rejected", 0) for row in fresh
+            )
     return {
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
         "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
@@ -545,11 +640,14 @@ def evaluate(args):
     staged_counts = tuple(sorted(set(requested_staged_counts or (2,))))
     stage_three_unique_empty = getattr(args, "fresh_stage_three_unique_empty", False)
     audit_placement = getattr(args, "audit_explicit_placement", False)
+    guard_plan = getattr(args, "fresh_plan_guard", False)
     fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
     fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
     yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
     if fresh and explicit_path is None:
         raise ValueError("Fresh stage two requires the explicit-slot checkpoint")
+    if guard_plan and not fresh:
+        raise ValueError("The fresh plan guard requires active --fresh-stage-two mode")
     if requested_staged_counts is not None and not (fresh or shadow):
         raise ValueError("Fresh staged counts require fresh active or shadow mode")
     if stage_three_unique_empty and (not (fresh or shadow) or 3 not in staged_counts):
@@ -628,6 +726,7 @@ def evaluate(args):
             staged_counts=staged_counts,
             stage_three_unique_empty=stage_three_unique_empty,
             audit_placement=audit_placement,
+            guard_plan=guard_plan,
         )
         explicit_settings.update(
             fresh_stage_two_mode="shadow" if shadow else "active",
@@ -640,6 +739,8 @@ def evaluate(args):
             explicit_settings["fresh_staged_counts"] = staged_counts
         if stage_three_unique_empty:
             explicit_settings["fresh_stage_three_unique_empty"] = True
+        if guard_plan:
+            explicit_settings["fresh_plan_guard"] = True
     elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
@@ -762,6 +863,11 @@ def main() -> None:
         "--audit-explicit-placement",
         action="store_true",
         help="Log physical slot pose and prior staging retention at specialist clear",
+    )
+    parser.add_argument(
+        "--fresh-plan-guard",
+        action="store_true",
+        help="Require the first two raw ACT commands to approach the goal upright and closed",
     )
     parser.add_argument(
         "--fresh-stage-two-min-height-m",
