@@ -145,7 +145,7 @@ def _parent_order(size, seed, shard_index, shard_count):
     return np.random.default_rng(seed).permutation(size)[shard_index::shard_count]
 
 
-def _settle(sim, parent, occupied, cube, slot, variant):
+def _settle_pose(sim, parent, occupied, cube, xy, rotation):
     _restore(sim, parent)
     if not np.array_equal(_integration(sim), parent.integration) or not np.array_equal(
         sim.state, parent.joint_history[-1]
@@ -161,14 +161,7 @@ def _settle(sim, parent, occupied, cube, slot, variant):
 
     joint = sim.cube_joints[cube]
     pos, vel = int(joint.qposadr[0]), int(joint.dofadr[0])
-    rotation = (
-        Rotation.from_rotvec([0, 0, GOAL_YAW[slot] + np.deg2rad(variant["yaw_relative_deg"])])
-        * FACE_ROTATIONS[variant["face"]]
-    )
-    sim.data.qpos[pos : pos + 3] = np.r_[
-        STAGING_CENTERS[slot] + variant["delta_xy_m"],
-        HALF_CUBE + 0.0005,
-    ]
+    sim.data.qpos[pos : pos + 3] = np.r_[xy, HALF_CUBE + 0.0005]
     sim.data.qpos[pos + 3 : pos + 7] = rotation.as_quat(scalar_first=True)
     sim.data.qvel[vel : vel + 6] = 0
     sim.data.qacc_warmstart[vel : vel + 6] = 0
@@ -203,12 +196,32 @@ def _settle(sim, parent, occupied, cube, slot, variant):
         return None, "settle_limit", None
     if staged_assignments(probe) != occupied:
         return None, "staged_mapping_changed_or_variant_already_correct", None
+    if sim.state[-1] < 0.28 or sim.data.site("pinch").xpos[2] < 0.055:
+        return None, "servo_not_clear_after_settle", None
+    start = replace(
+        parent,
+        integration=_integration(sim),
+        goal_hold=sim._hold,
+        joint_history=history.samples(),
+        step=parent.step + ticks,
+    )
+    return start, None, ticks
+
+
+def _settle(sim, parent, occupied, cube, slot, variant):
+    rotation = (
+        Rotation.from_rotvec([0, 0, GOAL_YAW[slot] + np.deg2rad(variant["yaw_relative_deg"])])
+        * FACE_ROTATIONS[variant["face"]]
+    )
+    start, refusal, ticks = _settle_pose(
+        sim, parent, occupied, cube, STAGING_CENTERS[slot] + variant["delta_xy_m"], rotation
+    )
+    if refusal is not None:
+        return None, refusal, None
     delta = sim.cube_positions - np.r_[STAGING_CENTERS[slot], HALF_CUBE]
     near = np.flatnonzero(np.linalg.norm(delta[:, :2], axis=1) <= NEAR_RADIUS_M).tolist()
     if near != [cube]:
         return None, "ambiguous_or_outside_slot", None
-    if sim.state[-1] < 0.28 or sim.data.site("pinch").xpos[2] < 0.055:
-        return None, "servo_not_clear_after_settle", None
     actual = {
         "settle_ticks": ticks,
         "delta_xyz_m": delta[cube].tolist(),
@@ -216,18 +229,7 @@ def _settle(sim, parent, occupied, cube, slot, variant):
             np.rad2deg((sim.goal_rotations[slot].inv() * sim.cube_rotations[cube]).magnitude())
         ),
     }
-    return (
-        replace(
-            parent,
-            integration=_integration(sim),
-            goal_hold=sim._hold,
-            joint_history=history.samples(),
-            step=parent.step + ticks,
-            event=OUTCOME,
-        ),
-        None,
-        actual,
-    )
+    return replace(start, event=OUTCOME), None, actual
 
 
 def collect(root, args):

@@ -35,6 +35,8 @@ class _TrialStop(RuntimeError):
 
 
 class _GuardedRepair:
+    tick_limit = WITNESS_STEPS
+
     def __init__(self, sim, cube, slot, occupied):
         super().__init__(sim)
         self.target = sim.data.ctrl[sim.actions].copy()
@@ -42,7 +44,7 @@ class _GuardedRepair:
         self.slot = slot
 
     def _step(self, action):
-        if len(self.action_log) >= WITNESS_STEPS:
+        if len(self.action_log) >= self.tick_limit:
             raise _TrialStop("servo_tick_limit")
         super()._step(action)
         self.score.observe()
