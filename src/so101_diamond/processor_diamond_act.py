@@ -11,7 +11,13 @@ from lerobot.processor.converters import batch_to_transition
 
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
-from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET, MacroTargets
+from .macro_targets import (
+    MACRO_COMMAND_MULTIPLIER,
+    MACRO_JOINT_TARGET,
+    MACRO_STAGING_APPROACH,
+    MACRO_TARGET,
+    MacroTargets,
+)
 from .motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
@@ -63,6 +69,10 @@ def _batch_with_training_labels(
                 complementary[MACRO_COMMAND_MULTIPLIER] = multiplier
             if joints is not None:
                 complementary[MACRO_JOINT_TARGET] = joints
+            if getattr(motion_targets, "goal_approaches", None) is not None:
+                complementary[MACRO_STAGING_APPROACH] = motion_targets.goal_approach_targets(
+                    indices
+                )
             if motion_history:
                 transition[TransitionKey.OBSERVATION][MOTION_HISTORY] = motion_targets.history(
                     indices
@@ -138,6 +148,7 @@ def _use_training_labels(preprocessor, config):
     if held_replan_weight != 1 and (config.motion_labels_path is None or active_phases is None):
         raise ValueError("Held replan weighting requires motion and active phase label files")
     if config.motion_labels_path is not None:
+        track_goal_approaches = bool(getattr(config, "desired_staging_anchor_loss_weight", 0))
         query_boundaries = getattr(config, "use_learned_query_boundaries", False)
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
         phase_motion_heads = getattr(config, "use_phase_motion_heads", False)
@@ -154,6 +165,7 @@ def _use_training_labels(preprocessor, config):
             or turn_frame_anchor
             or motion_phase_weights is not None
             or held_replan_weight != 1
+            or track_goal_approaches
         ):
             if active_phases is None:
                 raise ValueError("Spatial motion gates require aligned active phase labels")
@@ -173,6 +185,7 @@ def _use_training_labels(preprocessor, config):
             recovery_weight=getattr(config, "recovery_macro_weight", 1.0),
             motion_phase_weights=motion_phase_weights,
             held_replan_boundary_weight=held_replan_weight,
+            track_goal_approaches=track_goal_approaches,
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

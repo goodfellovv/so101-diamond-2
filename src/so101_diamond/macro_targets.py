@@ -24,6 +24,7 @@ from .waypoint_labels import TaskPhase
 MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
+MACRO_STAGING_APPROACH = "diamond.staging_approach"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -36,12 +37,12 @@ MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
 
 
-def _held_replan_boundaries(kind, episode, roles, targets, steps):
-    """Identify the teacher's closed-jaw refinements, descent, and opening."""
-    boundaries = np.zeros(len(kind), dtype=np.bool_)
+def _held_placement_starts(kind, episode, roles, targets, steps):
+    """Locate complete, confirmed held-placement motion sequences."""
+    starts = []
     pattern = (0, 0, 1, 0, 1, 1)  # Carry, refine, descend, open, escape, retract.
     if len(kind) < len(pattern):
-        return boundaries
+        return starts
     windows = np.lib.stride_tricks.sliding_window_view(kind, len(pattern))
     for first in np.flatnonzero((windows == pattern).all(axis=1)):
         last = first + len(pattern) - 1
@@ -58,7 +59,15 @@ def _held_replan_boundaries(kind, episode, roles, targets, steps):
             and jaw[3] - jaw[1] >= 0.06
             and np.all(np.diff(height_m) < -0.005)
         ):
-            boundaries[first + 1 : first + 4] = True
+            starts.append(first)
+    return starts
+
+
+def _held_replan_boundaries(kind, episode, roles, targets, steps):
+    """Identify the teacher's closed-jaw refinements, descent, and opening."""
+    boundaries = np.zeros(len(kind), dtype=np.bool_)
+    for first in _held_placement_starts(kind, episode, roles, targets, steps):
+        boundaries[first + 1 : first + 4] = True
     return boundaries
 
 
@@ -80,6 +89,7 @@ class MacroTargets:
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
         held_replan_boundary_weight: float = 1.0,
+        track_goal_approaches: bool = False,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -164,6 +174,8 @@ class MacroTargets:
             raise ValueError("Motion phase weights require aligned active phase labels")
         if held_replan_boundary_weight != 1 and (active_phases is None or not spatial):
             raise ValueError("Held replan weighting requires aligned spatial PLACE labels")
+        if track_goal_approaches and (active_phases is None or not spatial):
+            raise ValueError("Goal anchor supervision requires aligned spatial PLACE labels")
         if active_phases is not None:
             if active_phases.shape != (len(self), 2):
                 raise ValueError("Motion supervision requires one active cube/phase pair per frame")
@@ -193,6 +205,14 @@ class MacroTargets:
             logging.getLogger(__name__).info(
                 "Weighted %d exact held placement boundaries out of %d frames", total, len(self)
             )
+        self.goal_approaches = None
+        if track_goal_approaches:
+            starts = _held_placement_starts(kind, self.episode, roles, self.targets, steps)
+            if not starts:
+                raise ValueError("No complete held-placement approaches found for goal anchors")
+            self.goal_approaches = np.zeros(n, dtype=np.bool_)
+            for first in starts:
+                self.goal_approaches[first : first + 2] = True
         if self.learned_query_boundaries:
             boundaries = np.ones(n, dtype=np.float32)
             boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
@@ -218,10 +238,7 @@ class MacroTargets:
         target, _, _ = self.supervision(indices)
         return target
 
-    def supervision(
-        self, indices: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        frames = indices.numpy()
+    def _motion_rows(self, frames: np.ndarray):
         if np.any(frames < 0) or np.any(frames >= len(self)):
             raise ValueError("Motion supervision received an out-of-range frame index")
         current = np.searchsorted(self.stop, frames, side="right")
@@ -230,6 +247,17 @@ class MacroTargets:
         valid = (next_motion < len(self.targets)) & (
             self.episode[rows] == self.episode[current, None]
         )
+        return current, rows, valid
+
+    def goal_approach_targets(self, indices: torch.Tensor) -> torch.Tensor:
+        _, rows, valid = self._motion_rows(indices.numpy())
+        return torch.from_numpy(self.goal_approaches[rows] & valid)
+
+    def supervision(
+        self, indices: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        frames = indices.numpy()
+        current, rows, valid = self._motion_rows(frames)
         target = self.targets[rows]
         elapsed = frames - self.start[current]
         target[:, 0, 17] = np.log1p(np.maximum(0, self.steps[current] - elapsed))

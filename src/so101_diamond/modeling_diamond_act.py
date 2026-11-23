@@ -22,6 +22,7 @@ from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
     MACRO_JOINT_TARGET,
+    MACRO_STAGING_APPROACH,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
     TURN_MOTION_ROLE,
@@ -57,6 +58,8 @@ from .world_cardinal_yaw import (
     apply_world_cardinal_yaw,
     world_cardinal_yaw_loss,
 )
+
+DESIRED_ANCHOR_LOGIT_SCALE = 16.0
 
 
 class CubePoseEncoder(nn.Module):
@@ -278,6 +281,10 @@ class DiamondACTPolicy(ACTPolicy):
         if config.use_desired_staging_slot:
             self.desired_staging_slot_embedding = nn.Embedding(CUBE_COUNT, geometry_size)
             nn.init.zeros_(self.desired_staging_slot_embedding.weight)
+        self.desired_staging_anchor_bias = None
+        if config.desired_staging_anchor_loss_weight:
+            self.desired_staging_anchor_bias = nn.Embedding(CUBE_COUNT, CUBE_COUNT)
+            nn.init.zeros_(self.desired_staging_anchor_bias.weight)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -505,15 +512,45 @@ class DiamondACTPolicy(ACTPolicy):
             command, role_logits = _select_phase_motion(command, roles)
         raw_orientation = command[..., 11:17]
         anchor_loss = command.new_zeros(())
+        goal_anchor_stats = {}
         placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
             command, scores, anchors, headings = self.motion_anchors.resolve(
-                command, poses, pinch, pinch_frame=frame
+                command, poses, pinch, pinch_frame=frame, staging_bias=self._staging_bias(batch)
             )
             nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
+            supported = None
+            if self.desired_staging_anchor_bias is not None:
+                approach = batch.get(MACRO_STAGING_APPROACH)
+                if (
+                    approach is None
+                    or approach.shape != nearest.shape
+                    or approach.dtype != torch.bool
+                ):
+                    raise ValueError("Goal anchors require aligned held approach supervision")
+                stage = self.motion_anchors.staging_anchor_slice
+                points = anchors[:, stage].detach().float()
+                distance, closest = torch.cdist(target[..., 8:10].float(), points).min(-1)
+                slots = batch[DESIRED_STAGING_SLOT].long()[:, None]
+                # A local residual must be smaller than half the narrowest slot separation.
+                radius = torch.pdist(points[0]).min() / 2
+                supported = approach & (closest == slots) & (distance <= radius)
+                nearest = torch.where(supported, stage.start + slots, nearest)
             ref = F.cross_entropy(scores.transpose(1, 2), nearest, reduction="none")
             anchor_loss = (ref * command_weight).sum() / command_count
+            if supported is not None:
+                goal_weight = command_weight * supported
+                goal_count = goal_weight.sum()
+                goal_count = torch.where(goal_count > 0, goal_count, 1.0)
+                goal_loss = (ref * goal_weight).sum() / goal_count
+                goal_anchor_stats = {
+                    "desired_staging_anchor_loss": goal_loss.detach().item(),
+                    "desired_staging_anchor_examples": (goal_weight > 0).sum().item(),
+                    "desired_staging_anchor_accuracy": (
+                        ((scores.argmax(-1) == nearest) * goal_weight).sum() / goal_count
+                    ).item(),
+                }
             if self.config.use_held_placement_yaw_anchor:
                 gate_loss, residual_loss = placement_yaw_losses(command, target, anchors, headings)
                 command, placement_active = apply_placement_yaw(
@@ -555,6 +592,8 @@ class DiamondACTPolicy(ACTPolicy):
         ).sum() / command_count
         if self.motion_anchors is not None:
             loss = command_loss + 0.15 * anchor_loss
+            if supported is not None:
+                loss = loss + self.config.desired_staging_anchor_loss_weight * goal_loss
         else:
             pinch_loss = self.pinch_kinematics.loss(
                 command[..., 2:8], target[..., 2:8], joint & (weight > 0)
@@ -566,6 +605,7 @@ class DiamondACTPolicy(ACTPolicy):
                 ((command[..., :2].argmax(-1) == kind) * weight).sum() / count
             ).item(),
         }
+        stats.update(goal_anchor_stats)
         if self.config.use_joint_target_head:
             expected_joints = batch.get(MACRO_JOINT_TARGET)
             if expected_joints is None or expected_joints.shape != joint_targets.shape:
@@ -640,6 +680,12 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_grasp_frame_loss"] = grasp_loss.detach().item()
         return loss, stats
 
+    def _staging_bias(self, batch: dict[str, Tensor]) -> Tensor | None:
+        if self.desired_staging_anchor_bias is None:
+            return None
+        slots = batch[DESIRED_STAGING_SLOT].long()
+        return DESIRED_ANCHOR_LOGIT_SCALE * self.desired_staging_anchor_bias(slots)
+
     def predict_motion_chunk(self, batch: dict[str, Tensor]) -> Tensor:
         output, _ = self.predict_motion_chunk_with_poses(batch)
         return output
@@ -682,7 +728,7 @@ class DiamondACTPolicy(ACTPolicy):
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
             output, scores, anchors, headings = self.motion_anchors.resolve(
-                output, poses, pinch, pinch_frame=frame
+                output, poses, pinch, pinch_frame=frame, staging_bias=self._staging_bias(batch)
             )
             if self.config.use_held_placement_yaw_anchor:
                 output, placement_active = apply_placement_yaw(

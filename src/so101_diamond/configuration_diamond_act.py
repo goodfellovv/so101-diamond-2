@@ -36,6 +36,7 @@ class DiamondACTConfig(ACTConfig):
     use_spatial_motions: bool = False
     use_desired_staging_slot: bool = False
     desired_staging_slot_path: str | None = None
+    desired_staging_anchor_loss_weight: float = 0.0
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -113,6 +114,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Spatial motions require a motion chunk policy")
         if self.use_desired_staging_slot and not self.use_spatial_motions:
             raise ValueError("A desired staging slot requires spatial motions")
+        if not 0 <= self.desired_staging_anchor_loss_weight < math.inf:
+            raise ValueError("Desired staging anchor loss weight must be finite and nonnegative")
+        if self.desired_staging_anchor_loss_weight and not self.use_desired_staging_slot:
+            raise ValueError("Desired staging anchor supervision requires explicit slots")
         if self.desired_staging_slot_path and (
             not self.use_desired_staging_slot or not self.motion_labels_path
         ):
