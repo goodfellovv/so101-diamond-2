@@ -21,8 +21,8 @@ from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.learning import _load_act, seeds
 from so101_diamond.motion import CartesianLine, JointMove, MotionFailure, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
-from so101_diamond.scene import TURN_XY
-from so101_diamond.sim import PLACEMENT_DOMAINS
+from so101_diamond.scene import CUBE_COUNT, TURN_XY
+from so101_diamond.sim import HOLD_STEPS, PLACEMENT_DOMAINS
 from so101_diamond.waypoint_labels import TaskPhase
 
 JAW_OPEN = macro.STAGED_RELEASE_MIN_JAW_RAD
@@ -32,9 +32,20 @@ REPAIR_TICKS = 320
 STAGE_THREE_TICKS = 480
 HELD_STAGE_THREE_TICKS = 160
 STAGE_THREE_TASKS = ("stage-three", "stage-three-held")
+SECOND_STALL_TASK = "second-stall-escape"
+SECOND_STALL_ACTOR = "stall_broad"
 REPAIR_CADENCE = 6
 STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
+
+
+def _second_stall_timeout(intervals):
+    matches = [
+        interval
+        for interval in intervals
+        if interval["trigger"] == "stalled" and interval["reason"] == "timeout"
+    ]
+    return matches[1] if len(matches) >= 2 else None
 
 
 def _array_hash(digest, value):
@@ -176,6 +187,8 @@ class _PilotRollout(macro._MacroRollout):
         self.held_arm = None
         self.hold_checks = []
         self.initial_primary = None
+        self.stall_face = self.stall_check = None
+        self.stall_scores = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -191,7 +204,7 @@ class _PilotRollout(macro._MacroRollout):
         return self.held_arm is not None and self.held_arm["status"] == "waiting"
 
     def _track_open(self, command):
-        if self.gate is None or self.entry is not None:
+        if self.gate is None or self.entry is not None or self.task == SECOND_STALL_TASK:
             return
         old = self.last_command[-1]
         jaw = np.clip(command[-1], *self.sim.limits[-1])
@@ -451,6 +464,91 @@ class _PilotRollout(macro._MacroRollout):
             )
             self.repair = None
 
+    def _consider_second_stall(self, observation, selected):
+        if self.stall_check is not None:
+            return
+        recovery = self.assembly_recovery_routing
+        timeout = _second_stall_timeout(recovery.intervals)
+        if timeout is None:
+            return
+        event = self.stall_check = {
+            "query_tick": self.steps,
+            "timeout": timeout.copy(),
+            "native_actor": selected,
+            "jaw_rad": float(observation[STATE][-1]),
+            "native_peak_staged": recovery.peak_staged,
+            "actuators_before": self.controls.hexdigest(),
+        }
+        if self.steps != timeout["end_step"] or selected != "q":
+            event["status"] = "native_priority_or_no_fresh_q"
+        elif self.stall_face is None or self.stall_face["actor"] != "broad":
+            event["status"] = "no_confident_non_down"
+        elif recovery.peak_staged != 0:
+            event["status"] = "native_staging_seen"
+        elif not event["jaw_rad"] >= JAW_OPEN:
+            event["status"] = "jaw_not_open"
+        else:
+            held, height, slots, _, _ = self.gate.read(observation)
+            event.update(
+                p_held=held if math.isfinite(held) else None,
+                pinch_z_m=height if math.isfinite(height) else None,
+                slot_probabilities=slots.tolist() if np.isfinite(slots).all() else None,
+            )
+            if not height >= CLEAR_HEIGHT:
+                event["status"] = "pinch_not_high"
+            elif not 0 <= held <= 0.20:
+                event["status"] = "held_or_unknown"
+            elif _known_slots(slots) != frozenset():
+                event["status"] = "staging_present_or_unknown"
+            else:
+                event["status"] = "activated" if self.mode == "active" else "shadow"
+                if self.mode == "active":
+                    self.entry = event.copy()
+                    self.repair = {"deadline": self.steps + REPAIR_TICKS}
+                    self.actor[0].reset()
+                self._start_stall_score()
+
+    def _start_stall_score(self):
+        from so101_diamond.expert import Expert
+        from so101_diamond.held_placement_eval import _cube_contacts, _PlacementScore
+        from so101_diamond.partial_demo import staged_assignments
+
+        probe = Expert(self.sim)
+        supported, touched = _cube_contacts(self.sim)
+        occupied = {
+            slot: cube
+            for slot, cube in staged_assignments(probe).items()
+            if self.sim.cubes[cube] in supported and self.sim.cubes[cube] not in touched
+        }
+        self.stall_check.update(
+            scoring={
+                "initial_strict_stages": sorted(occupied),
+                "first_strict_seat": None,
+                "prior_disturbed": False,
+                "ticks": 0,
+            }
+        )
+        self.stall_scores = [
+            _PlacementScore(probe, cube, occupied)
+            for cube in range(CUBE_COUNT)
+            if cube not in occupied.values()
+        ]
+
+    def _step_success(self, assembly_succeeded):
+        success = super()._step_success(assembly_succeeded)
+        if self.stall_scores is not None:
+            elapsed = self.steps - self.stall_check["query_tick"]
+            if elapsed > REPAIR_TICKS:
+                self.stall_scores = None
+            else:
+                record = self.stall_check["scoring"]
+                record["ticks"] = elapsed
+                for score in self.stall_scores:
+                    if score.observe() and record["first_strict_seat"] is None:
+                        record["first_strict_seat"] = {"tick": self.steps, "slot": score.slot}
+                    record["prior_disturbed"] |= score.disturbed
+        return success
+
     def _repair_commands(self, observation):
         from so101_diamond.motion_context import DESIRED_STAGING_SLOT
 
@@ -489,7 +587,7 @@ class _PilotRollout(macro._MacroRollout):
             raise
 
     def _record_recovery_motion(self, *, rejected):
-        if self.repair is None:
+        if self.repair is None or self.task == SECOND_STALL_TASK:
             return super()._record_recovery_motion(rejected=rejected)
         self.repair_rejections += int(rejected)
 
@@ -514,6 +612,11 @@ class _PilotRollout(macro._MacroRollout):
             }
             if self.initial_primary is not None:
                 result["initial_face_selection"] = self.initial_primary
+            if self.task == SECOND_STALL_TASK and self.gate is not None:
+                result["repair_pilot"]["second_stall"] = {
+                    "initial_face": self.stall_face,
+                    "check": self.stall_check,
+                }
         return result
 
 
@@ -556,6 +659,16 @@ def _run_b1(args, factory, gate, repair, alternate=None):
             output = base_predict(policy, preprocess, observations, count, **kwargs)
         record(policy, observations, output)
         if (
+            current.task == SECOND_STALL_TASK
+            and current.gate is not None
+            and current.steps == 0
+            and current.stall_face is None
+            and policies[id(policy)] == "q"
+        ):
+            current.stall_face = choose_initial_primary(
+                output[1][0] if output[1] is not None else None
+            )
+        if (
             alternate is not None
             and current.initial_primary is None
             and policies[id(policy)] == "q"
@@ -573,7 +686,7 @@ def _run_b1(args, factory, gate, repair, alternate=None):
             actor = alternate
         output = base_primary(rollout, actor, commands, estimate, count, compressing=compressing)
         trace["selected"] = policies[id(actor[0])]
-        if rollout.gate is not None and not compressing:
+        if rollout.gate is not None and not compressing and rollout.task != SECOND_STALL_TASK:
             rollout._consider(observation)
             if rollout.task == "stage-three-held":
                 rollout._consider_held(observation, phase_logits)
@@ -593,6 +706,11 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                     raise ValueError(
                         "Repair requires the verified incumbent joint-fallback setting"
                     )
+                if rollout.task == SECOND_STALL_TASK and any(
+                    getattr(actor[0].config, name, False) != getattr(repair[0].config, name, False)
+                    for name in ("use_joint_target_head", "use_learned_query_boundaries")
+                ):
+                    raise ValueError("The stall checkpoint must match incumbent motion controls")
             if (
                 gate is not None
                 and rollout.task == "stage-three-held"
@@ -634,7 +752,9 @@ def _run_b1(args, factory, gate, repair, alternate=None):
             if actors.get(name) is not None:
                 policies[id(actors[name][0])] = name
         if repair is not None:
-            policies[id(repair[0])] = "repair"
+            policies[id(repair[0])] = (
+                SECOND_STALL_ACTOR if rollout.task == SECOND_STALL_TASK else "repair"
+            )
         trace = {
             "tick": rollout.steps,
             "actuators_before": rollout.controls.hexdigest(),
@@ -659,12 +779,20 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                 rollout.dry_queries = rollout.dry_queries + 1 if same_tick else 0
                 if rollout.dry_queries >= 32:
                     rollout._finish_repair("zero_tick_query_stall")
-        if rollout.repair is not None:
+        if rollout.repair is not None and rollout.task != SECOND_STALL_TASK:
             trace["selected"] = "repair"
             output = rollout._repair_commands(observation)
         else:
             output = base_handoff(rollout, observations, actor, *positional, **actors)
         trace.setdefault("selected", trace["calls"][-1]["actor"])
+        if rollout.task == SECOND_STALL_TASK and rollout.gate is not None:
+            rollout._consider_second_stall(observation, trace["selected"])
+            if rollout.repair is not None:
+                if trace["selected"] == "q":
+                    output = macro._predict_macros(*repair, observations, REPAIR_CADENCE)
+                    trace["selected"] = SECOND_STALL_ACTOR
+                else:
+                    rollout._finish_repair(f"native_{trace['selected']}")
         if rollout.compression_pending is not None:
             event = rollout.compression_pending
             rollout.compression_pending = None
@@ -681,7 +809,7 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                 output = macro._predict_specialist(
                     rollout, observations, actors["staged"], actors["staged_motions_per_query"]
                 )
-        if trace["selected"] not in ("q", "broad", "repair"):
+        if trace["selected"] not in ("q", "broad", "repair", SECOND_STALL_ACTOR):
             rollout._expire("native_specialist_selected")
             if rollout._awaiting_held():
                 rollout.held_arm.update(status="native_specialist_selected", end_tick=rollout.steps)
@@ -735,16 +863,18 @@ def _evaluate(args):
     gate = repair = None
     if args.mode != "off" or args.stock_compression != "off":
         gate = _Gate(factory, args.seating_checkpoint, args.device)
-    actor_checkpoint = (
-        args.next_slot_checkpoint if args.task in STAGE_THREE_TASKS else args.repair_checkpoint
-    )
+    actor_checkpoint = args.repair_checkpoint
+    if args.task in STAGE_THREE_TASKS:
+        actor_checkpoint = args.next_slot_checkpoint
+    elif args.task == SECOND_STALL_TASK:
+        actor_checkpoint = args.second_stall_checkpoint
     if args.mode != "off" and actor_checkpoint is not None:
         repair = _load_act(str(actor_checkpoint), args.device)[:2]
         if (
-            not repair[0].config.use_desired_staging_slot
+            repair[0].config.use_desired_staging_slot != (args.task != SECOND_STALL_TASK)
             or repair[0].config.chunk_size < REPAIR_CADENCE
         ):
-            raise ValueError("Expected desired-slot repair ACT with the validated cadence")
+            raise ValueError("Expected ACT with the configured goal input and motion cadence")
     alternate = None
     if args.initial_non_down_checkpoint is not None:
         alternate = _load_act(str(args.initial_non_down_checkpoint), args.device)[:2]
@@ -795,10 +925,88 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
         or baseline["actuators_before"] != marker["actuators_before"]
         or not first["calls"]
         or first["calls"][-1]["actor"] != actor
-        or (actor == "staged" and first["calls"][-1]["input"] != first["observation"])
+        or (
+            actor in ("staged", SECOND_STALL_ACTOR)
+            and first["calls"][-1]["input"] != first["observation"]
+        )
         or baseline["calls"] != first["calls"][:-1]
     ):
         raise ValueError(f"Intervention changed the native prefix at seed {seed}")
+
+
+def _verify_stall_receipt(original, branch, counts):
+    stock, tested = (episode["repair_pilot"] for episode in (original, branch))
+    receipt = tested["second_stall"]
+    face = receipt["initial_face"]
+    poses = face["q_pose_rows"]
+    poses = np.asarray(poses, dtype=np.float32) if poses is not None else None
+    q_first = stock["queries"][0]
+    if face != choose_initial_primary(poses) or (
+        poses is not None and q_first["calls"][0]["outputs"][1] != _digest(poses[None])
+    ):
+        raise ValueError(f"Initial stall observer differs at seed {original['seed']}")
+    event = receipt["check"]
+    expected = _second_stall_timeout(original["assembly_recovery_intervals"])
+    if event is None:
+        if expected is not None:
+            raise ValueError(f"Missing second stalled timeout at seed {original['seed']}")
+        counts["no_second_timeout"] += 1
+        return
+    tick = event["query_tick"]
+    if event["timeout"] != expected or not any(
+        (row["tick"], row["selected"], row["actuators_before"])
+        == (tick, event["native_actor"], event["actuators_before"])
+        for row in stock["queries"]
+    ):
+        raise ValueError(f"Unmatched native second timeout at seed {original['seed']}")
+    counts[event["status"]] += 1
+    scoring = event.get("scoring")
+    entry = tested["entry"]
+    if (entry is not None) != (event["status"] == "activated") or (
+        entry and tick != entry["query_tick"]
+    ):
+        raise ValueError(f"Stall dispatch and admission disagree at seed {original['seed']}")
+    if entry and any(
+        not tick <= query["tick"] < tick + REPAIR_TICKS
+        or [call["actor"] for call in query["calls"]] != ["q", SECOND_STALL_ACTOR]
+        or query["calls"][-1]["input"] != query["observation"]
+        for query in tested["queries"]
+        if query["selected"] == SECOND_STALL_ACTOR
+    ):
+        raise ValueError(f"Invalid broad ACT dispatch at seed {original['seed']}")
+    if event["status"] not in ("activated", "shadow"):
+        return
+    if (
+        tick != expected["end_step"]
+        or event["native_actor"] != "q"
+        or face["actor"] != "broad"
+        or event["native_peak_staged"] != 0
+        or event["jaw_rad"] < JAW_OPEN
+        or event["p_held"] is None
+        or not 0 <= event["p_held"] <= 0.20
+        or event["pinch_z_m"] is None
+        or event["pinch_z_m"] < CLEAR_HEIGHT
+        or event["slot_probabilities"] is None
+        or _known_slots(np.asarray(event["slot_probabilities"])) != frozenset()
+        or scoring["ticks"] != min(REPAIR_TICKS, branch["steps"] - tick)
+    ):
+        raise ValueError(f"Invalid eligible stall window at seed {original['seed']}")
+    seat = scoring["first_strict_seat"]
+    if seat is not None and not tick + HOLD_STEPS <= seat["tick"] <= tick + scoring["ticks"]:
+        raise ValueError(f"Strict seat outside the scoring window at seed {original['seed']}")
+    counts["strict_seat_by_320"] += seat is not None
+    counts["physical_initial_stage"] += bool(scoring["initial_strict_stages"])
+    if old := stock.get("second_stall"):
+        old_event = old["check"]
+        if {k: v for k, v in old_event.items() if k not in ("status", "scoring")} != {
+            k: v for k, v in event.items() if k not in ("status", "scoring")
+        }:
+            raise ValueError(f"Shadow and active stall gates differ at seed {original['seed']}")
+        had_seat = old_event["scoring"]["first_strict_seat"] is not None
+        counts.update(
+            strict_seat_gains=seat is not None and not had_seat,
+            strict_seat_losses=had_seat and seat is None,
+        )
 
 
 def _verify(reference, candidate):
@@ -828,7 +1036,14 @@ def _verify(reference, candidate):
         )
     )
     native_reference = before["mode"] == "off" and before.get("stock_compression", "off") == "off"
-    if not (compression_pair or native_reference) or any(
+    second_stall = after.get("task") == SECOND_STALL_TASK and after["mode"] != "off"
+    stall_pair = (
+        second_stall
+        and before.get("task") == SECOND_STALL_TASK
+        and before["mode"] == "abstain"
+        and after["mode"] == "active"
+    )
+    if not (compression_pair or native_reference or stall_pair) or any(
         before[key] != after[key] for key in config
     ):
         raise ValueError(
@@ -842,6 +1057,12 @@ def _verify(reference, candidate):
     gained = lost = activated = baseline_successes = successes = 0
     compressed = shadow = arms = 0
     hold_checks = Counter()
+    stall_counts = Counter()
+    ignored = {"repair_pilot"}
+    if second_stall and (audit := before.get("staged_grasps")) is not None:
+        if audit["protection"] or not audit["audit"] or audit["vetoes"]:
+            raise ValueError("Second-stall reference must use observational staged grasp audit")
+        ignored.update(("first_staged_grasp_candidate_step", "staged_grasps"))
     coverage = {
         name: {"episodes": 0, "candidate_seeds": 0}
         for name in ("full_success", "failed_peak_three", "failed_other")
@@ -851,6 +1072,8 @@ def _verify(reference, candidate):
             raise ValueError("Reset identities differ")
         stock, tested = (episode["repair_pilot"] for episode in (original, branch))
         entry = tested["entry"]
+        if second_stall:
+            _verify_stall_receipt(original, branch, stall_counts)
         if held_stage_three:
             arms += tested.get("held_arm") is not None
             hold_checks.update(tested.get("hold_counts", {}))
@@ -889,7 +1112,11 @@ def _verify(reference, candidate):
             if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= limit:
                 raise ValueError(f"Illegal repair at seed {original['seed']}")
             activated += 1
-        if not compression_pair and entry is not None:
+        if second_stall and entry is not None:
+            _verify_prefix(
+                stock, tested, entry, SECOND_STALL_ACTOR, SECOND_STALL_ACTOR, original["seed"]
+            )
+        elif not compression_pair and entry is not None:
             _verify_prefix(stock, tested, entry, "repair", "repair", original["seed"])
         elif latch is not None:
             _verify_prefix(stock, tested, latch, "observed_compression", "staged", original["seed"])
@@ -898,8 +1125,9 @@ def _verify(reference, candidate):
                 stock["actuator_sha256"] != tested["actuator_sha256"]
                 or stock["queries"] != tested["queries"]
                 or any(
-                    value != branch[key] for key, value in original.items() if key != "repair_pilot"
+                    value != branch[key] for key, value in original.items() if key not in ignored
                 )
+                or (second_stall and original.keys() - ignored != branch.keys() - ignored)
             ):
                 raise ValueError(f"Unactivated episode diverged at seed {original['seed']}")
         gained += int(branch["success"] and not original["success"])
@@ -918,6 +1146,7 @@ def _verify(reference, candidate):
                 "gains": gained,
                 "losses": lost,
                 **({"stage_three_coverage": coverage} if stage_three else {}),
+                **({"second_stall": dict(stall_counts)} if second_stall else {}),
                 **(
                     {"held_arms": arms, "hold_counts": dict(hold_checks)}
                     if held_stage_three
@@ -934,12 +1163,15 @@ def main():
     evaluate = modes.add_parser("evaluate")
     evaluate.add_argument("bundle", type=Path)
     evaluate.add_argument("--mode", choices=("off", "abstain", "active"), default="off")
-    evaluate.add_argument("--task", choices=("repair", *STAGE_THREE_TASKS), default="repair")
+    evaluate.add_argument(
+        "--task", choices=("repair", *STAGE_THREE_TASKS, SECOND_STALL_TASK), default="repair"
+    )
     evaluate.add_argument("--stage-three-ticks", type=int, default=STAGE_THREE_TICKS)
     evaluate.add_argument("--stage-three-held-ticks", type=int, default=HELD_STAGE_THREE_TICKS)
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--initial-non-down-checkpoint", type=Path)
+    evaluate.add_argument("--second-stall-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -981,7 +1213,12 @@ def main():
             args.mode != "off" or args.seating_checkpoint is None
         ):
             parser.error("Stock compression requires --mode off and the fixed seating observer")
-        if args.task in STAGE_THREE_TASKS:
+        if args.task == SECOND_STALL_TASK:
+            if args.stock_compression != "off":
+                parser.error("The second-stall trial uses native compression")
+            if args.mode == "active" and args.second_stall_checkpoint is None:
+                parser.error("Active second-stall escape requires --second-stall-checkpoint")
+        elif args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
             if args.mode == "active" and args.next_slot_checkpoint is None:
