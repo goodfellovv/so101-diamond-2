@@ -1,7 +1,7 @@
 """Score instructed ACT placement on every verified goal of exact held validation starts."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +19,9 @@ from so101_diamond.recovery import _integration, _restore
 from so101_diamond.sim import HOLD_STEPS, DiamondSim
 
 
-def _rollout(sim, fixture, probe, row, actor, args, *, desired_slot=None):
+def _rollout(
+    sim, fixture, probe, row, actor, args, *, desired_slot=None, motion_adjustment=None
+):
     start = fixture.start
     _restore(sim, start)
     if not np.array_equal(_integration(sim), start.integration) or not np.array_equal(
@@ -44,6 +46,7 @@ def _rollout(sim, fixture, probe, row, actor, args, *, desired_slot=None):
         row["group"],
         args,
         desired_slot=desired_slot,
+        motion_adjustment=motion_adjustment,
     )
     return result | {
         "any_verified_release": result["success"],
@@ -51,13 +54,30 @@ def _rollout(sim, fixture, probe, row, actor, args, *, desired_slot=None):
     }
 
 
-def _evaluate_fixture(sim, manifest, row, baseline, conditioned, args):
+def _evaluate_fixture(sim, manifest, row, baseline, conditioned, args, estimate_yaw=None):
     fixture, probe = _restore_fixture(sim, manifest, row)
+    relative_heading, yaw_report = None, None
+    if estimate_yaw is not None:
+        from held_carried_goal_yaw import FrozenGoalYaw
+
+        relative_heading, yaw_report = estimate_yaw(sim.observe())
     slot_status, teacher_outcomes = all_slots(sim, fixture, probe)
     control = _rollout(sim, fixture, probe, row, baseline, args)
     goals = []
     for slot in np.flatnonzero(slot_status == 1).tolist():
         result = _rollout(sim, fixture, probe, row, conditioned, args, desired_slot=slot)
+        yaw_trial = {}
+        if yaw_report is not None:
+            control_matched = result["any_verified_release"] and result["released_slot"] == slot
+            yaw_trial["yaw_control"] = result | {"success": control_matched}
+            adjustment = None
+            if relative_heading is not None:
+                adjustment = FrozenGoalYaw(relative_heading, slot)
+                result = _rollout(
+                    sim, fixture, probe, row, conditioned, args,
+                    desired_slot=slot, motion_adjustment=adjustment,
+                )
+            yaw_trial["yaw_modified_commands"] = adjustment.modified_commands if adjustment else 0
         matched = result["any_verified_release"] and result["released_slot"] == slot
         goals.append(
             {
@@ -66,6 +86,7 @@ def _evaluate_fixture(sim, manifest, row, baseline, conditioned, args):
                 and control["released_slot"] == slot,
                 "conditioned_matched_goal": matched,
                 "conditioned": result | {"success": matched},
+                **yaw_trial,
             }
         )
     return {
@@ -74,6 +95,7 @@ def _evaluate_fixture(sim, manifest, row, baseline, conditioned, args):
         "teacher_slots": teacher_outcomes,
         "baseline": control,
         "goals": goals,
+        **({"carried_goal_yaw": yaw_report} if yaw_report is not None else {}),
     }
 
 
@@ -102,7 +124,7 @@ def _goal_totals(goals):
 def _summarize(cases):
     goals = [goal for case in cases for goal in case["goals"]]
     multi = [case["goals"] for case in cases if len(case["goals"]) >= 2]
-    return {
+    summary = {
         "fixtures": len(cases),
         "fixtures_with_verified_goals": sum(bool(case["goals"]) for case in cases),
         "baseline_free_release": _rate([case["baseline"] for case in cases])
@@ -123,6 +145,33 @@ def _summarize(cases):
             **_goal_totals([goal for case in multi for goal in case]),
         },
     }
+    if cases and "carried_goal_yaw" in cases[0]:
+        summary["carried_goal_yaw"] = _yaw_totals(cases, goals)
+    return summary
+
+
+def _yaw_totals(cases, goals):
+    statuses = Counter(case["carried_goal_yaw"]["status"] for case in cases)
+    return {
+        "fixture_statuses": dict(statuses),
+        "active_fixtures": statuses["active"],
+        "abstained_fixtures": len(cases) - statuses["active"],
+        "active_goals": sum(
+            len(case["goals"]) for case in cases if case["carried_goal_yaw"]["status"] == "active"
+        ),
+        "goals_with_modified_commands": sum(goal["yaw_modified_commands"] > 0 for goal in goals),
+        "modified_commands": sum(goal["yaw_modified_commands"] for goal in goals),
+        "control_matches": sum(goal["yaw_control"]["success"] for goal in goals),
+        "candidate_matches": sum(goal["conditioned_matched_goal"] for goal in goals),
+        "gains": sum(
+            goal["conditioned_matched_goal"] and not goal["yaw_control"]["success"]
+            for goal in goals
+        ),
+        "losses": sum(
+            goal["yaw_control"]["success"] and not goal["conditioned_matched_goal"]
+            for goal in goals
+        ),
+    }
 
 
 def main():
@@ -132,6 +181,7 @@ def main():
     parser.add_argument("fixtures", nargs="+", type=Path)
     parser.add_argument("--allow-incomplete-fixtures", action="store_true")
     parser.add_argument("--limit", type=int, help="cap validation fixtures for a smoke test")
+    parser.add_argument("--carried-goal-yaw-checkpoint", type=Path)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     parser.set_defaults(
@@ -164,10 +214,30 @@ def main():
     ):
         parser.error("Expected an unconditioned baseline and a desired-slot candidate")
 
+    estimate_yaw = None
+    yaw_settings = {}
+    if args.carried_goal_yaw_checkpoint is not None:
+        from held_carried_goal_yaw import (
+            HELD_CONFIDENCE,
+            MIN_UP_ALIGNMENT,
+            ORIENTATION_CONFIDENCE,
+            STAGING_RADIUS_M,
+            load_estimator,
+        )
+
+        estimate_yaw = load_estimator(args.carried_goal_yaw_checkpoint, args.device)
+        yaw_settings["carried_goal_yaw_settings"] = {
+            "checkpoint": str(args.carried_goal_yaw_checkpoint),
+            "held_confidence": HELD_CONFIDENCE,
+            "orientation_confidence": ORIENTATION_CONFIDENCE,
+            "upright_alignment": MIN_UP_ALIGNMENT,
+            "staging_radius_m": STAGING_RADIUS_M,
+        }
+
     episodes, strata = [], defaultdict(list)
     with DiamondSim() as sim, torch.inference_mode():
         for manifest, row in fixtures:
-            case = _evaluate_fixture(sim, manifest, row, baseline, conditioned, args)
+            case = _evaluate_fixture(sim, manifest, row, baseline, conditioned, args, estimate_yaw)
             episodes.append(case)
             strata[f"{row['domain']}/{row['staged_cubes']}"].append(case)
             print(
@@ -188,6 +258,7 @@ def main():
             "motions_per_query": args.motions_per_query,
             "max_steps": args.max_steps,
             "release_hold_ticks": HOLD_STEPS,
+            **yaw_settings,
             "overall": _summarize(episodes),
             "strata": {name: _summarize(cases) for name, cases in strata.items()},
             "episodes": episodes,

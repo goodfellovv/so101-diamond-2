@@ -145,6 +145,15 @@ class _PlacementScore:
 
 
 class _PlacementRollout(_MacroRollout):
+    motion_adjustment = None
+
+    def _execute(self, prediction: np.ndarray) -> None:
+        if self.motion_adjustment is not None:
+            prediction = self.motion_adjustment(
+                prediction, self.sim.limits, self.limit - self.steps
+            )
+        super()._execute(prediction)
+
     def _step_success(self, _assembly_succeeded: bool) -> bool:
         success = self.placement_score.observe()
         if self.placement_score.disturbed:
@@ -153,7 +162,9 @@ class _PlacementRollout(_MacroRollout):
 
 
 def _run_case(
-    policy, preprocess, prefix, cube, occupied, seed, group, args, *, desired_slot=None
+    policy, preprocess, prefix, cube, occupied, seed, group, args, *,
+    desired_slot=None,
+    motion_adjustment=None,
 ) -> dict:
     config = policy.config
     sim = prefix.sim
@@ -171,6 +182,7 @@ def _run_case(
         recover_upward_line=args.recover_upward_line,
         recover_joint_target=args.recover_joint_target,
     )
+    rollout.motion_adjustment = motion_adjustment
     rollout.placement_score = score = _PlacementScore(prefix, cube, occupied)
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
     rollout.controller.target = rollout.last_command.copy()
