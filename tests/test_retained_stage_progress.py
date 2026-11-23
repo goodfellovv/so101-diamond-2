@@ -1,6 +1,7 @@
 """CPU tests of the train-only placement selector and both loss owners."""
 
 import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,6 +50,7 @@ def test_selector_requires_old_slot_identity_and_first_fifteen_stable_ticks(tool
         (1, 2, 10),
         (3, 3, 66),
     ]
+    assert json.loads(json.dumps(events)) == events
     states[80, 2] = -1
     labels, _ = index.select_commands(
         starts,

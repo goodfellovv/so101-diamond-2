@@ -208,7 +208,7 @@ def select_commands(start, stop, episode, phases, assignment, origins, stable_ti
             continue
         offset, slot = candidates[0]
         first_staged = begin + int(offset)
-        boundary = first + int(np.searchsorted(start[first:after], first_staged))
+        boundary = int(first) + int(np.searchsorted(start[first:after], first_staged))
         if boundary == first:
             continue
         labels[first:boundary] = stage
