@@ -20,6 +20,7 @@ from .macro_targets import (
 )
 from .motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
+from .repair_pickup_cue import CUE_WIDTH, MACRO_PICKUP_APPROACH, REPAIR_PICKUP_CUE
 from .scene import CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
@@ -43,6 +44,7 @@ def _batch_with_training_labels(
     motion_targets=None,
     motion_history=False,
     desired_slots=None,
+    pickup_cues=None,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
@@ -56,6 +58,7 @@ def _batch_with_training_labels(
             pose_memory,
             motion_targets,
             desired_slots,
+            pickup_cues,
         )
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
@@ -65,6 +68,11 @@ def _batch_with_training_labels(
             target, multiplier, joints = motion_targets.supervision(indices)
             complementary = transition[TransitionKey.COMPLEMENTARY_DATA]
             complementary[MACRO_TARGET] = target
+            if pickup_cues is not None:
+                frame_cues, pickup_macros = pickup_cues
+                _, rows, valid = motion_targets._motion_rows(indices.numpy())
+                complementary[MACRO_PICKUP_APPROACH] = torch.from_numpy(pickup_macros[rows] & valid)
+                transition[TransitionKey.OBSERVATION][REPAIR_PICKUP_CUE] = frame_cues[indices]
             if multiplier is not None:
                 complementary[MACRO_COMMAND_MULTIPLIER] = multiplier
             if joints is not None:
@@ -92,6 +100,38 @@ def _batch_with_training_labels(
     if history is not None and history.ndim == 2:
         observation[JOINT_HISTORY] = history.unsqueeze(0)
     return transition
+
+
+def _load_pickup_cues(path, motions, active_phases, desired_slots):
+    with np.load(path, allow_pickle=False) as file:
+        cues, stops, close, slots = (
+            file[key] for key in ("cue", "episode_stops", "first_closed", "desired_slot")
+        )
+    expected = motions.stop[np.r_[motions.episode[1:] != motions.episode[:-1], True]]
+    if stops.dtype.kind not in "iu" or not np.array_equal(stops, expected):
+        raise ValueError("Pickup cue episodes differ from the motion sidecar")
+    starts = np.r_[0, stops[:-1]]
+    count = len(stops)
+    if (
+        cues.shape != (count, CUE_WIDTH)
+        or cues.dtype != np.float32
+        or not np.isfinite(cues).all()
+        or not np.isin(cues[:, 3], (0, 1)).all()
+        or np.any(cues[cues[:, 3] == 0] != 0)
+        or close.dtype.kind not in "iu"
+        or close.shape != (count,)
+        or np.any((close < starts) | (close > stops))
+        or slots.dtype != np.int8
+        or not np.array_equal(slots, desired_slots[starts].numpy())
+    ):
+        raise ValueError("Invalid or misaligned first-frame pickup cues")
+    frame_cues = np.zeros((len(motions), CUE_WIDTH), dtype=np.float32)
+    for start, end, cue in zip(starts, close, cues, strict=True):
+        frame_cues[start:end] = cue
+    phases = active_phases.numpy()[motions.start]
+    pickup = (phases[:, 0] >= 0) & (phases[:, 1] == TaskPhase.PICK)
+    pickup &= motions.start < close[motions.episode]
+    return torch.from_numpy(frame_cues), pickup
 
 
 def _use_training_labels(preprocessor, config):
@@ -209,6 +249,9 @@ def _use_training_labels(preprocessor, config):
         if not np.isin(changes, episode_starts).all():
             raise ValueError("Desired staging slots must remain constant within each episode")
         desired_slots = torch.from_numpy(values)
+    pickup_cues = None
+    if pickup_path := getattr(config, "repair_pickup_cues_path", None):
+        pickup_cues = _load_pickup_cues(pickup_path, motion_targets, active_phases, desired_slots)
     preprocessor.to_transition = partial(
         _batch_with_training_labels,
         waypoint_labels=labels,
@@ -218,6 +261,7 @@ def _use_training_labels(preprocessor, config):
         motion_targets=motion_targets,
         motion_history=config.use_motion_history,
         desired_slots=desired_slots,
+        pickup_cues=pickup_cues,
     )
 
 

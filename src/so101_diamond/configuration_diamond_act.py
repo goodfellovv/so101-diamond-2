@@ -37,6 +37,10 @@ class DiamondACTConfig(ACTConfig):
     use_desired_staging_slot: bool = False
     desired_staging_slot_path: str | None = None
     desired_staging_anchor_loss_weight: float = 0.0
+    use_repair_pickup_cue: bool = False
+    repair_pickup_cues_path: str | None = None
+    repair_pickup_cue_lr: float = 2e-4
+    repair_pickup_cue_dropout: float = 0.20
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -114,6 +118,22 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Spatial motions require a motion chunk policy")
         if self.use_desired_staging_slot and not self.use_spatial_motions:
             raise ValueError("A desired staging slot requires spatial motions")
+        if self.use_repair_pickup_cue and (
+            not self.use_desired_staging_slot
+            or self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY
+            or not 0 < self.repair_pickup_cue_lr < math.inf
+            or not 0 <= self.repair_pickup_cue_dropout < 1
+        ):
+            raise ValueError(
+                "Pickup cues require explicit slots, measured q, and valid optimizer settings"
+            )
+        if self.repair_pickup_cues_path and (
+            not self.use_repair_pickup_cue
+            or not self.desired_staging_slot_path
+            or not self.active_phase_labels_path
+            or not self.motion_labels_path
+        ):
+            raise ValueError("Pickup cues require aligned slot, active-phase and motion labels")
         if not 0 <= self.desired_staging_anchor_loss_weight < math.inf:
             raise ValueError("Desired staging anchor loss weight must be finite and nonnegative")
         if self.desired_staging_anchor_loss_weight and not self.use_desired_staging_slot:
