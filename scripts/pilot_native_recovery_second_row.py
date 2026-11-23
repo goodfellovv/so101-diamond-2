@@ -21,6 +21,13 @@ INDEX = 1
 OFFSETS = {"grid": 965500, "continuous": 975500}
 PROOF_SHA = "baa66842d487151e682d6e3c06bb87277f5afd9ffe6fcc7aec49974f2bb6999b"
 NATIVE_ACTORS_SHA = "f3728211da68629ba2b653e63d99e66a095eb7eba014c6e46f7ba2045cd66f2a"
+TEST_OFFSETS = {"grid": (940500, 940530), "continuous": (950500, 950530)}
+TEST_COHORT_SHA = "4034c9959f7e1c672de8433f340c148649a48c51bb4c278b00a5a62381d6f35a"
+WITNESS_SHA = {
+    "grid": "d0b27956fd03c9b4a594430c64d43eb04eb310d5d0d8856666df013b240cc4c1",
+    "continuous": "bab092261061fadb6feae2a568f928cb3a058fb8b97d798ea88d0cbb86f9d248",
+}
+RESET_FIELDS = ("seed", "domain", "group", "arm_profile", "reset_integration_sha256")
 
 
 def sealed(path, expected):
@@ -76,6 +83,54 @@ def roster(prior, proof_path):
 
 def _invocation(route):
     return (route.started_at, route.started_for) if route is not None else (None, None)
+
+
+def fixed_test(args):
+    offsets, offset = TEST_OFFSETS[args.domain], args.fixed_test_offset
+    if (
+        offset not in offsets
+        or args.pilot_mode == "off"
+        or args.witness is None
+        or args.fresh32_verified is None
+    ):
+        raise ValueError("The sealed test requires a valid domain/shard, witness and fresh32 gate")
+    qualification = {}
+    gains = 0
+    for path in args.fresh32_verified:
+        proof = json.loads(path.read_bytes())
+        counts = proof["counts"]
+        if (
+            proof["split"] != "validation"
+            or proof["official_score_eligible"]
+            or counts["episodes"] != 16
+            or counts["off_shadow_raw_parity"] != 16
+            or counts["strict_losses"]
+            or set(proof["report_sha256"]) != {"off", "shadow", "active"}
+        ):
+            raise ValueError("Fresh validation parity and preservation are required")
+        gains += counts["strict_gains"]
+        qualification[proof["domain"]] = _sha(path)
+    if set(qualification) != set(TEST_OFFSETS) or gains < 1:
+        raise ValueError("The complete fresh32 must confirm a strict gain and zero losses")
+    witness = sealed(args.witness, WITNESS_SHA[args.domain])
+    rows = witness["episodes"]
+    if (
+        witness["split"] != "test"
+        or witness["domain"] != args.domain
+        or not witness["feasibility_only"]
+        or witness["witness_succeeded"] != 60
+        or [row["seed"] for row in rows] != list(seeds("test", offsets[0], 60))
+        or not all(row["success"] for row in rows)
+    ):
+        raise ValueError("The independent witness did not verify every fixed physical start")
+    start = offset - offsets[0]
+    evidence = dict(
+        cohort_sha256=TEST_COHORT_SHA,
+        witness_sha256=WITNESS_SHA[args.domain],
+        fixed_test_offset=offset,
+        fresh32_verified_sha256=qualification,
+    )
+    return rows[start : start + 30], evidence
 
 
 class RecoverySecondRow(_PilotRollout):
@@ -237,6 +292,7 @@ def evaluate(args):
     if args.report.exists():
         raise ValueError("Choose a new report path")
     cohort = roster(args.prior_seeds, args.proof)
+    test = fixed_test(args) if args.fixed_test_offset is not None else None
     archive = sealed(args.native_actors, NATIVE_ACTORS_SHA)
     observer_paths = {
         "carried_yaw": args.carried_yaw_checkpoint,
@@ -261,13 +317,24 @@ def evaluate(args):
     class Watch(RecoverySecondRow):
         pilot_mode = args.pilot_mode
 
-    args.split, args.seed_offset, args.episodes = "validation", OFFSETS[args.domain], 16
+    args.split, args.seed_offset, args.episodes = (
+        ("test", args.fixed_test_offset, 30) if test else ("validation", OFFSETS[args.domain], 16)
+    )
     args.mode, args.task, args.stock_compression = "off", "repair", "off"
     args.audit_staged_grasps = args.protect_staged_grasps = args.compress_after_stage_three = False
     args.recover_after_staged_grasp = True
     report = _run_b1(args, factory, None, None, rollout_class=Watch)
-    if [row["seed"] for row in report["episodes"]] != cohort["domains"][args.domain]:
-        raise RuntimeError("The native run changed the sealed validation families")
+    expected = [row["seed"] for row in test[0]] if test else cohort["domains"][args.domain]
+    if [row["seed"] for row in report["episodes"]] != expected:
+        raise RuntimeError("The native run changed the sealed families")
+    if test:
+        for row, witness in zip(report["episodes"], test[0], strict=True):
+            if any(row[field] != witness[field] for field in RESET_FIELDS):
+                raise RuntimeError(
+                    f"The native test reset differs from its expert witness at {row['seed']}"
+                )
+        report.update(test[1], split="test", official_score_eligible=False)
+        cohort = dict(split="test", domains={args.domain: expected}, **test[1])
     report.update(
         roster=cohort,
         pilot_mode=args.pilot_mode,
@@ -290,8 +357,9 @@ def _unchanged(a, b):
 def verify(args):
     if args.report.exists():
         raise ValueError("Choose a new report path")
-    paths = args.off, args.shadow, args.active
-    modes = "off", "shadow", "active"
+    test = args.task == "verify-test"
+    paths = (args.shadow, args.active) if test else (args.off, args.shadow, args.active)
+    modes = ("shadow", "active") if test else ("off", "shadow", "active")
     reports = [json.loads(path.read_bytes()) for path in paths]
     configs = []
     for mode, raw in zip(modes, reports, strict=True):
@@ -312,12 +380,27 @@ def verify(args):
                 )
             }
         )
-    if configs[0] != configs[1] or configs[0] != configs[2]:
+    if any(configs[0] != config for config in configs[1:]):
         raise ValueError("The paired runs used different sealed settings")
+    if test:
+        cfg = configs[0]
+        offset, domain = cfg["fixed_test_offset"], cfg["domain"]
+        if (
+            cfg["split"] != "test"
+            or offset not in TEST_OFFSETS[domain]
+            or cfg["max_steps"] != 3600
+            or cfg["witness_sha256"] != WITNESS_SHA[domain]
+            or cfg["cohort_sha256"] != TEST_COHORT_SHA
+            or [r["seed"] for r in reports[0]["episodes"]] != list(seeds("test", offset, 30))
+        ):
+            raise ValueError("Expected the complete test shard and its sealed feasibility witness")
     summary, coverage, roles = Counter(), {}, Counter()
-    for a, b, c in zip(*(r["episodes"] for r in reports), strict=True):
+    arms = [r["episodes"] for r in reports]
+    if test:
+        arms.insert(0, arms[0])
+    for a, b, c in zip(*arms, strict=True):
         seed = a["seed"]
-        if not _unchanged(a, b) or a["recovery_second_row"] is not None:
+        if not test and (not _unchanged(a, b) or a["recovery_second_row"] is not None):
             raise RuntimeError(f"Off-shadow raw parity differs at {seed}")
         if any(
             a[k] != c[k]
@@ -371,13 +454,13 @@ def verify(args):
             raise RuntimeError(f"Ineligible case changed native behavior at {seed}")
         summary.update(
             episodes=1,
-            off_shadow_raw_parity=1,
             triggered=int(shadow is not None),
             strict_off=int(a["success"]),
             strict_active=int(c["success"]),
             strict_gains=int(c["success"] and not a["success"]),
             strict_losses=int(a["success"] and not c["success"]),
         )
+        summary["shadow_stock_pairs" if test else "off_shadow_raw_parity"] += 1
         for name, row in (("off", a), ("active", c)):
             summary[f"{name}_distinct_lifts"] += row["cubes_lifted"]
             summary[f"{name}_peak_staged"] += row["peak_cubes_in_staging_tolerance"]
@@ -387,9 +470,10 @@ def verify(args):
     write_json(
         args.report,
         dict(
-            split="validation",
-            diagnostic_only=True,
-            official_score_eligible=False,
+            split="test" if test else "validation",
+            diagnostic_only=not test,
+            official_score_eligible=test,
+            **({"fixed_test_offset": configs[0]["fixed_test_offset"]} if test else {}),
             domain=reports[0]["domain"],
             counts=dict(summary),
             resumed_roles=dict(roles),
@@ -403,6 +487,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="task", required=True)
     pre, run, check = (subs.add_parser(name) for name in ("preflight", "evaluate", "verify"))
+    check_test = subs.add_parser("verify-test")
     for sub in (pre, run):
         sub.add_argument("--prior-seeds", type=Path, required=True)
         sub.add_argument("--proof", type=Path, required=True)
@@ -412,10 +497,15 @@ def main():
     run.add_argument("--device", default="cuda")
     run.add_argument("--domain", required=True, choices=tuple(OFFSETS))
     run.add_argument("--pilot-mode", required=True, choices=("off", "shadow", "active"))
+    run.add_argument("--fixed-test-offset", type=int)
+    run.add_argument("--witness", type=Path)
+    run.add_argument("--fresh32-verified", type=Path, nargs=2)
     for name in ("carried-yaw", "staged-slots", "slot-feasibility"):
         run.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     for name in ("off", "shadow", "active", "report"):
         check.add_argument(name, type=Path)
+        if name != "off":
+            check_test.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.task == "preflight":
         print(json.dumps(roster(args.prior_seeds, args.proof), indent=2))
