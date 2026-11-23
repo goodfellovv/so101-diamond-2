@@ -535,7 +535,7 @@ class _PilotRollout(macro._MacroRollout):
         return result
 
 
-def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout):
+def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout, primary_readout=None):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
     trace, observation, policies = None, None, {}
@@ -554,7 +554,11 @@ def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout):
 
     def predict(policy, preprocess, observations, count, **kwargs):
         nonlocal phase_logits
-        if read_held_phase and policies[id(policy)] == "q" and kwargs.get("with_poses"):
+        if (
+            (read_held_phase or primary_readout is not None)
+            and policies[id(policy)] == "q"
+            and kwargs.get("with_poses")
+        ):
             # This Q already returns routing logits through its joint-target head.
             output = base_predict(
                 policy, preprocess, observations, count, **(kwargs | {"with_phase": True})
@@ -685,6 +689,12 @@ def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout):
             rollout.latest_q = None
         trace["chunk"] = _digest(output)
         rollout.tape.append(trace)
+        if (
+            primary_readout is not None
+            and trace["selected"] == "q"
+            and rollout.staged_cadence_step is None
+        ):
+            return primary_readout(rollout, actor, observation, phase_logits, output, base_predict)
         return output
 
     bundle = args.bundle.resolve()
