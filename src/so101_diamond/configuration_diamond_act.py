@@ -29,6 +29,7 @@ class DiamondACTConfig(ACTConfig):
     active_target_loss_weight: float = 0.0
     active_phase_labels_path: str | None = None
     active_target_teacher_probability: float | None = None
+    freeze_pose_and_target: bool = False
     use_joint_history: bool = False
     joint_history_path: str | None = None
     use_motion_macros: bool = False

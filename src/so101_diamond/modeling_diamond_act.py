@@ -285,9 +285,12 @@ class DiamondACTPolicy(ACTPolicy):
             )
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_init(load_file(config.pose_encoder_init))
+        if config.use_pose_memory or config.freeze_pose_and_target:
+            self.pose_encoder.eval().requires_grad_(False)
+        if config.freeze_pose_and_target and self.active_target is not None:
+            self.active_target.eval().requires_grad_(False)
         self._pose_memory = None
         if config.use_pose_memory:
-            self.pose_encoder.eval().requires_grad_(False)
             period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
             self._pose_memory = PoseMemory(period)
         self.desired_staging_slot_embedding = None
@@ -317,8 +320,10 @@ class DiamondACTPolicy(ACTPolicy):
 
     def train(self, mode: bool = True):
         super().train(mode)
-        if self.config.use_pose_memory:
+        if self.config.use_pose_memory or self.config.freeze_pose_and_target:
             self.pose_encoder.eval()
+        if self.config.freeze_pose_and_target and self.active_target is not None:
+            self.active_target.eval()
         return self
 
     def reset(self):
