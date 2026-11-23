@@ -673,6 +673,7 @@ def _run_b1(args, factory, gate, repair):
             assembly_recovery_before_first_stage=True,
             late_assembly_checkpoint=str(bundle / "final-correction"),
             late_assembly_motions_per_query=3,
+            audit_staged_grasps=args.audit_staged_grasps,
             primary_adjustment_factory=lambda: AssemblyReroute(
                 factory, refresh_after_redirect=True
             ),
@@ -788,6 +789,12 @@ def _verify(reference, candidate):
         raise ValueError("Unexpected pilot servo cap")
     gained = lost = activated = baseline_successes = successes = 0
     compressed = shadow = arms = 0
+    grasp_audit = after.get("staged_grasps")
+    if grasp_audit is not None and (
+        not grasp_audit["audit"] or grasp_audit["protection"] or grasp_audit["vetoes"]
+    ):
+        raise ValueError("Expected observational staged-grasp counts without vetoes")
+    diagnostic_keys = {"repair_pilot", "staged_grasps", "first_staged_grasp_candidate_step"}
     hold_checks = Counter()
     coverage = {
         name: {"episodes": 0, "candidate_seeds": 0}
@@ -844,9 +851,8 @@ def _verify(reference, candidate):
             if (
                 stock["actuator_sha256"] != tested["actuator_sha256"]
                 or stock["queries"] != tested["queries"]
-                or any(
-                    value != branch[key] for key, value in original.items() if key != "repair_pilot"
-                )
+                or {key: value for key, value in original.items() if key not in diagnostic_keys}
+                != {key: value for key, value in branch.items() if key not in diagnostic_keys}
             ):
                 raise ValueError(f"Unactivated episode diverged at seed {original['seed']}")
         gained += int(branch["success"] and not original["success"])
@@ -864,6 +870,7 @@ def _verify(reference, candidate):
                 "successes": successes,
                 "gains": gained,
                 "losses": lost,
+                **({"staged_grasps": grasp_audit} if grasp_audit is not None else {}),
                 **({"stage_three_coverage": coverage} if stage_three else {}),
                 **(
                     {"held_arms": arms, "hold_counts": dict(hold_checks)}
@@ -886,6 +893,7 @@ def main():
     evaluate.add_argument("--stage-three-held-ticks", type=int, default=HELD_STAGE_THREE_TICKS)
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--audit-staged-grasps", action="store_true")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
