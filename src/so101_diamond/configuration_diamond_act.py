@@ -37,6 +37,11 @@ class DiamondACTConfig(ACTConfig):
     use_desired_staging_slot: bool = False
     desired_staging_slot_path: str | None = None
     desired_staging_anchor_loss_weight: float = 0.0
+    use_learned_staging_goal: bool = False
+    staging_goal_labels_path: str | None = None
+    staging_goal_loss_weight: float = 0.5
+    staging_goal_anchor_scale: float = 4.0
+    staging_goal_confidence: float = 0.75
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -122,6 +127,22 @@ class DiamondACTConfig(ACTConfig):
             not self.use_desired_staging_slot or not self.motion_labels_path
         ):
             raise ValueError("Desired slot labels require slot conditioning and motion labels")
+        if self.use_learned_staging_goal and (
+            not self.use_spatial_motions
+            or self.use_desired_staging_slot
+            or self.normalization_mapping.get("STATE") != NormalizationMode.IDENTITY
+        ):
+            raise ValueError("Learned staging goals require spatial ACT and measured joints")
+        if self.staging_goal_labels_path and (
+            not self.use_learned_staging_goal or not self.motion_labels_path
+        ):
+            raise ValueError("Staging goal labels require the learned goal head and motion labels")
+        if not 0 < self.staging_goal_loss_weight < math.inf:
+            raise ValueError("Staging goal loss weight must be positive and finite")
+        if not 0 <= self.staging_goal_anchor_scale < math.inf:
+            raise ValueError("Staging goal anchor scale must be finite and nonnegative")
+        if not 0 < self.staging_goal_confidence <= 1:
+            raise ValueError("Staging goal confidence must be in (0, 1]")
         if self.use_joint_target_head and not self.use_spatial_motions:
             raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:

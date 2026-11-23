@@ -23,6 +23,7 @@ from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
     MACRO_JOINT_TARGET,
     MACRO_STAGING_APPROACH,
+    MACRO_STAGING_GOAL,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
     TURN_MOTION_ROLE,
@@ -45,6 +46,13 @@ from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
+from .staging_goal import (
+    STAGING_GOAL_CLASSES,
+    StagingGoalProjection,
+    condition_staging_logits,
+    staging_goal_eligible,
+    staging_goal_loss,
+)
 from .turn_frame import (
     TURN_FRAME_CLASSES,
     TURN_FRAME_RESIDUAL_SIZE,
@@ -218,6 +226,8 @@ class DiamondACTPolicy(ACTPolicy):
                 )
             else:
                 self.model.action_head = nn.Linear(head.in_features, output_size)
+            if config.use_learned_staging_goal:
+                self.model.action_head = StagingGoalProjection(self.model.action_head)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -227,6 +237,7 @@ class DiamondACTPolicy(ACTPolicy):
             active_phase_labels_path=None,
             motion_labels_path=None,
             desired_staging_slot_path=None,
+            staging_goal_labels_path=None,
             motion_phase_weights=None,
             held_replan_boundary_weight=1.0,
             pose_memory_path=None,
@@ -495,6 +506,17 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        goal_labels = None
+        learned_goal_loss, learned_goal_stats = None, {}
+        if self.config.use_learned_staging_goal:
+            if MACRO_STAGING_GOAL not in batch:
+                raise ValueError("Learned staging goals require an aligned staging goal sidecar")
+            goal_labels = batch[MACRO_STAGING_GOAL]
+            goal_logits = command[..., -STAGING_GOAL_CLASSES:]
+            command = command[..., :-STAGING_GOAL_CLASSES]
+            learned_goal_loss, learned_goal_stats = staging_goal_loss(
+                goal_logits, goal_labels, command_weight
+            )
         if self.config.use_world_cardinal_placement_yaw:
             world_yaw = command[..., -WORLD_YAW_OUTPUTS:]
             command = command[..., :-WORLD_YAW_OUTPUTS]
@@ -516,10 +538,22 @@ class DiamondACTPolicy(ACTPolicy):
         placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
+            if goal_labels is not None and self.config.staging_goal_anchor_scale:
+                goal_approach = (goal_labels >= 0) & (goal_labels < CUBE_COUNT)
+                command = condition_staging_logits(
+                    command,
+                    goal_logits,
+                    goal_approach,
+                    self.motion_anchors.staging_anchor_slice,
+                    self.config.staging_goal_anchor_scale,
+                )
             command, scores, anchors, headings = self.motion_anchors.resolve(
                 command, poses, pinch, pinch_frame=frame, staging_bias=self._staging_bias(batch)
             )
             nearest = self.motion_anchors.nearest(target[..., 8:10], anchors, scores)
+            if goal_labels is not None and self.config.staging_goal_anchor_scale:
+                staging = self.motion_anchors.staging_anchor_slice
+                nearest = torch.where(goal_approach, goal_labels.long() + staging.start, nearest)
             supported = None
             if self.desired_staging_anchor_bias is not None:
                 approach = batch.get(MACRO_STAGING_APPROACH)
@@ -606,6 +640,9 @@ class DiamondACTPolicy(ACTPolicy):
             ).item(),
         }
         stats.update(goal_anchor_stats)
+        if learned_goal_loss is not None:
+            loss = loss + self.config.staging_goal_loss_weight * learned_goal_loss
+            stats.update(learned_goal_stats)
         if self.config.use_joint_target_head:
             expected_joints = batch.get(MACRO_JOINT_TARGET)
             if expected_joints is None or expected_joints.shape != joint_targets.shape:
@@ -621,8 +658,8 @@ class DiamondACTPolicy(ACTPolicy):
             loss = loss + 0.5 * joint_loss
             stats["motion_joint_target_loss"] = joint_loss.detach().item()
             stats["motion_joint_target_mae_rad"] = (
-                (errors_rad.abs().mean(-1) * joint_weight).sum() / joint_count
-            ).detach().item()
+                ((errors_rad.abs().mean(-1) * joint_weight).sum() / joint_count).detach().item()
+            )
         if self.config.use_phase_motion_heads:
             role_errors = F.cross_entropy(role_logits.transpose(1, 2), roles, reduction="none")
             role_loss = (role_errors * weight).sum() / count
@@ -712,6 +749,10 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        goal_logits = None
+        if self.config.use_learned_staging_goal:
+            goal_logits = output[..., -STAGING_GOAL_CLASSES:]
+            output = output[..., :-STAGING_GOAL_CLASSES]
         if self.config.use_world_cardinal_placement_yaw:
             world_yaw = output[..., -WORLD_YAW_OUTPUTS:]
             output = output[..., :-WORLD_YAW_OUTPUTS]
@@ -727,6 +768,17 @@ class DiamondACTPolicy(ACTPolicy):
         placement_active = None
         if self.motion_anchors is not None:
             pinch, frame = self.pinch_kinematics(batch[OBS_STATE])
+            if goal_logits is not None and self.config.staging_goal_anchor_scale:
+                active_goal = staging_goal_eligible(
+                    output, goal_logits, batch[OBS_STATE], self.config.staging_goal_confidence
+                )
+                output = condition_staging_logits(
+                    output,
+                    goal_logits,
+                    active_goal,
+                    self.motion_anchors.staging_anchor_slice,
+                    self.config.staging_goal_anchor_scale,
+                )
             output, scores, anchors, headings = self.motion_anchors.resolve(
                 output, poses, pinch, pinch_frame=frame, staging_bias=self._staging_bias(batch)
             )

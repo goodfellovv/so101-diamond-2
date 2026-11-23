@@ -25,6 +25,7 @@ MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
 MACRO_STAGING_APPROACH = "diamond.staging_approach"
+MACRO_STAGING_GOAL = "diamond.staging_goal"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -252,6 +253,10 @@ class MacroTargets:
     def goal_approach_targets(self, indices: torch.Tensor) -> torch.Tensor:
         _, rows, valid = self._motion_rows(indices.numpy())
         return torch.from_numpy(self.goal_approaches[rows] & valid)
+
+    def staging_goal_targets(self, indices: torch.Tensor, goals: np.ndarray) -> torch.Tensor:
+        _, rows, valid = self._motion_rows(indices.numpy())
+        return torch.from_numpy(np.where(valid, goals[rows], -1).astype(np.int8, copy=False))
 
     def supervision(
         self, indices: torch.Tensor

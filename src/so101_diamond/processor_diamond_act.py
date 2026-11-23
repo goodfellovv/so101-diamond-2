@@ -15,12 +15,14 @@ from .macro_targets import (
     MACRO_COMMAND_MULTIPLIER,
     MACRO_JOINT_TARGET,
     MACRO_STAGING_APPROACH,
+    MACRO_STAGING_GOAL,
     MACRO_TARGET,
     MacroTargets,
 )
 from .motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
+from .staging_goal import STAGING_GOAL_IGNORE, STAGING_GOAL_NONE
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
 
 RGB_MEAN = (0.485, 0.456, 0.406)
@@ -43,6 +45,7 @@ def _batch_with_training_labels(
     motion_targets=None,
     motion_history=False,
     desired_slots=None,
+    staging_goals=None,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
@@ -56,6 +59,7 @@ def _batch_with_training_labels(
             pose_memory,
             motion_targets,
             desired_slots,
+            staging_goals,
         )
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
@@ -67,6 +71,10 @@ def _batch_with_training_labels(
             complementary[MACRO_TARGET] = target
             if multiplier is not None:
                 complementary[MACRO_COMMAND_MULTIPLIER] = multiplier
+            if staging_goals is not None:
+                complementary[MACRO_STAGING_GOAL] = motion_targets.staging_goal_targets(
+                    indices, staging_goals
+                )
             if joints is not None:
                 complementary[MACRO_JOINT_TARGET] = joints
             if getattr(motion_targets, "goal_approaches", None) is not None:
@@ -92,6 +100,23 @@ def _batch_with_training_labels(
     if history is not None and history.ndim == 2:
         observation[JOINT_HISTORY] = history.unsqueeze(0)
     return transition
+
+
+def _load_staging_goals(path, motions):
+    with np.load(path, allow_pickle=False) as sidecar:
+        if set(sidecar.files) != {"staging_goal", "start", "stop", "episode_index"}:
+            raise ValueError("Expected a full-placement staging goal sidecar with macro indices")
+        goals = sidecar["staging_goal"]
+        if (
+            goals.shape != motions.start.shape
+            or goals.dtype != np.int8
+            or np.any((goals < STAGING_GOAL_IGNORE) | (goals > STAGING_GOAL_NONE))
+            or not np.array_equal(sidecar["start"], motions.start)
+            or not np.array_equal(sidecar["stop"], motions.stop)
+            or not np.array_equal(sidecar["episode_index"], motions.episode)
+        ):
+            raise ValueError("Staging goal labels do not match the motion macro indices")
+    return goals
 
 
 def _use_training_labels(preprocessor, config):
@@ -209,6 +234,11 @@ def _use_training_labels(preprocessor, config):
         if not np.isin(changes, episode_starts).all():
             raise ValueError("Desired staging slots must remain constant within each episode")
         desired_slots = torch.from_numpy(values)
+    staging_goals = None
+    if goal_path := getattr(config, "staging_goal_labels_path", None):
+        if motion_targets is None:
+            raise ValueError("Staging goal labels require the motion macro sidecar")
+        staging_goals = _load_staging_goals(goal_path, motion_targets)
     preprocessor.to_transition = partial(
         _batch_with_training_labels,
         waypoint_labels=labels,
@@ -218,6 +248,7 @@ def _use_training_labels(preprocessor, config):
         motion_targets=motion_targets,
         motion_history=config.use_motion_history,
         desired_slots=desired_slots,
+        staging_goals=staging_goals,
     )
 
 
