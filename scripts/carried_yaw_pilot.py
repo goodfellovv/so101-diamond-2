@@ -105,6 +105,8 @@ def load_adjustment(
     staged_path=None,
     reroute_only=False,
     trace_staging=False,
+    stage_two_height_m=None,
+    stage_two_feasibility=0.75,
 ):
     from safetensors import safe_open
 
@@ -147,11 +149,22 @@ def load_adjustment(
         staged,
         reroute_only=reroute_only,
         trace_staging=trace_staging,
+        stage_two_height_m=stage_two_height_m,
+        stage_two_feasibility=stage_two_feasibility,
     ), metadata
 
 
 def _new_adjustment(
-    model, device, compensate, scorer, staged, *, reroute_only=False, trace_staging=False
+    model,
+    device,
+    compensate,
+    scorer,
+    staged,
+    *,
+    reroute_only=False,
+    trace_staging=False,
+    stage_two_height_m=None,
+    stage_two_feasibility=0.75,
 ):
     import torch
 
@@ -270,4 +283,72 @@ def _new_adjustment(
         )
 
     adjust.observe_jaw = observe_jaw
+    if stage_two_height_m is not None:
+        adjust.stage_two_target = partial(
+            _stage_two_target,
+            model,
+            scorer,
+            staged,
+            device,
+            minimum_height_m=stage_two_height_m,
+            minimum_feasibility=stage_two_feasibility,
+        )
     return adjust
+
+
+def _stage_two_target(
+    model, scorer, staged, device, observation, *, minimum_height_m, minimum_feasibility
+):
+    """Select a confident empty feasible slot without using a Q proposal."""
+    import torch
+
+    from so101_diamond.held_orientation import CAMERA_KEYS, STATE
+    from so101_diamond.slot_feasibility import feasibility_features
+
+    jaw = float(observation[STATE][-1])
+    evidence = {"jaw_rad": jaw}
+    if not jaw <= 0.25:
+        return evidence | {"status": "jaw_open"}
+    views = np.stack([observation[key] for key in CAMERA_KEYS])
+    rgb = torch.from_numpy(views).permute(0, 3, 1, 2)[None].to(device)
+    joints = torch.as_tensor(observation[STATE], device=device)[None]
+    occupancy = staged(rgb, joints).softmax(-1)[0]
+    if not torch.isfinite(occupancy).all():
+        return evidence | {"status": "nonfinite_staging"}
+    stable = occupancy[:, 2] >= 0.75
+    if int(stable.sum()) != 2 or not (occupancy[~stable, 2] <= 0.25).all():
+        return evidence | {"status": "staging_uncertain"}
+    evidence.update(
+        staged_probabilities=occupancy[:, 2].tolist(), empty_probabilities=occupancy[:, 0].tolist()
+    )
+    pinch, frame = model.pinch(joints)
+    held, offset, logits = model.heads(model.crop(rgb, pinch), joints)
+    if not (
+        torch.isfinite(held).all() and torch.isfinite(offset).all() and torch.isfinite(logits).all()
+    ):
+        return evidence | {"status": "nonfinite_carried"}
+    dots = (model.orientations[:, :, 2] * frame[0, 2]).sum(-1)
+    blue_up = torch.where(dots >= _MIN_UP, logits[0].float().softmax(-1), 0).sum().item()
+    height = (pinch + (frame @ offset[..., None]).squeeze(-1))[0, 2].item()
+    held = held.sigmoid().item()
+    evidence.update(held_probability=held, blue_up_posterior=blue_up, carried_height_m=height)
+    if held < 0.90:
+        return evidence | {"status": "held_uncertain"}
+    if blue_up < 0.70:
+        return evidence | {"status": "blue_up_uncertain"}
+    if height < minimum_height_m:
+        return evidence | {"status": "carry_low"}
+    empty = ~stable & (occupancy[:, 0] >= 0.75)
+    if not empty.any():
+        return evidence | {"status": "no_vacant_slot"}
+    feasibility = scorer(feasibility_features(joints, rgb, carried=model, staged=staged))[
+        0
+    ].sigmoid()
+    if not torch.isfinite(feasibility).all():
+        return evidence | {"status": "nonfinite_feasibility"}
+    evidence["feasibility_probabilities"] = feasibility.tolist()
+    candidate = feasibility.masked_fill(~empty, -torch.inf)
+    goal = candidate.argmax().item()
+    if candidate[goal].item() < minimum_feasibility:
+        return evidence | {"status": "feasibility_low"}
+    return evidence | {"status": "eligible", "goal_slot": goal}

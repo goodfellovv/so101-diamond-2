@@ -161,6 +161,7 @@ class _MacroRollout(_Rollout):
     midpoint_staging_scores: dict[int, dict[str, int]] | None = None
     primary_adjustment = None
     adjust_primary = False
+    explicit_prediction_adjustment = None
 
     def __init__(
         self,
@@ -497,6 +498,8 @@ class _MacroRollout(_Rollout):
                 remaining,
                 self.steps,
             )
+        elif self.explicit_prediction_adjustment is not None:
+            prediction = self.explicit_prediction_adjustment(prediction, self.sim.limits, remaining)
         prediction = np.asarray(prediction)
         joint_target = None
         if prediction.shape == (MOTION_OUTPUT_SIZE + JOINT_TARGET_SIZE,):
@@ -821,12 +824,18 @@ def _predict_handoff(
     return _predict_specialist(rollout, observations, specialist, staged_motions_per_query)
 
 
-def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=False):
+def _primary_chunk(rollout, observations, primary, commands, estimate, count, *, compressing=False):
+    adjustment = getattr(rollout, "primary_adjustment", None)
+    select = getattr(adjustment, "select_fresh_primary", None)
+    if select is not None and not compressing:
+        commands_for_slot = select(rollout, observations, primary)
+        if commands_for_slot is not None:
+            return commands_for_slot
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
     )
     rollout.staged_grasp_poses = None if compressing else estimate
-    if getattr(rollout, "primary_adjustment", None) is not None:
+    if adjustment is not None:
         rollout.adjust_primary = not compressing
     return commands[:, :count]
 
@@ -994,7 +1003,9 @@ def _predict_assembly_handoff(
                 )
             if slots is not None and midpoint.entry_slots < slots:
                 midpoint.finish(rollout.steps, "slot_gain")
-                return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
+                return _primary_chunk(
+                    rollout, observations, primary, commands, estimate, motions_per_query
+                )
             return _predict_specialist(
                 rollout,
                 observations,
@@ -1074,7 +1085,13 @@ def _predict_assembly_handoff(
             )
 
     return _primary_chunk(
-        rollout, primary, commands, estimate, motions_per_query, compressing=compression_ready
+        rollout,
+        observations,
+        primary,
+        commands,
+        estimate,
+        motions_per_query,
+        compressing=compression_ready,
     )
 
 
@@ -1456,6 +1473,7 @@ def evaluate_macro(
             if primary_adjustment_factory is not None:
                 rollout = active[0]
                 rollout.adjust_primary = False
+                rollout.explicit_prediction_adjustment = None
                 rollout.primary_observe = partial(rollout.sim.observe, renderer=renderer)
                 if locked_carry := getattr(rollout.primary_adjustment, "locked_carry", None):
                     locked_commands = locked_carry(rollout, observations, (policy, preprocess))
@@ -1518,6 +1536,9 @@ def evaluate_macro(
                             count = staged_motions_per_query
                         rollout.staged_grasp_poses = None if compressing else estimate
                         chunks.append(chunk[:count])
+            if primary_adjustment_factory is not None:
+                if after_route := getattr(active[0].primary_adjustment, "after_route", None):
+                    after_route(active[0])
             updated = []
             advance = map if primary_adjustment_factory is not None else pool.map
             completed = advance(_MacroRollout.run_predictions, active, chunks)

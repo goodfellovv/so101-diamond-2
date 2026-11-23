@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import math
+from collections import Counter
 from functools import partial
 from pathlib import Path
 
@@ -85,7 +87,9 @@ class AssemblyReroute:
 
 
 class ExplicitSlotReroute(AssemblyReroute):
-    def __init__(self, factory, actor, *, min_staged, refresh_after_redirect=False):
+    def __init__(
+        self, factory, actor, *, min_staged, refresh_after_redirect=False, yaw_estimator=None
+    ):
         super().__init__(factory, refresh_after_redirect=refresh_after_redirect)
         self.actor = actor
         self.min_staged = min_staged
@@ -94,6 +98,8 @@ class ExplicitSlotReroute(AssemblyReroute):
         self.activations = []
         self.actor_macro_start = None
         self.insufficient_staging = 0
+        self.yaw_estimator = yaw_estimator
+        self.yaw_adjustment = None
 
     def _start_explicit_carry(self, detail, step):
         scores = detail.get("staged_probabilities", ())
@@ -101,13 +107,16 @@ class ExplicitSlotReroute(AssemblyReroute):
         if staged_count < self.min_staged:
             self.insufficient_staging += 1
             return False
-        slot = detail["locked_slot"]
+        self._begin_carry(step, detail["locked_slot"], detail.get("q_slot"), scores, staged_count)
+        return True
+
+    def _begin_carry(self, step, slot, q_slot, scores, staged_count):
         if type(slot) is not int or not 0 <= slot < CUBE_COUNT:
-            raise RuntimeError("A changed redirect requires a valid locked slot")
+            raise RuntimeError("The explicit actor requires a valid staging slot")
         self.carry = {
             "start_step": step,
             "goal_slot": slot,
-            "q_slot": detail.get("q_slot"),
+            "q_slot": q_slot,
             "staged_probabilities": scores,
             "staged_count": staged_count,
             "actor_queries": 0,
@@ -118,9 +127,9 @@ class ExplicitSlotReroute(AssemblyReroute):
             "end_reason": None,
         }
         self.actor_macro_start = None
+        self.yaw_adjustment = None
         self.explicit_placement_route.started_at = step
         self.activations.append(self.carry)
-        return True
 
     def apply(self, prediction, joints, observe, limits, remaining, step):
         # After timeout, let Q continue the same carry until sensor-confirmed release.
@@ -137,10 +146,14 @@ class ExplicitSlotReroute(AssemblyReroute):
         self.carry["end_reason"] = reason
         if self.actor_macro_start is not None:
             self.carry["actor_macro_attempts"] = rollout.macros - self.actor_macro_start
+        if self.yaw_estimator is not None:
+            self.carry["yaw_modified_commands"] = (
+                self.yaw_adjustment.modified_commands if self.yaw_adjustment is not None else 0
+            )
 
-    def locked_carry(self, rollout, observations, primary):
+    def _check_carry_end(self, rollout, observations, primary):
         if self.carry is None:
-            return None
+            return
         route = self.explicit_placement_route
         if route.timed_out(rollout.steps):
             self._finish(rollout, "timeout")
@@ -155,17 +168,32 @@ class ExplicitSlotReroute(AssemblyReroute):
                         self._finish(rollout, "released")
                     self.carry["release_step"] = rollout.steps
                     self.carry = None
-                    return None
-        if route.started_at is None:
+
+    def _carry_commands(self, rollout, observations, primary):
+        if self.carry is None or self.explicit_placement_route.started_at is None:
             return None
+        observation = observations[0]
         if self.actor_macro_start is None:
             _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
             self.actor_macro_start = rollout.macros
+            if self.yaw_estimator is not None:
+                from held_carried_goal_yaw import FrozenGoalYaw
+
+                heading, evidence = self.yaw_estimator(observation)
+                self.carry["yaw_estimate"] = evidence
+                if heading is not None:
+                    self.yaw_adjustment = FrozenGoalYaw(heading, self.carry["goal_slot"])
         self.carry["actor_queries"] += 1
+        rollout.adjust_primary = False
+        rollout.explicit_prediction_adjustment = self.yaw_adjustment
         goal = np.asarray(self.carry["goal_slot"], dtype=np.int64)
         return _predict_specialist(
             rollout, [observation | {DESIRED_STAGING_SLOT: goal}], self.actor, EXPLICIT_CADENCE
         )
+
+    def locked_carry(self, rollout, observations, primary):
+        self._check_carry_end(rollout, observations, primary)
+        return self._carry_commands(rollout, observations, primary)
 
     def finish_episode(self, rollout):
         route = self.explicit_placement_route
@@ -177,6 +205,65 @@ class ExplicitSlotReroute(AssemblyReroute):
             "explicit_slot": {
                 "activations": self.activations,
                 "insufficient_staging": self.insufficient_staging,
+                **({"yaw_enabled": True} if self.yaw_estimator is not None else {}),
+            }
+        }
+
+
+class FreshStageTwoReroute(ExplicitSlotReroute):
+    def __init__(self, factory, actor, *, shadow, refresh_after_redirect, yaw_estimator=None):
+        super().__init__(
+            factory,
+            actor,
+            min_staged=0,
+            refresh_after_redirect=refresh_after_redirect,
+            yaw_estimator=yaw_estimator,
+        )
+        self.shadow = shadow
+        self.primary_selected = False
+        self.checks = Counter()
+        self.first_by_status = {}
+        self.first_staged_hold = None
+        self.first_eligible = None
+
+    def _start_explicit_carry(self, detail, step):
+        return False
+
+    def locked_carry(self, rollout, observations, primary):
+        self.primary_selected = False
+        self._check_carry_end(rollout, observations, primary)
+        return None
+
+    def select_fresh_primary(self, rollout, observations, primary):
+        self.primary_selected = True
+        if self.first_eligible is None:
+            evidence = self.adjust.stage_two_target(observations[0])
+            self.checks[evidence["status"]] += 1
+            event = {"step": rollout.steps, **evidence}
+            if "held_probability" in evidence:
+                self.first_by_status.setdefault(evidence["status"], event)
+            if self.first_staged_hold is None and evidence.get("held_probability", 0) >= 0.90:
+                self.first_staged_hold = event
+            if evidence["status"] == "eligible":
+                self.first_eligible = event
+                if not self.shadow:
+                    self._begin_carry(
+                        rollout.steps, event["goal_slot"], None, event["staged_probabilities"], 2
+                    )
+        return self._carry_commands(rollout, observations, primary)
+
+    def after_route(self, rollout):
+        if self.explicit_placement_route.started_at is not None and not self.primary_selected:
+            self._finish(rollout, "preempted")
+
+    def report(self):
+        return super().report() | {
+            "fresh_stage_two": {
+                "shadow": self.shadow,
+                "checks": dict(self.checks),
+                "first_by_status": self.first_by_status,
+                "first_staged_hold": self.first_staged_hold,
+                "first_eligible": self.first_eligible,
             }
         }
 
@@ -196,6 +283,23 @@ def _reroute_counts(episodes):
             "explicit_discarded_q_macros": sum(event["discarded_q_macros"] for event in events),
             "explicit_rejected_staging": sum(row["insufficient_staging"] for row in explicit),
         }
+        if any(row.get("yaw_enabled") for row in explicit):
+            actor_report["explicit_yaw_modified_commands"] = sum(
+                event.get("yaw_modified_commands", 0) for event in events
+            )
+    fresh = [row["fresh_stage_two"] for row in rerouting if "fresh_stage_two" in row]
+    if fresh:
+        actor_report.update(
+            fresh_stage_two_eligible_episodes=sum(
+                row["first_eligible"] is not None for row in fresh
+            ),
+            fresh_stage_two_queries=sum(sum(row["checks"].values()) for row in fresh),
+            fresh_stage_two_preemptions=sum(
+                event["end_reason"] == "preempted"
+                for row in explicit
+                for event in row["activations"]
+            ),
+        )
     return {
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
         "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
@@ -342,8 +446,19 @@ def evaluate(args):
         raise ValueError("Candidate-only and cached stock baseline reports are mutually exclusive")
     explicit_path = getattr(args, "explicit_slot_checkpoint", None)
     explicit_min_staged = getattr(args, "explicit_min_staged", 0)
+    fresh = getattr(args, "fresh_stage_two", False)
+    shadow = getattr(args, "fresh_stage_two_shadow", False)
+    fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
+    fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
+    yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
+    if fresh and explicit_path is None:
+        raise ValueError("Fresh stage two requires the explicit-slot checkpoint")
+    if yaw_path is not None and (explicit_path is None or shadow):
+        raise ValueError("Explicit yaw requires an active explicit-slot actor")
+    if not math.isfinite(fresh_height) or fresh_height < 0 or not 0 <= fresh_feasibility <= 1:
+        raise ValueError("Expected a finite nonnegative height and a feasibility probability")
     explicit_actor = None
-    if explicit_path is not None:
+    if explicit_path is not None and not shadow:
         explicit_actor = _load_act(str(explicit_path), args.device)[:2]
         _check_policy(explicit_actor[0], EXPLICIT_CADENCE)
         if not getattr(explicit_actor[0].config, "use_desired_staging_slot", False):
@@ -389,26 +504,53 @@ def evaluate(args):
         feasibility_path=args.slot_feasibility_checkpoint,
         staged_path=args.staged_slots_checkpoint,
         reroute_only=True,
-        trace_staging=explicit_actor is not None,
+        trace_staging=explicit_actor is not None and not fresh,
+        stage_two_height_m=fresh_height if fresh or shadow else None,
+        stage_two_feasibility=fresh_feasibility,
     )
-    if explicit_actor is None:
-        adjustment_factory = partial(AssemblyReroute, factory, refresh_after_redirect=refresh)
-        explicit_settings = {}
-    else:
+    yaw_estimator = None
+    if yaw_path is not None:
+        from held_carried_goal_yaw import load_estimator
+
+        yaw_estimator = load_estimator(yaw_path, args.device)
+    explicit_settings = {}
+    if fresh or shadow:
+        adjustment_factory = partial(
+            FreshStageTwoReroute,
+            factory,
+            explicit_actor,
+            shadow=shadow,
+            refresh_after_redirect=refresh,
+            yaw_estimator=yaw_estimator,
+        )
+        explicit_settings.update(
+            fresh_stage_two_mode="shadow" if shadow else "active",
+            fresh_stage_two_min_height_m=fresh_height,
+            fresh_stage_two_min_feasibility=fresh_feasibility,
+            fresh_stage_two_min_empty_probability=0.75,
+            fresh_stage_two_min_blue_up=0.70,
+        )
+    elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
             factory,
             explicit_actor,
             min_staged=explicit_min_staged,
             refresh_after_redirect=refresh,
+            yaw_estimator=yaw_estimator,
         )
-        explicit_settings = {
-            "explicit_slot_checkpoint": str(explicit_path),
-            "explicit_min_staged": explicit_min_staged,
-            "explicit_staged_probability_min": STAGED_PROBABILITY_MIN,
-            "explicit_motions_per_query": EXPLICIT_CADENCE,
-            "explicit_timeout_ticks": PlacementRouting.tick_limit,
-        }
+        explicit_settings.update(explicit_min_staged=explicit_min_staged)
+    else:
+        adjustment_factory = partial(AssemblyReroute, factory, refresh_after_redirect=refresh)
+    if explicit_actor is not None:
+        explicit_settings.update(
+            explicit_slot_checkpoint=str(explicit_path),
+            explicit_staged_probability_min=STAGED_PROBABILITY_MIN,
+            explicit_motions_per_query=EXPLICIT_CADENCE,
+            explicit_timeout_ticks=PlacementRouting.tick_limit,
+        )
+    if yaw_path is not None:
+        explicit_settings["explicit_yaw_checkpoint"] = str(yaw_path)
     counts, reports = {}, {}
     for domain, requested in requests.items():
         baseline = baselines.get(domain)
@@ -475,6 +617,34 @@ def main() -> None:
         default=0,
         help="Minimum RGB-confirmed staged cubes to replace the legacy redirect",
     )
+    parser.add_argument(
+        "--explicit-yaw-checkpoint",
+        type=Path,
+        help="Freeze one RGB carried heading at the start of each explicit ACT carry",
+    )
+    stage_two = parser.add_mutually_exclusive_group()
+    stage_two.add_argument(
+        "--fresh-stage-two",
+        action="store_true",
+        help="Select one ACT staging target on a fresh two-staged-cube hold",
+    )
+    stage_two.add_argument(
+        "--fresh-stage-two-shadow",
+        action="store_true",
+        help="Log fresh stage-two eligibility without changing incumbent actions",
+    )
+    parser.add_argument(
+        "--fresh-stage-two-min-height-m",
+        type=float,
+        default=0.055,
+        help="Minimum RGB-estimated carried-cube center height (metres)",
+    )
+    parser.add_argument(
+        "--fresh-stage-two-min-feasibility",
+        type=float,
+        default=0.75,
+        help="Minimum learned feasibility probability for a confidently empty slot",
+    )
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument(
         "--refresh-after-redirect",
@@ -499,6 +669,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.explicit_min_staged and args.explicit_slot_checkpoint is None:
         parser.error("--explicit-min-staged requires --explicit-slot-checkpoint")
+    if args.explicit_min_staged and (args.fresh_stage_two or args.fresh_stage_two_shadow):
+        parser.error("Fresh stage-two mode always requires exactly two staged cubes")
     for offset in (args.grid_offset, args.continuous_offset):
         try:
             seeds(args.split, offset, args.episodes_per_domain)
