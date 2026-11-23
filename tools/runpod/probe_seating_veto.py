@@ -22,13 +22,13 @@ YAW_NORM_MIN, YAW_ERROR_MIN_DEG = 0.50, 30.0
 XY_ERROR_MIN_MM = 12.0
 
 
-def exact_rows(paths):
+def exact_rows(paths, source_split="validation"):
     indexed = {}
     for path in paths:
         report = json.loads(path.read_text())
         if (
             report.get("objective") != "native_post_place_observation_audit"
-            or report.get("split") != "validation"
+            or report.get("split") != source_split
             or "seating_shadow_diagnostic" not in report
         ):
             raise ValueError(f"Expected exact scored seating observations in {path}")
@@ -65,7 +65,7 @@ def exact_rows(paths):
     return indexed
 
 
-def join_archive(path, archive, indexed):
+def join_archive(path, archive, indexed, source_split="validation"):
     count = len(archive["seed"])
     with np.load(path, allow_pickle=False) as file:
         domain, tick, stage, clear = (
@@ -78,7 +78,7 @@ def join_archive(path, archive, indexed):
         or stage.dtype.kind not in "iu"
         or clear.dtype != np.bool_
         or (archive["kind"] < 0).any()
-        or (archive["split"] != 1).any()
+        or (source_split == "validation" and (archive["split"] != 1).any())
     ):
         raise ValueError("Expected native validation rows with exact domain, tick, stage and clear")
     remaining = dict(indexed)
@@ -212,12 +212,26 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--internal-train-calibration", action="store_true")
     args = parser.parse_args()
     if args.report.exists() or min(args.batch_size, args.threads) < 1:
         parser.error("Choose a new report path and positive batch size and thread count")
     torch.set_num_threads(args.threads)
     archive = load_archive(args.samples)
-    joined = join_archive(args.samples, archive, exact_rows(args.scores))
+    source_split = "train" if args.internal_train_calibration else "validation"
+    joined = join_archive(
+        args.samples, archive, exact_rows(args.scores, source_split), source_split
+    )
+    if args.internal_train_calibration:
+        held = archive["split"] == 1
+        if not held.any() or held.all():
+            raise ValueError(
+                "Expected a train-only native archive with an internal scene partition"
+            )
+        if set(archive["seed"][held]) & set(archive["seed"][~held]):
+            raise ValueError("Internal calibration shares a scene with training")
+        archive = {key: values[held] for key, values in archive.items()}
+        joined = [row for row, include in zip(joined, held, strict=True) if include]
     rows, metadata = infer(archive, joined, args.checkpoint, args.device, args.batch_size)
 
     def grouped(key):
@@ -233,7 +247,9 @@ def main():
             "objective": "native_seating_veto_shadow",
             "official_score_eligible": False,
             "candidate_changes_actions": False,
-            "split": "validation",
+            "split": "train_internal_validation"
+            if args.internal_train_calibration
+            else "validation",
             "samples": str(args.samples.resolve()),
             "scores": [str(path.resolve()) for path in args.scores],
             "checkpoint": str(args.checkpoint.resolve()),
