@@ -156,6 +156,7 @@ class _MacroRollout(_Rollout):
     midpoint_recovery_routing: MidpointRecoveryRouting | None = None
     midpoint_staging_scores: dict[int, dict[str, int]] | None = None
     stage_two_switch: StageTwoPrimarySwitch | None = None
+    primary_query_observer: Callable[["_MacroRollout", dict], None] | None = None
 
     def __init__(
         self,
@@ -785,6 +786,8 @@ def _predict_handoff(
 
 
 def _primary_chunk(rollout, observations, primary, commands, estimate, count, *, compressing=False):
+    if not compressing and rollout.primary_query_observer is not None:
+        rollout.primary_query_observer(rollout, observations[0])
     stage_two = rollout.stage_two_switch
     if (
         stage_two is not None
@@ -1096,6 +1099,7 @@ def evaluate_macro(
     stage_two_slots_checkpoint: str | None = None,
     stage_two_carried_checkpoint: str | None = None,
     stage_two_require_blue_up: bool = False,
+    primary_query_observer: Callable[[_MacroRollout, dict], None] | None = None,
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
     assembly_recovery_before_first_stage: bool = False,
@@ -1123,6 +1127,8 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    if primary_query_observer is not None and (objective != "assembly" or batch_size != 1):
+        raise ValueError("Primary query observations require assembly and batch size 1")
     stage_two_paths = (
         stage_two_checkpoint,
         stage_two_slots_checkpoint,
@@ -1246,6 +1252,7 @@ def evaluate_macro(
         staged_motions_per_query is not None
         or staged_grasp_diagnostics
         or stage_two_checkpoint is not None
+        or primary_query_observer is not None
     ) and not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
         raise ValueError("Staging options require RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
@@ -1434,6 +1441,7 @@ def evaluate_macro(
             rollout.stage_two_switch = StageTwoPrimarySwitch(
                 stage_two, stage_two_gate, require_blue_up=stage_two_require_blue_up
             )
+        rollout.primary_query_observer = primary_query_observer
         if assembly_recovery is not None:
             rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
                 stall_before_first_stage=assembly_recovery_before_first_stage
@@ -1453,7 +1461,7 @@ def evaluate_macro(
     active = [start(first, next(pending))]
     active.extend(start(simulation(model=first.model), next(pending)) for _ in range(size - 1))
     max_motions = max(motions_per_query, staged_motions_per_query or motions_per_query)
-    routed = any(
+    routed = primary_query_observer is not None or any(
         actor is not None
         for actor in (
             placement,
