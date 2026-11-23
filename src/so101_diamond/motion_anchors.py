@@ -28,6 +28,7 @@ MIN_YAW_JAW_PROJECTION = 0.25
 
 class MotionAnchors(nn.Module):
     anchor_count = 3 * CUBE_COUNT + 3
+    staging_anchor_slice = slice(2 * CUBE_COUNT + 2, 3 * CUBE_COUNT + 2)
     compression_anchor_count = 3 * len(COMPRESSION_SIDES)
     held_placement_anchor_count = CUBE_COUNT
 
@@ -128,7 +129,13 @@ class MotionAnchors(nn.Module):
         return command, scores, anchors
 
     def resolve(
-        self, output: Tensor, poses: Tensor, pinch: Tensor, *, pinch_frame: Tensor | None = None
+        self,
+        output: Tensor,
+        poses: Tensor,
+        pinch: Tensor,
+        *,
+        pinch_frame: Tensor | None = None,
+        staging_bias: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor | None]:
         palm = ((pinch[..., :2] - self.origin) / POSITION_SCALE_M).unsqueeze(1)
         cubes = poses[..., :2].float()
@@ -148,6 +155,16 @@ class MotionAnchors(nn.Module):
             anchors = torch.cat((anchors, (points - self.origin) / POSITION_SCALE_M), dim=1)
         anchor_count = anchors.shape[1]
         raw, scores = output.float().split((MOTION_OUTPUT_SIZE, anchor_count), dim=-1)
+        if staging_bias is not None:
+            stage = self.staging_anchor_slice
+            scores = torch.cat(
+                (
+                    scores[..., : stage.start],
+                    scores[..., stage] + staging_bias[:, None].float(),
+                    scores[..., stage.stop :],
+                ),
+                dim=-1,
+            )
         if self.use_held_placement_anchors:
             split = anchor_count - self.held_placement_anchor_count
             held_scores = scores[..., split:].masked_fill(~available[:, None], -torch.inf)
