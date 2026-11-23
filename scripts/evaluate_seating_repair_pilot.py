@@ -535,16 +535,21 @@ class _PilotRollout(macro._MacroRollout):
         return result
 
 
-def _run_b1(args, factory, gate, repair):
+def _run_b1(args, factory, gate, repair, *, signed_grasp=None):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
     trace, observation, policies = None, None, {}
     read_held_phase, phase_logits = False, None
+    signed_tail, signed_estimate = None, None
     validated = False
     protect = args.protect_staged_grasps or args.recover_after_staged_grasp
 
     class Watch(_PilotRollout):
-        pass
+        def run_predictions(self, predictions):
+            result = super().run_predictions(predictions)
+            if result is not None and signed_grasp is not None:
+                result["signed_grasp"] = signed_grasp.report(self)
+            return result
 
     Watch.gate, Watch.actor, Watch.mode = gate, repair, args.mode
     Watch.task = args.task
@@ -553,7 +558,15 @@ def _run_b1(args, factory, gate, repair):
     Watch.stock_compression = args.stock_compression
 
     def predict(policy, preprocess, observations, count, **kwargs):
-        nonlocal phase_logits
+        nonlocal phase_logits, signed_tail
+        native_count = count
+        signed_primary = (
+            signed_grasp is not None and policies[id(policy)] == "q" and kwargs.get("with_poses")
+        )
+        if signed_primary:
+            count = min(10, policy.config.chunk_size)
+            if count < native_count:
+                raise ValueError("Signed grasp requires the native Q chunk width")
         if read_held_phase and policies[id(policy)] == "q" and kwargs.get("with_poses"):
             # This Q already returns routing logits through its joint-target head.
             output = base_predict(
@@ -564,6 +577,9 @@ def _run_b1(args, factory, gate, repair):
                 output = (*output[:2], None)
         else:
             output = base_predict(policy, preprocess, observations, count, **kwargs)
+        if signed_primary:
+            signed_tail = output[0]
+            output = (signed_tail[:, :native_count], *output[1:])
         trace["calls"].append(
             {
                 "actor": policies[id(policy)],
@@ -574,8 +590,11 @@ def _run_b1(args, factory, gate, repair):
         return output
 
     def primary(rollout, actor, commands, estimate, count, *, compressing=False):
+        nonlocal signed_estimate
         output = base_primary(rollout, actor, commands, estimate, count, compressing=compressing)
         trace["selected"] = "q"
+        if signed_grasp is not None and not compressing:
+            signed_estimate = estimate
         if rollout.gate is not None and not compressing:
             rollout._consider(observation)
             if rollout.task == "stage-three-held":
@@ -588,6 +607,8 @@ def _run_b1(args, factory, gate, repair):
 
     def handoff(rollout, observations, actor, *positional, **actors):
         nonlocal trace, observation, policies, validated, read_held_phase, phase_logits
+        nonlocal signed_tail, signed_estimate
+        signed_tail, signed_estimate = None, None
         if not validated:
             if repair is not None:
                 macro._validate_staged_policy(actor[0], repair[0], label="seating repair")
@@ -683,6 +704,13 @@ def _run_b1(args, factory, gate, repair):
             if rollout._awaiting_held():
                 rollout.held_arm.update(status="native_specialist_selected", end_tick=rollout.steps)
             rollout.latest_q = None
+        if (
+            signed_grasp is not None and trace["selected"] == "q"
+            and signed_tail is not None and signed_estimate is not None
+        ):
+            output = signed_grasp.apply(rollout, observation, output, signed_tail, signed_estimate, trace)
+        if signed_grasp is not None:
+            signed_grasp.record_query(rollout, trace)
         trace["chunk"] = _digest(output)
         rollout.tape.append(trace)
         return output
@@ -744,7 +772,20 @@ def _evaluate(args):
             or repair[0].config.chunk_size < REPAIR_CADENCE
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
-    report = _run_b1(args, factory, gate, repair)
+    signed = None
+    if getattr(args, "signed_grasp", "off") != "off":
+        from signed_grasp_pilot import SignedGraspPilot
+
+        from so101_diamond.signed_grasp import load_head, sha256_file
+
+        head = load_head(args.signed_grasp_checkpoint, args.bundle / "q", args.device)
+        signed = SignedGraspPilot(args.signed_grasp, head, factory.args[-1], args.device)
+    report = _run_b1(args, factory, gate, repair, signed_grasp=signed)
+    if signed is not None:
+        report["signed_grasp"] = {
+            "mode": args.signed_grasp,
+            "checkpoint_sha256": sha256_file(args.signed_grasp_checkpoint),
+        }
     if args.recover_after_staged_grasp:
         report["recover_after_staged_grasp"] = True
     report.update(
@@ -1065,6 +1106,8 @@ def main():
     evaluate.add_argument("--audit-staged-grasps", action="store_true")
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
+    evaluate.add_argument("--signed-grasp", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--signed-grasp-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1078,9 +1121,16 @@ def main():
     verify = modes.add_parser("verify")
     verify.add_argument("off", type=Path)
     verify.add_argument("candidate", type=Path)
+    verify_grasp = modes.add_parser("verify-signed-grasp")
+    verify_grasp.add_argument("off", type=Path)
+    verify_grasp.add_argument("candidate", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         _verify(args.off, args.candidate)
+    elif args.command == "verify-signed-grasp":
+        from signed_grasp_pilot import verify
+
+        verify(args.off, args.candidate)
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
@@ -1096,6 +1146,10 @@ def main():
             args.mode != "off" or args.seating_checkpoint is None
         ):
             parser.error("Stock compression requires --mode off and the fixed seating observer")
+        if args.signed_grasp != "off" and (
+            args.mode != "off" or args.stock_compression != "off" or args.signed_grasp_checkpoint is None
+        ):
+            parser.error("Signed grasp requires the stock B1 route and a signed grasp checkpoint")
         if (args.protect_staged_grasps or args.recover_after_staged_grasp) and (
             args.mode != "off" or args.stock_compression != "off"
         ):
