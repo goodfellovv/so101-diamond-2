@@ -13,6 +13,7 @@ import mujoco
 import numpy as np
 from carried_yaw_pilot import intended_slot, load_adjustment
 from evaluate_slot_reroute import AssemblyReroute
+from initial_face_b1 import ALL_UP_DOT, DOWN_DOT, choose_initial_side, verify_side
 from native_held_release import write_json
 
 from so101_diamond import macro_rollout as macro
@@ -178,6 +179,7 @@ class _PilotRollout(macro._MacroRollout):
         self.hold_checks = []
         self.first_staged_grasp = None
         self.staged_grasp_recovery_query = None
+        self.initial_side = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -532,13 +534,15 @@ class _PilotRollout(macro._MacroRollout):
                 result["repair_pilot"]["staged_grasp_recovery_query"] = (
                     self.staged_grasp_recovery_query
                 )
+            if self.initial_side is not None:
+                result["initial_side_selection"] = self.initial_side
         return result
 
 
-def _run_b1(args, factory, gate, repair):
+def _run_b1(args, factory, gate, repair, *, side=None):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
-    trace, observation, policies = None, None, {}
+    trace, observation, current, policies = None, None, None, {}
     read_held_phase, phase_logits = False, None
     validated = False
     protect = args.protect_staged_grasps or args.recover_after_staged_grasp
@@ -552,6 +556,15 @@ def _run_b1(args, factory, gate, repair):
     Watch.compress_after_stage_three = args.compress_after_stage_three
     Watch.stock_compression = args.stock_compression
 
+    def record(policy, observations, output):
+        trace["calls"].append(
+            {
+                "actor": policies[id(policy)],
+                "input": _digest(observations[0]),
+                "outputs": [_digest(value) for value in output],
+            }
+        )
+
     def predict(policy, preprocess, observations, count, **kwargs):
         nonlocal phase_logits
         if read_held_phase and policies[id(policy)] == "q" and kwargs.get("with_poses"):
@@ -564,17 +577,33 @@ def _run_b1(args, factory, gate, repair):
                 output = (*output[:2], None)
         else:
             output = base_predict(policy, preprocess, observations, count, **kwargs)
-        trace["calls"].append(
-            {
-                "actor": policies[id(policy)],
-                "input": _digest(observations[0]),
-                "outputs": [_digest(value) for value in output],
-            }
-        )
+        record(policy, observations, output)
+        if side is not None and current.initial_side is None and policies[id(policy)] == "q":
+            if current.steps != 0 or not kwargs.get("with_poses"):
+                raise RuntimeError("Expected the first native Q pose query before any actuation")
+            poses = output[1]
+            current.initial_side = choose_initial_side(poses[0] if poses is not None else None)
+            if current.initial_side["actor"] == "pooled":
+                # Preserve the standalone Pooled policy with shadow grasp diagnostics.
+                current.protect_staged_grasps = False
+                output = base_predict(*side, observations, count, **kwargs)
+                record(side[0], observations, output)
         return output
 
+    def selected_primary(rollout, actor):
+        if rollout.initial_side is not None and rollout.initial_side["actor"] == "pooled":
+            return side
+        return actor
+
     def primary(rollout, actor, commands, estimate, count, *, compressing=False):
-        output = base_primary(rollout, actor, commands, estimate, count, compressing=compressing)
+        output = base_primary(
+            rollout,
+            selected_primary(rollout, actor),
+            commands,
+            estimate,
+            count,
+            compressing=compressing,
+        )
         trace["selected"] = "q"
         if rollout.gate is not None and not compressing:
             rollout._consider(observation)
@@ -587,7 +616,7 @@ def _run_b1(args, factory, gate, repair):
         return output
 
     def handoff(rollout, observations, actor, *positional, **actors):
-        nonlocal trace, observation, policies, validated, read_held_phase, phase_logits
+        nonlocal trace, observation, current, policies, validated, read_held_phase, phase_logits
         if not validated:
             if repair is not None:
                 macro._validate_staged_policy(actor[0], repair[0], label="seating repair")
@@ -604,11 +633,28 @@ def _run_b1(args, factory, gate, repair):
                 )
             ):
                 raise ValueError("Held stage three requires the incumbent Q routing and joint head")
+            if side is not None:
+                macro._validate_staged_policy(actor[0], side[0], label="initial side")
+                flags = ("use_joint_target_head", "use_learned_query_boundaries")
+                if (
+                    any(
+                        getattr(actor[0].config, name, False) != getattr(side[0].config, name, False)
+                        for name in flags
+                    )
+                    or getattr(side[0].config, "use_desired_staging_slot", False)
+                    or side[0].config.chunk_size < REPAIR_CADENCE
+                    or not callable(getattr(side[0], "predict_motion_chunk_with_poses", None))
+                ):
+                    raise ValueError("Expected the side ACT to match incumbent RGB/q motion inputs")
             validated = True
+        current = rollout
         observation = observations[0]
         read_held_phase = rollout._awaiting_held() and observation[STATE][-1] <= 0.25
         phase_logits = None
         policies = {id(actor[0]): "q"}
+        if side is not None:
+            policies[id(side[0])] = "pooled"
+            actor = selected_primary(rollout, actor)
         for name in ("staged", "late_assembly", "assembly_recovery"):
             if actors.get(name) is not None:
                 policies[id(actors[name][0])] = name
@@ -744,7 +790,20 @@ def _evaluate(args):
             or repair[0].config.chunk_size < REPAIR_CADENCE
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
-    report = _run_b1(args, factory, gate, repair)
+    side_checkpoint = getattr(args, "initial_side_checkpoint", None)
+    if side_checkpoint is None:
+        report = _run_b1(args, factory, gate, repair)
+    else:
+        side = _load_act(str(side_checkpoint), args.device)[:2]
+        report = _run_b1(args, factory, gate, repair, side=side)
+        report["initial_side_routing"] = {
+            "pooled_checkpoint": str(side_checkpoint.resolve()),
+            "down_dot": DOWN_DOT,
+            "all_up_dot": ALL_UP_DOT,
+            "counts": dict(
+                Counter(row["initial_side_selection"]["actor"] for row in report["episodes"])
+            ),
+        }
     if args.recover_after_staged_grasp:
         report["recover_after_staged_grasp"] = True
     report.update(
@@ -1065,6 +1124,7 @@ def main():
     evaluate.add_argument("--audit-staged-grasps", action="store_true")
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
+    evaluate.add_argument("--initial-side-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1078,9 +1138,15 @@ def main():
     verify = modes.add_parser("verify")
     verify.add_argument("off", type=Path)
     verify.add_argument("candidate", type=Path)
+    side_verify = modes.add_parser("verify-initial-side")
+    for name in ("q_recovery", "pooled", "live"):
+        side_verify.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         _verify(args.off, args.candidate)
+    elif args.command == "verify-initial-side":
+        reports = (json.loads(path.read_text()) for path in (args.q_recovery, args.pooled, args.live))
+        print(json.dumps(verify_side(*reports, digest=_digest), indent=2))
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
@@ -1100,6 +1166,8 @@ def main():
             args.mode != "off" or args.stock_compression != "off"
         ):
             parser.error("Staged-grasp protection requires --mode off and --stock-compression off")
+        if args.initial_side_checkpoint is not None and not args.recover_after_staged_grasp:
+            parser.error("Initial side selection requires --recover-after-staged-grasp")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
