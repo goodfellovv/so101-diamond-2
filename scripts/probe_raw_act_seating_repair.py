@@ -32,8 +32,11 @@ from so101_diamond.macro_rollout import (
     _MacroRollout,
     _predict_macros,
     _validate_staged_policy,
+    decode_motion,
 )
-from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
+from so101_diamond.motion import PoseMove
+from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY, MOTION_OUTPUT_SIZE
+from so101_diamond.placement_routing import SPECIALIST_HOLD_RADIUS_M, STAGING_CENTERS
 from so101_diamond.recovery import _integration, _loose_rejection, _restore, _snapshot
 from so101_diamond.repair_pickup_cue import (
     PICKUP_CLOSED_JAW_RAD,
@@ -49,6 +52,9 @@ NEXT_SLOT_LIMIT = 480
 MAX_QUERIES_WITHOUT_TICKS = 32
 STAGED_COUNTS = {"stage-one": 1, "stage-two": 2, "next-slot": 3}
 SEAT_ORDINALS = {1: "first", 2: "second", 3: "third"}
+AUDIT_QUERY_MACROS = 3
+AUDIT_APPROACH_CUBE_Z_M = 0.045
+AUDIT_APPROACH_TOOL_UP = 0.90
 
 
 class _RepairRollout(_MacroRollout):
@@ -158,6 +164,73 @@ def history_from(states):
     return history
 
 
+def _first_held_query(rollout, commands):
+    offset, _ = rollout.scores[0].probe._held_pose(rollout.target_cubes[0])
+    jaw = float(rollout.last_command[-1])
+    decoded, first_approach = [], None
+    for index, values in enumerate(commands[:AUDIT_QUERY_MACROS]):
+        try:
+            motion = decode_motion(
+                values[:MOTION_OUTPUT_SIZE], rollout.sim.limits, rollout.limit, spatial=True
+            )
+        except ValueError as error:
+            decoded.append({"decode_error": str(error)})
+            continue
+        if isinstance(motion, PoseMove):
+            jaw = motion.gripper
+        center = motion.position + motion.frame @ offset
+        distances = np.linalg.norm(STAGING_CENTERS - center[:2], axis=1)
+        nearest = int(distances.argmin())
+        decoded.append(
+            {
+                "motion_kind": type(motion).__name__,
+                "pinch_xyz_m": motion.position.round(6).tolist(),
+                "tool_frame": motion.frame.round(6).tolist(),
+                "planned_jaw_rad": round(jaw, 6),
+                "projected_cube_xyz_m": center.round(6).tolist(),
+                "nearest_staging_slot": nearest,
+                "nearest_staging_xy_mm": round(float(distances[nearest] * 1000), 3),
+            }
+        )
+        if (
+            first_approach is None
+            and distances[nearest] <= SPECIALIST_HOLD_RADIUS_M
+            and center[2] >= AUDIT_APPROACH_CUBE_Z_M
+            and motion.frame[2, 2] >= AUDIT_APPROACH_TOOL_UP
+            and jaw <= PICKUP_CLOSED_JAW_RAD
+        ):
+            first_approach = index
+    return {
+        "raw_shape": list(commands.shape),
+        "raw_dtype": commands.dtype.str,
+        "raw_sha256": sha256(commands.tobytes()).hexdigest(),
+        "decoded_macros": decoded,
+        "first_approach_macro": first_approach,
+    }
+
+
+def _goal_sensitivity(goals):
+    first = {int(slot): trial["first_query"] for slot, trial in goals.items()}
+    approach = {}
+    xy = []
+    for slot, query in first.items():
+        macros = query["decoded_macros"]
+        index = query["first_approach_macro"]
+        approach[slot] = macros[index]["nearest_staging_slot"] if index is not None else None
+        if macros and "projected_cube_xyz_m" in macros[0]:
+            xy.append(macros[0]["projected_cube_xyz_m"][:2])
+    span = None
+    if len(xy) > 1:
+        centers = np.asarray(xy)
+        span = float(1000 * np.linalg.norm(centers[:, None] - centers[None, :], axis=2).max())
+    return {
+        "explicit_distinct_raw_chunks": len({query["raw_sha256"] for query in first.values()}),
+        "explicit_first_macro_projected_xy_span_mm": span,
+        "first_approach_nearest_slot_by_goal": approach,
+        "first_approach_goal_matches": sum(goal == nearest for goal, nearest in approach.items()),
+    }
+
+
 def run_trial(
     sim,
     row,
@@ -175,6 +248,7 @@ def run_trial(
     target_name="released_cube",
     step_observer=None,
     stop_before_query=None,
+    audit_first_query=False,
 ):
     import torch
 
@@ -220,6 +294,7 @@ def run_trial(
         if cue_valid
         else nullcontext()
     )
+    first_query = None
     with hook:
         while True:
             if stop_before_query is not None:
@@ -231,6 +306,8 @@ def run_trial(
             if cue_valid and rollout.first_measured_close_tick is None:
                 observation[REPAIR_PICKUP_CUE] = cue
             commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
+            if audit_first_query and rollout.queries == 0:
+                first_query = _first_held_query(rollout, commands)
             before = rollout.steps
             if rollout.run_predictions(commands) is not None:
                 if rollout.steps != limit:
@@ -243,6 +320,8 @@ def run_trial(
                 break
             observation = rollout.observe()
     result = rollout.report(reason)
+    if first_query is not None:
+        result["first_query"] = first_query
     if observer is not None:
         result["pickup_cue"] = {
             "world_xyz": cue[:3].tolist() if cue_valid else None,
@@ -288,7 +367,20 @@ def _remaining_targets(sim, row, event, staged, count):
     return tuple(sorted(cubes)), tuple(sorted(slots))
 
 
-def _native_held_pair(sim, row, start, rgb, staged, bodies, vacancies, actors, cadence, limit):
+def _native_held_pair(
+    sim,
+    row,
+    start,
+    rgb,
+    staged,
+    bodies,
+    vacancies,
+    actors,
+    cadence,
+    limit,
+    *,
+    audit_first_query=False,
+):
     capture = HeldCapture(bodies, staged, native_partial=True)
     prefix = run_trial(
         sim,
@@ -327,15 +419,19 @@ def _native_held_pair(sim, row, start, rgb, staged, bodies, vacancies, actors, c
             limit=HELD_PLACEMENT_LIMIT,
             target_name="held_cube",
             step_observer=controls.observe,
+            audit_first_query=audit_first_query,
         )
         return placed | controls.receipt(placed)
 
-    return result | {
+    result |= {
         "held_cube": capture.held_cube,
         "held_receipt": capture.receipt,
         "q": resume("q", None),
         "explicit_goals": {str(vacancy): resume("explicit", vacancy) for vacancy in vacancies},
     }
+    if audit_first_query:
+        result["first_query_goal_sensitivity"] = _goal_sensitivity(result["explicit_goals"])
+    return result
 
 
 def assay(
@@ -349,6 +445,7 @@ def assay(
     observer=None,
     staged_count=None,
     held_continuation=False,
+    audit_first_query=False,
     limit=LIMIT,
 ):
     multiple_vacancies = staged_count in (1, 2)
@@ -441,7 +538,17 @@ def assay(
         if held_continuation:
             result["initial_integration_sha256"] = sha256(start.integration.tobytes()).hexdigest()
             yield result | _native_held_pair(
-                sim, row, start, rgb, staged, bodies, vacancies, actors, cadence, limit
+                sim,
+                row,
+                start,
+                rgb,
+                staged,
+                bodies,
+                vacancies,
+                actors,
+                cadence,
+                limit,
+                audit_first_query=audit_first_query,
             )
             continue
         if multiple_vacancies:
@@ -600,11 +707,32 @@ def summarize_vacancies(rows, *, staged_count):
 
 def summarize_held_vacancies(rows, *, staged_count):
     admitted = [row for row in rows if row["held_admission"] == "admitted"]
-    return {
+    report = {
         "eligible_native_clear_starts": len(rows),
         "held_admission": dict(Counter(row["held_admission"] for row in rows)),
         "paired_continuation_scenes": len(admitted),
     } | summarize_vacancies(admitted, staged_count=staged_count)
+    sweeps = [
+        row["first_query_goal_sensitivity"]
+        for row in admitted
+        if "first_query_goal_sensitivity" in row
+    ]
+    if sweeps:
+        report["first_query_goal_sweep"] = {
+            "scenes": len(sweeps),
+            "scenes_with_identical_explicit_chunks": sum(
+                sweep["explicit_distinct_raw_chunks"] == 1 for sweep in sweeps
+            ),
+            "explicit_goals_with_an_approach": sum(
+                nearest is not None
+                for sweep in sweeps
+                for nearest in sweep["first_approach_nearest_slot_by_goal"].values()
+            ),
+            "explicit_goals_with_a_matching_approach": sum(
+                sweep["first_approach_goal_matches"] for sweep in sweeps
+            ),
+        }
+    return report
 
 
 def main():
@@ -628,6 +756,11 @@ def main():
         help="Pair 200-tick placement trials from the first qualifying held query in stages 1–2",
     )
     parser.add_argument(
+        "--first-query-goal-sweep",
+        action="store_true",
+        help="Record the first executed-policy query for held continuation trials",
+    )
+    parser.add_argument(
         "--max-steps", type=int, help="Servo cap (repair 320, advancement 480, held search 800)"
     )
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
@@ -647,6 +780,8 @@ def main():
     advancing = staged_count is not None
     if args.held_continuation and staged_count not in (1, 2):
         parser.error("Held continuation requires --task stage-one or stage-two")
+    if args.first_query_goal_sweep and not args.held_continuation:
+        parser.error("The goal sweep requires --held-continuation")
     limit = NEXT_SLOT_LIMIT if advancing else LIMIT
     if args.held_continuation:
         limit = HELD_SEARCH_LIMIT
@@ -695,6 +830,7 @@ def main():
                     observer=observer,
                     staged_count=staged_count,
                     held_continuation=args.held_continuation,
+                    audit_first_query=args.first_query_goal_sweep,
                     limit=limit,
                 )
             )
@@ -722,6 +858,15 @@ def main():
             "q_search_servo_cap": limit,
             "blue_up_normal_min": BLUE_UP_MIN,
             "control_receipt_encoding": CONTROL_RECEIPT_ENCODING,
+        }
+    if args.first_query_goal_sweep:
+        scope["first_query_goal_sweep"] = {
+            "decoded_macros_per_query": AUDIT_QUERY_MACROS,
+            "cube_center_projection": "rigid_offset_from_held_snapshot_diagnostic_only",
+            "max_slot_distance_m": SPECIALIST_HOLD_RADIUS_M,
+            "min_cube_z_m": AUDIT_APPROACH_CUBE_Z_M,
+            "min_tool_up_dot": AUDIT_APPROACH_TOOL_UP,
+            "max_planned_closed_jaw_rad": PICKUP_CLOSED_JAW_RAD,
         }
     write_json(
         args.report,
