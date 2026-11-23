@@ -208,7 +208,7 @@ def _baseline_slice(path, split, domain, expected, primary, b1):
     }
 
 
-def evaluate(args):
+def evaluate(args, *, requests=None):
     bundle = args.bundle.resolve()
     primary = str(bundle / "q")
     refresh = getattr(args, "refresh_after_redirect", False)
@@ -240,9 +240,17 @@ def evaluate(args):
     }
     offsets = {"grid": args.grid_offset, "continuous": args.continuous_offset}
     domains = PLACEMENT_DOMAINS if args.domain == "both" else (args.domain,)
-    requests = {
-        domain: seeds(args.split, offsets[domain], args.episodes_per_domain) for domain in domains
-    }
+    if requests is None:
+        requests = {
+            domain: seeds(args.split, offsets[domain], args.episodes_per_domain)
+            for domain in domains
+        }
+    elif (
+        not candidate_only
+        or tuple(requests) != domains
+        or any(len(requested) != args.episodes_per_domain for requested in requests.values())
+    ):
+        raise ValueError("Explicit reset requests require complete candidate-only domain coverage")
     baselines = {}
     if args.baseline_dir is not None:
         baselines = {
