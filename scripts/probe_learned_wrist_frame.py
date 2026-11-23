@@ -8,19 +8,25 @@ import numpy as np
 import torch
 from carried_yaw_pilot import load_adjustment
 from fit_reachable_wrist_projection import (
+    ANGLE_STEPS,
     FEATURES,
     HELD_SEEDS,
+    MAX_TRAIN_BRANCH_RAD,
+    OPEN_JAW,
+    PROFILE,
     SCHEMA,
     TRAIN_SEEDS,
+    WORKSPACE_X,
+    WORKSPACE_Y_ABS,
+    WORKSPACE_Z,
     axis6,
-    frame_angle,
+    in_workspace,
     load_head,
     robot_model,
 )
 from native_held_release import write_json
 from probe_native_rotation_only_line import (
     MAX_ROTATION_DEG,
-    NATIVE_POSITION_TOLERANCE_M,
     OFFSETS,
     ROSTER,
     _archive,
@@ -36,6 +42,16 @@ PASSIVE_SHA = {
     "grid": "fb24f1a453eb3a886ec3071f3cbce85c6fff3b8d0571c4e5855140f1a789f723",
     "continuous": "63f78742a02d86ea107843520b493348c33ac43090fc0644b946ed77292b0ba2",
 }
+FIT_SOURCE_SHA = "cf1beb13c3376860c48dfa484de7a1b8012e9ee03aa82e21e487f1a690f58046"
+SYNTHETIC_SCOPE = dict(
+    workspace_x_m=list(WORKSPACE_X),
+    maximum_abs_y_m=WORKSPACE_Y_ABS,
+    workspace_z_m=list(WORKSPACE_Z),
+    minimum_jaw_rad=OPEN_JAW,
+    maximum_sample_branch_rad=MAX_TRAIN_BRANCH_RAD,
+    maximum_travel_m=dict(pose=0.19, line=0.10),
+    direction_perturbations_deg=list(ANGLE_STEPS),
+)
 
 
 def passive_case(path, domain):
@@ -60,12 +76,16 @@ def passive_case(path, domain):
 
 
 def artifact(directory, receipt_sha):
+    if sha256_file(Path(__file__).with_name("fit_reachable_wrist_projection.py")) != FIT_SOURCE_SHA:
+        raise ValueError("The V2 fitter source differs from the pinned frame-only implementation")
     path = directory / "receipt.json"
     if sha256_file(path) != receipt_sha:
         raise ValueError("Expected the checksum-pinned synthetic training receipt")
     receipt = json.loads(path.read_bytes())
     if (
         receipt["schema"] != SCHEMA
+        or receipt["projection_profile"] != PROFILE
+        or receipt["synthetic_scope"] != SYNTHETIC_SCOPE
         or receipt["features"] != FEATURES
         or receipt["training_data"] != "synthetic_fk_only"
         or receipt["kinematic_only"] is not True
@@ -93,34 +113,32 @@ def propose(head, live, requested, controller):
     reference = torch.tensor(requested.frame, dtype=torch.float32)
     measured = torch.from_numpy(q)
     with torch.inference_mode():
-        predicted, position, witness = head(measured, torch.from_numpy(xyz), axis6(reference))
+        predicted = head(measured, torch.from_numpy(xyz), axis6(reference))
+        if predicted.shape != (3, 3):
+            raise ValueError("The V2 head must return one wrist frame")
         fk_xyz, fk_frame = head.fk(measured[:5])
-        edit = float(frame_angle(predicted, reference))
     native_xyz, native_frame, _ = controller.forward_pose(q)
     if not np.allclose(fk_xyz.numpy(), native_xyz, rtol=0, atol=2e-6) or not np.allclose(
         fk_frame.numpy(), native_frame, rtol=0, atol=1e-5
     ):
         raise RuntimeError("Learned and native pinch frames disagree on the exact measured joints")
     frame = predicted.numpy().astype(np.float64)
-    if (
-        not np.isfinite(frame).all()
-        or not np.isfinite(position.numpy()).all()
-        or not np.isfinite(witness.numpy()).all()
-    ):
+    if not np.isfinite(frame).all():
         return [], dict(status="nonfinite_learned_orientation")
     if not np.allclose(frame.T @ frame, np.eye(3), rtol=0, atol=2e-5) or np.linalg.det(frame) <= 0:
         return [], dict(status="invalid_learned_wrist_basis")
-    xyz_error = float(np.linalg.norm(position.numpy() - requested.position))
+    relative = frame @ requested.frame.T
+    axial = relative[[2, 0, 1], [1, 2, 0]] - relative[[1, 2, 0], [2, 0, 1]]
+    edit = float(np.degrees(np.arctan2(np.linalg.norm(axial), np.trace(relative) - 1)))
     detail = dict(
+        representation=PROFILE,
         learned_frame=frame.tolist(),
+        requested_frame=requested.frame.tolist(),
         edit_deg=edit,
         native_target_xyz_m=requested.position.tolist(),
         native_jaw_rad=requested.gripper,
         measured_q_rad=q.tolist(),
-        witness_q_rad=witness.tolist(),
-        witness_xyz_m=position.tolist(),
-        witness_position_error_m=xyz_error,
-        witness_position_within_native_tolerance=xyz_error <= NATIVE_POSITION_TOLERANCE_M,
+        requested_xyz_in_synthetic_workspace=bool(in_workspace(torch.from_numpy(xyz[None]))[0]),
     )
     if not 0.01 <= edit <= MAX_ROTATION_DEG:
         return [], dict(status="learned_orientation_outside_fixed_edit_bound", **detail)
@@ -183,6 +201,14 @@ def main():
             head_receipt_sha256=args.head_receipt_sha256,
             head_weights_sha256=receipt["weights_sha256"],
             geometry_sha256=receipt["geometry_sha256"],
+            head_schema=receipt["schema"],
+            projection_profile=receipt["projection_profile"],
+            head_fit_source_sha256=FIT_SOURCE_SHA,
+            head_training_steps=receipt["steps"],
+            head_train_loss_sha256=receipt["train_loss_sha256"],
+            head_train_seeds=receipt["train_seeds"],
+            head_held_seeds=receipt["held_seeds"],
+            head_synthetic_scope=receipt["synthetic_scope"],
         )
     if args.preflight_only:
         write_json(args.output, metadata)
