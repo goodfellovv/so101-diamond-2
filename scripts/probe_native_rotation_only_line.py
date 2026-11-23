@@ -349,8 +349,9 @@ def _certify(live, requested, marker, *, measured_slew=False):
     ), None
 
 
-def _run(args, original, factory, markers, passive_cases, *, certify=None):
+def _run(args, original, factory, markers, passive_cases, *, certify=None, after_splice=None):
     plans, boundaries, certificates = {}, {}, {}
+    routing_receipts = {}
     if certify is None:
         certify = partial(_certify, measured_slew=args.frame_profile == "measured-slew")
 
@@ -414,6 +415,10 @@ def _run(args, original, factory, markers, passive_cases, *, certify=None):
             self._sample_progress()
             self._record_recovery_motion(rejected=False)
             certificates[self.seed]["post_splice"] = dict(tick=self.steps, actuators=self.controls.hexdigest())
+            if after_splice is not None:
+                if self.seed in routing_receipts:
+                    raise RuntimeError(f"Post-splice routing callback repeated at {self.seed}")
+                routing_receipts[self.seed] = after_splice(self, certificates[self.seed])
             raise macro._SpecialistRefresh
 
     tested = _observe_native(
@@ -442,6 +447,11 @@ def _run(args, original, factory, markers, passive_cases, *, certify=None):
             full_stock_actuator_parity=True, stock=_outcome(row, marker["tick"]),
             candidate=None if candidate is None else _outcome(candidate, marker["tick"]),
         )
+        if seed in routing_receipts:
+            results[seed]["post_splice_routing"] = routing_receipts[seed] | dict(
+                candidate_full_actuator_sha256=candidate["repair_pilot"]["actuator_sha256"],
+                candidate_recovery_intervals=candidate["assembly_recovery_intervals"],
+            )
     return results
 
 
