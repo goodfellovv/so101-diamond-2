@@ -25,6 +25,7 @@ MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
 MACRO_STAGING_APPROACH = "diamond.staging_approach"
+RETAINED_STAGE_PROGRESS = "diamond.retained_stage_progress"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,

@@ -25,6 +25,7 @@ from .macro_targets import (
     MACRO_STAGING_APPROACH,
     MACRO_TARGET,
     MOTION_ROLE_COUNT,
+    RETAINED_STAGE_PROGRESS,
     TURN_MOTION_ROLE,
 )
 from .motion_anchors import MotionAnchors
@@ -522,8 +523,18 @@ class DiamondACTPolicy(ACTPolicy):
         )
         target = batch[MACRO_TARGET]
         weight = target[..., -1]
+        progress = getattr(self, "_retained_progress_objective", None)
+        if progress is not None:
+            if MACRO_COMMAND_MULTIPLIER in batch:
+                raise ValueError("Retained-stage supervision owns the command weights")
+            weight, q_anchor_loss, progress_stats = progress(
+                output, weight, batch[RETAINED_STAGE_PROGRESS]
+            )
         count = weight.sum().clamp_min(1)
         command_weight, command_count = weight, count
+        if progress is not None:
+            positive_weight = weight.sum()
+            command_count = torch.where(positive_weight > 0, positive_weight, 1.0)
         if MACRO_COMMAND_MULTIPLIER in batch:
             command_weight = weight * batch[MACRO_COMMAND_MULTIPLIER]
             command_count = command_weight.sum()
@@ -620,15 +631,13 @@ class DiamondACTPolicy(ACTPolicy):
             joint_motion = (errors[..., 2:8] / self.residual_action_scale).mean(-1)
         joint_motion = joint_motion + 0.15 * errors[..., 17]
         cartesian_motion = pose_error + 0.10 * errors[..., 19]
-        command_loss = (
-            (
-                classification
-                + joint_motion * joint
-                + cartesian_motion * cartesian
-                + 0.15 * errors[..., 18]
-            )
-            * command_weight
-        ).sum() / command_count
+        command_errors = (
+            classification
+            + joint_motion * joint
+            + cartesian_motion * cartesian
+            + 0.15 * errors[..., 18]
+        )
+        command_loss = (command_errors * command_weight).sum() / command_count
         if self.motion_anchors is not None:
             loss = command_loss + 0.15 * anchor_loss
             if supported is not None:
@@ -645,6 +654,15 @@ class DiamondACTPolicy(ACTPolicy):
             ).item(),
         }
         stats.update(goal_anchor_stats)
+        if progress is not None:
+            selected = weight > 0
+            unweighted = ((command_errors + 0.15 * ref) * selected).sum()
+            stats.update(progress_stats)
+            stats["retained_expert_loss"] = loss.detach().item()
+            stats["retained_expert_unweighted_loss"] = (
+                unweighted / selected.sum().clamp_min(1)
+            ).detach().item()
+            return loss + q_anchor_loss, stats
         if self.config.use_repair_pickup_cue:
             if MACRO_PICKUP_APPROACH not in batch or REPAIR_PICKUP_CUE not in batch:
                 raise ValueError("Pickup cue training requires the aligned cue sidecar")
@@ -835,6 +853,8 @@ class DiamondACTPolicy(ACTPolicy):
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
         if self.config.use_motion_macros:
             action_loss, stats = self._motion_loss(act_batch, poses)
+            if getattr(self, "_retained_progress_objective", None) is not None:
+                return action_loss, stats
         elif self.config.waypoint_loss_weight:
             action_loss, stats = self._waypoint_loss(act_batch)
         elif self.config.action_modes > 1:
