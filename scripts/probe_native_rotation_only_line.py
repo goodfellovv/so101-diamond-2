@@ -41,6 +41,8 @@ NATIVE_POSITION_TOLERANCE_M = NATIVE_POSITION_RESIDUAL / POSITION_RESIDUAL_PER_M
 PROGRESS_WINDOW_TICKS = 320
 OPEN_JAW_RAD = 0.28
 NATIVE_MIN_LINE_SPEED_M_S = 0.01
+OPEN_POSE_DURATION_SCALES = (1.0, 1.25, 1.5, 2.0)
+JOINT_SPEED_FAILURES = ("native_joint_speed_exceeded", "native_measured_joint_speed_exceeded")
 
 
 def _marker(case, kind):
@@ -137,7 +139,19 @@ def _frames(controller, requested_motion, failed_point, initial):
     return sorted(candidates.values(), key=lambda item: item[0])
 
 
-def _certify(live, requested, marker, *, frame_proposal=None):
+def _record_pose_schedule(controller, receipt):
+    canonical_move = controller._move
+
+    def record(target, settle=2, *, steps=None):
+        if steps is None:
+            raise RuntimeError("Native PoseMove did not provide its interpolation schedule")
+        receipt["interpolation_steps"] = steps
+        return canonical_move(target, settle, steps=steps)
+
+    controller._move = record
+
+
+def _certify(live, requested, marker, *, frame_proposal=None, retime_open_pose=False):
     support = live.lift_score.pad_support(live.sim)
     touched = np.flatnonzero(support)
     held = None
@@ -149,6 +163,9 @@ def _certify(live, requested, marker, *, frame_proposal=None):
     boundary = _snapshot(live.sim, live.history, live.steps, "rotation_only_motion", live.peak_staging_cubes)
     failed_point = np.asarray(marker["solve"]["position_m"])
     is_line = isinstance(requested, motion.CartesianLine)
+    retiming = retime_open_pose and not is_line
+    if retiming and frame_proposal is None:
+        raise ValueError("Open-pose retiming applies to one learned orientation only")
     speed = requested.speed if is_line else None
     target_jaw = initial[-1] if is_line else requested.gripper
     errors = Counter()
@@ -193,16 +210,35 @@ def _certify(live, requested, marker, *, frame_proposal=None):
             if not frames:
                 return dict(status="abstain", reason=receipt["status"], **context), None
         saw_velocity_failure = False
-        for scale in ((1.0, 0.5) if is_line else (1.0,)):
+        scales = (1.0, 0.5) if is_line else OPEN_POSE_DURATION_SCALES if retiming else (1.0,)
+        original_pose_steps, last_pose_steps = None, None
+        timing_attempts = []
+        if retiming:
+            context["open_pose_timing_attempts"] = timing_attempts
+        for scale in scales:
             if scale != 1.0 and not saw_velocity_failure:
                 break
             candidate_speed = max(NATIVE_MIN_LINE_SPEED_M_S, speed * scale) if is_line else None
-            if scale != 1.0 and candidate_speed >= speed:
+            if is_line and scale != 1.0 and candidate_speed >= speed:
                 break
+            pose_steps = requested.steps if isinstance(requested, motion.PoseMove) else None
+            if retiming and scale != 1.0:
+                if original_pose_steps is None:
+                    raise RuntimeError("No native PoseMove schedule from the speed-limited attempt")
+                pose_steps = int(np.ceil(original_pose_steps * scale))
+                if pose_steps == last_pose_steps:
+                    continue
+                saw_velocity_failure = False
             line_steps = motion.line_steps(start, requested.position, FPS, candidate_speed) if is_line else None
-            min_ticks = (line_steps if is_line else requested.steps) + requested.settle
+            min_ticks = (line_steps if is_line else pose_steps) + requested.settle
             if min_ticks > limit:
                 errors["native_motion_exceeds_assay_or_recovery_tick_bound"] += 1
+                if retiming:
+                    timing_attempts.append(dict(
+                        duration_multiplier=scale, requested_pose_steps=pose_steps,
+                        status="native_motion_exceeds_assay_or_recovery_tick_bound",
+                    ))
+                    break
                 continue
             for angle, frame in frames:
                 _restore(sim, boundary)
@@ -251,8 +287,14 @@ def _certify(live, requested, marker, *, frame_proposal=None):
                                                      read_pinch=pinch, send=send)
                 corrected = (
                     replace(requested, frame=frame, speed=candidate_speed)
-                    if is_line else replace(requested, frame=frame)
+                    if is_line else replace(requested, frame=frame, steps=pose_steps)
                 )
+                attempt = None
+                if retiming:
+                    attempt = dict(duration_multiplier=scale, requested_pose_steps=pose_steps,
+                                   settle_ticks=requested.settle)
+                    timing_attempts.append(attempt)
+                    _record_pose_schedule(controller, attempt)
                 try:
                     controller.execute(corrected)
                     if not actions or (is_line and len(actions) != min_ticks) or previous[-1] != expected_jaw:
@@ -262,9 +304,16 @@ def _certify(live, requested, marker, *, frame_proposal=None):
                         raise motion.MotionFailure("commanded_xyz_endpoint_changed")
                 except motion.MotionFailure as error:
                     reason = str(error)
-                    saw_velocity_failure |= reason in ("native_joint_speed_exceeded", "native_measured_joint_speed_exceeded")
+                    saw_velocity_failure |= reason in JOINT_SPEED_FAILURES
+                    if attempt is not None:
+                        last_pose_steps = attempt.get("interpolation_steps")
+                        if scale == 1.0:
+                            original_pose_steps = last_pose_steps
+                        attempt.update(status=reason, certified_prefix_ticks=len(actions))
                     errors["strict_IK_rejected" if reason.startswith("Unreachable pinch pose") else reason] += 1
                     continue
+                if attempt is not None:
+                    attempt.update(status="certified", certified_prefix_ticks=len(actions))
                 return dict(
                     status="certified", **context, rotation_deviation_deg=angle,
                     speed_scale=candidate_speed / speed if is_line else 1.0,
@@ -281,7 +330,7 @@ def _certify(live, requested, marker, *, frame_proposal=None):
     ), None
 
 
-def _run(args, original, factory, markers, passive_cases, *, frame_proposal=None):
+def _run(args, original, factory, markers, passive_cases, *, frame_proposal=None, retime_open_pose=False):
     plans, boundaries, certificates = {}, {}, {}
 
     class NoOp(_Trace):
@@ -304,6 +353,7 @@ def _run(args, original, factory, markers, passive_cases, *, frame_proposal=None
                     raise RuntimeError(f"Archived unadjusted recovery macro differs at {self.seed}")
                 certificates[self.seed], plan = _certify(
                     self, requested, marker, frame_proposal=frame_proposal,
+                    retime_open_pose=retime_open_pose,
                 )
                 if plan is not None:
                     plans[self.seed] = plan

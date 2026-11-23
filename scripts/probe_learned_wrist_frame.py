@@ -28,6 +28,7 @@ from native_held_release import write_json
 from probe_native_rotation_only_line import (
     MAX_ROTATION_DEG,
     OFFSETS,
+    OPEN_POSE_DURATION_SCALES,
     ROSTER,
     _archive,
     _marker,
@@ -154,6 +155,7 @@ def main():
     parser.add_argument("--head-dir", type=Path)
     parser.add_argument("--head-receipt-sha256")
     parser.add_argument("--preflight-only", action="store_true")
+    parser.add_argument("--retime-open-pose", action="store_true")
     for name in ("carried-yaw", "staged-slots", "slot-feasibility"):
         parser.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     args = parser.parse_args()
@@ -193,6 +195,10 @@ def main():
         passive_audit_sha256=PASSIVE_SHA[args.domain],
         no_analytical_fallback=True,
         max_learned_proposals=1,
+        retime_open_pose=args.retime_open_pose,
+        declared_pose_move_duration_multipliers=OPEN_POSE_DURATION_SCALES
+        if args.retime_open_pose
+        else [1.0],
         preflight_only=args.preflight_only,
     )
     if args.head_dir:
@@ -229,6 +235,7 @@ def main():
         {seed: marker},
         {seed: case},
         frame_proposal=lambda live, motion, controller: propose(head, live, motion, controller),
+        retime_open_pose=args.retime_open_pose,
     )[seed]
     applied = comparison["candidate"] is not None
     effective = comparison["candidate"] if applied else comparison["stock"]
