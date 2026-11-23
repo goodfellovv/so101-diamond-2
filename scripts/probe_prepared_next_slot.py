@@ -25,7 +25,16 @@ from so101_diamond.sim import FACE_NAMES, HOLD_STEPS, PLACEMENT_DOMAINS, Diamond
 OUTCOME = "expert_prepared_next_slot_validation"
 OBJECTIVE = "single_strict_next_stage_from_expert_prepared_scene"
 LIMIT = 520
+MAX_LIMIT = 800
+BLUE_UP_MIN = 0.96
 MATCH_KEYS = ("seed", "group", "target_face", "desired_slot", "episode_index")
+TURN_EVENTS = (
+    "blue_up",
+    "held_blue_up",
+    "sustained_held_blue_up",
+    "free_table_blue_up",
+    "sustained_free_table_blue_up",
+)
 
 
 def read_cohort(manifest, seen):
@@ -108,8 +117,8 @@ def restore_prepared(sim, manifest, row):
     probe = Expert(sim)
     blue = sim.cube_rotations.as_matrix()[cube, 2, 2]
     face_matches = {
-        "blue_up": blue >= 0.96,
-        "blue_down": blue <= -0.96,
+        "blue_up": blue >= BLUE_UP_MIN,
+        "blue_down": blue <= -BLUE_UP_MIN,
         "blue_side": abs(blue) <= 0.15,
     }
     if (
@@ -132,7 +141,44 @@ def restore_prepared(sim, manifest, row):
     return start, rgb, occupied, cube, slot
 
 
-def evaluate(sim, manifest, episodes, actors):
+class _TurnProgress:
+    def __init__(self, cube):
+        self.cube = cube
+        self.first = dict.fromkeys(TURN_EVENTS)
+        self.after_lift = dict.fromkeys(TURN_EVENTS)
+        self.held = self.table = 0
+        self.longest_table = 0
+
+    def observe(self, rollout):
+        sim = rollout.sim
+        body = sim.cubes[self.cube]
+        blue_up = sim.data.xmat[body, 8] >= BLUE_UP_MIN
+        if not blue_up:
+            self.held = self.table = 0
+            return
+        supported, touched = _cube_contacts(sim)
+        on_table = body in supported and body not in touched
+        held = body not in supported and rollout.lift_score.pad_support(sim)[self.cube] == 3
+        self.held = self.held + 1 if held else 0
+        self.table = self.table + 1 if on_table else 0
+        self.longest_table = max(self.longest_table, self.table)
+        qualifying = (True, held, self.held >= LIFT_HOLD_STEPS, on_table, self.table >= HOLD_STEPS)
+        for name, reached in zip(TURN_EVENTS, qualifying, strict=True):
+            if reached:
+                if self.first[name] is None:
+                    self.first[name] = rollout.steps
+                if self.after_lift[name] is None and rollout.target_lift_tick is not None:
+                    self.after_lift[name] = rollout.steps - rollout.target_lift_tick
+
+    def report(self):
+        return {
+            "first_ticks": self.first,
+            "first_ticks_after_target_lift": self.after_lift,
+            "longest_blue_up_free_table_ticks": self.longest_table,
+        }
+
+
+def evaluate(sim, manifest, episodes, actors, limit=LIMIT):
     for row in episodes:
         start, rgb, occupied, cube, slot = restore_prepared(sim, manifest, row)
         saved = {
@@ -155,6 +201,7 @@ def evaluate(sim, manifest, episodes, actors):
             expert_assay_succeeded=row.get("expert_assay", {}).get("succeeded"),
         )
         for role, actor in actors.items():
+            progress = _TurnProgress(cube)
             saved[role] = run_trial(
                 sim,
                 row,
@@ -166,10 +213,32 @@ def evaluate(sim, manifest, episodes, actors):
                 actor,
                 CADENCE["primary"],
                 explicit=role == "explicit",
-                limit=LIMIT,
+                limit=limit,
                 target_name="remaining_cube",
+                step_observer=progress.observe,
             )
+            saved[role]["turning_progress"] = progress.report()
         yield saved
+
+
+def turn_counts(rows, role):
+    progress = [row[role]["turning_progress"] for row in rows]
+    return {
+        "observed": {
+            name: sum(p["first_ticks"][name] is not None for p in progress) for name in TURN_EVENTS
+        },
+        "observed_after_target_lift": {
+            name: sum(p["first_ticks_after_target_lift"][name] is not None for p in progress)
+            for name in TURN_EVENTS
+        },
+        "by_tick_520_of_this_run": {
+            name: sum(
+                p["first_ticks"][name] is not None and p["first_ticks"][name] <= LIMIT
+                for p in progress
+            )
+            for name in TURN_EVENTS
+        },
+    }
 
 
 def report_group(rows, trials):
@@ -181,6 +250,7 @@ def report_group(rows, trials):
             "not_prepared": len(trials) - len(rows),
             "refused": dict(refused),
         },
+        "turning_progress": {role: turn_counts(rows, role) for role in ("q", "explicit")},
         **summarize(rows),
     }
 
@@ -204,9 +274,12 @@ def main():
     parser.add_argument("--explicit", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--max-steps", type=int, default=LIMIT, help="Servo cap from 1 to 800")
     args = parser.parse_args()
     if args.report.exists():
         parser.error("Choose an unused report path")
+    if not 1 <= args.max_steps <= MAX_LIMIT:
+        parser.error("Servo cap must be between 1 and 800")
     checkpoints = {"q": args.q, "explicit": args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
     for role, (policy, _) in actors.items():
@@ -222,7 +295,7 @@ def main():
             episodes, requested = read_cohort(manifest, seen)
             sources.append(str(manifest))
             trials.extend(requested)
-            rows.extend(evaluate(sim, manifest, episodes, actors))
+            rows.extend(evaluate(sim, manifest, episodes, actors, args.max_steps))
     write_json(
         args.report,
         {
@@ -233,8 +306,10 @@ def main():
             "checkpoints": {role: str(path.resolve()) for role, path in checkpoints.items()},
             "sources": sources,
             "cadence": CADENCE["primary"],
-            "servo_ticks_per_role": LIMIT,
+            "servo_ticks_per_role": args.max_steps,
             "required_strict_stable_ticks": HOLD_STEPS,
+            "blue_up_normal_min": BLUE_UP_MIN,
+            "required_blue_up_free_table_ticks": HOLD_STEPS,
             "required_two_pad_lift_ticks": LIFT_HOLD_STEPS,
             "required_lift_height_m": LIFT_Z_M,
             "overall": report_group(rows, trials),

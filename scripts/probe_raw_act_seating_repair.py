@@ -42,6 +42,8 @@ MAX_QUERIES_WITHOUT_TICKS = 32
 
 
 class _RepairRollout(_MacroRollout):
+    step_observer = None
+
     def __init__(
         self, sim, row, config, cube, slot, staged, limit=LIMIT, target_name="released_cube"
     ):
@@ -99,6 +101,8 @@ class _RepairRollout(_MacroRollout):
                 self.lift_score.lifted[score.cube] for score in matches
             ):
                 self.repair_tick = self.steps
+        if self.step_observer is not None:
+            self.step_observer(self)
         # Physics is diagnostic. The actuator policy keeps its full fixed budget.
         return False
 
@@ -159,6 +163,7 @@ def run_trial(
     observer=None,
     limit=LIMIT,
     target_name="released_cube",
+    step_observer=None,
 ):
     import torch
 
@@ -169,6 +174,8 @@ def run_trial(
         raise ValueError("Paired ACT failed exact pre-query restore")
     policy, preprocess = actor
     rollout = _RepairRollout(sim, row, policy.config, cube, slot, staged, limit, target_name)
+    if step_observer is not None:
+        rollout.step_observer = step_observer
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
     rollout.controller.target = rollout.last_command.copy()
     rollout.history = history_from(start.joint_history)
