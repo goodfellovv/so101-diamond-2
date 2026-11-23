@@ -1,4 +1,4 @@
-"""Opt-in paired B1 pilot for one high/open recovery wrist-frame retry."""
+"""Opt-in paired B1 pilot for one evidence-matched retimed high/open wrist retry."""
 
 import argparse
 import json
@@ -12,7 +12,13 @@ from carried_yaw_pilot import load_adjustment
 from evaluate_seating_repair_pilot import _digest, _PilotRollout, _run_b1
 from native_held_release import write_json
 from probe_learned_wrist_frame import CASES, PASSIVE_SHA, artifact, propose, sha256_file
-from probe_native_rotation_only_line import NATIVE_POSITION_TOLERANCE_M, _archive, _boundary
+from probe_native_rotation_only_line import (
+    JOINT_SPEED_FAILURES,
+    NATIVE_POSITION_TOLERANCE_M,
+    _archive,
+    _boundary,
+    _record_pose_schedule,
+)
 
 from so101_diamond import macro_rollout as macro
 from so101_diamond.motion import SPEED, MotionController, MotionFailure, PoseMove
@@ -24,6 +30,44 @@ MIN_PATH_HEIGHT_M = 0.05
 MIN_JAW_RAD = 0.28
 MAX_TICKS = 80
 AUDIT_KEY = "learned_wrist_retry"
+MOVE_DURATION_MULTIPLIER = 1.25
+PREVIEW_SPEED_RATIO = 0.90
+PROOF_SHA256 = "2068af034decb44632cd2baa6c590beb4664d5d6b765dc9e95bf6e166d611df4"
+HEAD_RECEIPT_SHA256 = "ce29d4875d54e603a811d7291db52795b0d1f6aa742f24c09bc4445310358ed7"
+HEAD_WEIGHTS_SHA256 = "2352413548c007f5c4d157a39462310bc10b00e571f12bdf0832a462b672b9bc"
+
+
+def _retimed_pose(rollout, requested, checker):
+    receipt = {}
+
+    def forbidden_send(_):
+        raise RuntimeError("A dry-run interpolation clock tried to send an actuator command")
+
+    def discard_interpolation(target, settle, *, steps):
+        # Plan with the canonical IK and schedule only. The full retimed tape is previewed next.
+        if not np.isfinite(target).all() or settle != requested.settle or steps < 1:
+            raise MotionFailure("unusable_native_pose_schedule")
+
+    clock = MotionController(
+        rollout.sim.model,
+        initial=rollout.last_command,
+        nominal=checker.nominal,
+        frequency=checker.frequency,
+        read_pinch=lambda: None,
+        send=forbidden_send,
+    )
+    clock._move = discard_interpolation
+    _record_pose_schedule(clock, receipt)
+    clock.execute(requested)
+    original = receipt["interpolation_steps"]
+    steps = int(np.ceil(original * MOVE_DURATION_MULTIPLIER))
+    return replace(requested, steps=steps), dict(
+        original_decoded_move_steps=requested.steps,
+        canonical_original_move_steps=original,
+        move_duration_multiplier=MOVE_DURATION_MULTIPLIER,
+        retimed_move_steps=steps,
+        unchanged_settle_steps=requested.settle,
+    )
 
 
 def _preview(rollout, requested, measured, start, maximum):
@@ -40,8 +84,8 @@ def _preview(rollout, requested, measured, start, maximum):
         if len(issued) >= maximum or expected[-1] < MIN_JAW_RAD:
             raise MotionFailure("native_tape_exceeds_bound_or_jaw_is_closed")
         ratio = float(np.max(np.abs(expected - previous) * start.frequency / SPEED))
-        if ratio > 1.0001:
-            raise MotionFailure("native_actuator_speed_exceeded")
+        if ratio > PREVIEW_SPEED_RATIO:
+            raise MotionFailure("native_actuator_speed_preview_margin_exceeded")
         start.target = previous.copy()
         if not start.joint_path_above_table(expected, measured if not issued else previous):
             raise MotionFailure("native_joint_path_table_clearance")
@@ -166,6 +210,8 @@ class WristRetry(_PilotRollout):
             MAX_TICKS, remaining - 1, route.started_at + route.tick_limit - self.steps - 1
         )
         try:
+            pose, timing = _retimed_pose(self, pose, checker)
+            self.wrist_event["retimed_schedule"] = timing
             tape, evidence = _preview(self, pose, q, checker, maximum)
         except MotionFailure as failure:
             self.wrist_event["preview"] = dict(status="refused", reason=str(failure))
@@ -253,10 +299,12 @@ class WristRetry(_PilotRollout):
 
 
 def _proof(path, expected_sha, head_receipt_sha):
-    if sha256_file(path) != expected_sha:
+    if expected_sha != PROOF_SHA256 or sha256_file(path) != PROOF_SHA256:
         raise ValueError("Unexpected learned physical proof receipt")
     report = json.loads(path.read_bytes())
     case = report["comparison"]
+    certificate = case["certificate"]
+    baseline, retry = case["stock"], case["candidate"]
     if (
         not report["selected_mechanism_diagnostic"]
         or report["official_score_eligible"]
@@ -264,21 +312,51 @@ def _proof(path, expected_sha, head_receipt_sha):
         or report["family"] != CASES["grid"][0]
         or report["marker"]["tick"] != CASES["grid"][1]
         or report["head_receipt_sha256"] != head_receipt_sha
+        or head_receipt_sha != HEAD_RECEIPT_SHA256
+        or report["head_weights_sha256"] != HEAD_WEIGHTS_SHA256
         or report["passive_audit_sha256"] != PASSIVE_SHA["grid"]
-        or report.get("retime_open_pose", False)
+        or not report["retime_open_pose"]
         or not report["no_analytical_fallback"]
         or report["max_learned_proposals"] != 1
-        or not report["strict_gain"]
         or not report["intervention_applied"]
         or not case["full_stock_actuator_parity"]
-        or case["certificate"]["status"] != "certified"
-        or "first_native_query" not in case["certificate"]
-        or case["stock"]["success"]
-        or not case["candidate"]["success"]
+        or certificate["status"] != "certified"
+        or "first_native_query" not in certificate
+        or certificate["held_cube"] is not None
+        or min(certificate["start_m"][2], certificate["target_m"][2]) < MIN_START_TARGET_HEIGHT_M
+        or min(certificate["original_jaw_rad"], certificate["target_jaw_rad"]) < MIN_JAW_RAD
+        or not 0 < certificate["ticks"] <= MAX_TICKS
+        or certificate["max_measured_joint_speed_ratio"] > 1.0
+        or certificate["max_joint_speed_ratio"] > PREVIEW_SPEED_RATIO
+        or not retry["first_later_progress"]
+        or retry["cubes_lifted"] <= baseline["cubes_lifted"]
+        or retry["peak_cubes_in_staging_tolerance"] <= baseline["peak_cubes_in_staging_tolerance"]
     ):
-        raise ValueError(
-            "The unretimed pilot requires a strict gain under its matching physical certificate"
-        )
+        raise ValueError("Expected measured-safe progress from the matching physical certificate")
+    first, last = certificate["open_pose_timing_attempts"]
+    if (
+        first["duration_multiplier"] != 1.0
+        or first["status"] not in JOINT_SPEED_FAILURES
+        or last["duration_multiplier"] != MOVE_DURATION_MULTIPLIER
+        or last["status"] != "certified"
+        or last["settle_ticks"] != first["settle_ticks"]
+        or last["interpolation_steps"]
+        != int(np.ceil(first["interpolation_steps"] * MOVE_DURATION_MULTIPLIER))
+        or certificate["ticks"] != last["interpolation_steps"] + last["settle_ticks"]
+        or certificate["learned_proposal"]["learned_frame"] != certificate["corrected_frame"]
+    ):
+        raise ValueError("Retimed pilot must reproduce the one-frame certificate's timing profile")
+    return dict(
+        receipt_sha256=PROOF_SHA256,
+        family=report["family"],
+        strict_gain=report["strict_gain"],
+        measured_speed_ratio=certificate["max_measured_joint_speed_ratio"],
+        unscaled_move_steps=first["interpolation_steps"],
+        retimed_move_steps=last["interpolation_steps"],
+        settle_steps=last["settle_ticks"],
+        stock=baseline,
+        retimed=retry,
+    )
 
 
 def run(args):
@@ -286,12 +364,17 @@ def run(args):
         raise ValueError("Choose a new output JSON")
     if not 1 <= args.episodes <= 16:
         raise ValueError("The pilot accepts between one and sixteen families per domain")
+    if args.head_receipt_sha256 != HEAD_RECEIPT_SHA256:
+        raise ValueError("Expected the fixed V2 head receipt")
+    proof = None
     if args.pilot_mode == "active":
         if not all((args.physical_proof, args.physical_proof_sha256)):
             raise ValueError("Active pilot requires the exact successful learned physical proof")
-        _proof(args.physical_proof, args.physical_proof_sha256, args.head_receipt_sha256)
+        proof = _proof(args.physical_proof, args.physical_proof_sha256, args.head_receipt_sha256)
     _archive(args, {args.domain: (CASES[args.domain][0],)})
     head, artifact_receipt = artifact(args.head_dir, args.head_receipt_sha256)
+    if artifact_receipt["weights_sha256"] != HEAD_WEIGHTS_SHA256:
+        raise ValueError("V2 head weights differ from the fixed physical evidence")
     torch.set_num_threads(1)
     factory, _ = load_adjustment(
         args.carried_yaw_checkpoint,
@@ -324,6 +407,10 @@ def run(args):
         wrist_pilot_mode=args.pilot_mode,
         head_receipt_sha256=args.head_receipt_sha256,
         geometry_sha256=artifact_receipt["geometry_sha256"],
+        head_weights_sha256=HEAD_WEIGHTS_SHA256,
+        corrected_move_duration_multiplier=MOVE_DURATION_MULTIPLIER,
+        maximum_preview_speed_ratio=PREVIEW_SPEED_RATIO,
+        physical_progress_proof=proof,
         frozen_actor_report_sha256=sha256_file(args.paired_report),
         physical_proof_sha256=args.physical_proof_sha256 if args.pilot_mode == "active" else None,
     )
@@ -339,8 +426,11 @@ def verify(off, shadow, active):
         "seed_offset",
         "max_steps",
         "head_receipt_sha256",
+        "head_weights_sha256",
         "geometry_sha256",
         "frozen_actor_report_sha256",
+        "corrected_move_duration_multiplier",
+        "maximum_preview_speed_ratio",
     )
     modes = [r["wrist_pilot_mode"] for r in reports]
     if (
@@ -348,6 +438,10 @@ def verify(off, shadow, active):
         or controls["max_steps"] != 3600
         or any([r[key] for key in keys] != [controls[key] for key in keys] for r in reports[1:])
         or any(r["official_score_eligible"] for r in reports)
+        or controls["head_weights_sha256"] != HEAD_WEIGHTS_SHA256
+        or controls["corrected_move_duration_multiplier"] != MOVE_DURATION_MULTIPLIER
+        or controls["maximum_preview_speed_ratio"] != PREVIEW_SPEED_RATIO
+        or treated["physical_progress_proof"]["receipt_sha256"] != PROOF_SHA256
     ):
         raise ValueError("Three matching B1 pilot reports are required")
     counts = Counter()
@@ -373,8 +467,15 @@ def verify(off, shadow, active):
         else:
             counts[applied["status"]] += 1
             preview = changed["preview"]
+            timing = changed["retimed_schedule"]
             if (
                 preview["status"] != "kinematically_prevalidated"
+                or preview["max_speed_ratio"] > PREVIEW_SPEED_RATIO
+                or timing["move_duration_multiplier"] != MOVE_DURATION_MULTIPLIER
+                or timing["retimed_move_steps"]
+                != int(np.ceil(timing["canonical_original_move_steps"] * MOVE_DURATION_MULTIPLIER))
+                or preview["ticks"]
+                != timing["retimed_move_steps"] + timing["unchanged_settle_steps"]
                 or applied["status"] not in ("fresh_native_resume", "native_terminal")
                 or not 0 < applied["ticks"] <= preview["ticks"]
                 or applied["end_tick"] - changed["boundary"]["tick"] != applied["ticks"]
@@ -408,6 +509,7 @@ def verify(off, shadow, active):
         split=controls["split"],
         official_score_eligible=False,
         domain=controls["domain"],
+        physical_progress_proof=treated["physical_progress_proof"],
         source_report_sha256={
             name: sha256_file(path) for name, path in zip(modes, (off, shadow, active), strict=True)
         },
