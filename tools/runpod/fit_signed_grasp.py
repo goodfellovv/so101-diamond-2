@@ -4,11 +4,12 @@ import argparse
 import json
 from collections import Counter
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import copytree
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import numpy as np
 import torch
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -28,9 +29,12 @@ from so101_diamond.signed_grasp import (
 from so101_diamond.sim import IMAGE_SIZE
 
 UPDATES = 600
+SAVE_STEPS = (300, 600)
 BATCH = 64
 SEED = 21890
 LR = 0.002
+MODEL_FILE = "signed-grasp.safetensors"
+STATE_FILES = ("optimizer.pt", "arrays.safetensors", "loss.json")
 
 
 def _read(path):
@@ -39,7 +43,7 @@ def _read(path):
             "rgb": ((len(CAMERA_KEYS), IMAGE_SIZE, IMAGE_SIZE, 3), np.uint8),
             "q": ((6,), np.float32),
             "seed": ((), np.int64),
-            "domain": ((), np.uint8),
+            "domain": ((), np.int8),
             "slot": ((), np.int8),
             "jaw_x_world": ((2,), np.float32),
             "target_xyz_m": ((3,), np.float32),
@@ -123,52 +127,157 @@ def _metrics(head, x, y, mask, domains, stages):
 
 
 def _json(path, value):
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _prepare(args):
+    data = _read(args.features)
+    x, y, indices, refused = _features(data, args.q, args.encoder_device)
+    arrays = {key: torch.from_numpy(data[key][indices]) for key in ("fit", "domain", "stage", "seed")}
+    return dict(x=x, y=y, **arrays), len(data["seed"]), refused
+
+
+def _checkpoint(directory, head, optimizer, sampler, arrays, losses, receipt, step):
+    target = directory / f"{step:06d}"
+    with TemporaryDirectory(dir=directory) as work:
+        result = Path(work) / "checkpoint"
+        state = result / "training_state"
+        state.mkdir(parents=True)
+        save_file(head.state_dict(), result / MODEL_FILE, metadata={
+            "format": FORMAT,
+            "frozen_q": json.dumps(receipt["frozen_q"], sort_keys=True),
+            "data_sha256": receipt["data_sha256"],
+        })
+        torch.save(optimizer.state_dict(), state / "optimizer.pt")
+        save_file(arrays | {"sampler_rng": sampler.get_state(), "torch_rng": torch.get_rng_state()},
+                  state / "arrays.safetensors")
+        _json(state / "loss.json", losses)
+        _json(state / "training_state.json", {
+            "step": step,
+            "receipt": receipt,
+            "samples_seen": losses[-1]["samples_seen"],
+            "model_sha256": sha256_file(result / MODEL_FILE),
+            "files": {name: sha256_file(state / name) for name in STATE_FILES},
+        })
+        result.rename(target)
+    return target
+
+
+def _restore_checkpoint(checkpoint, source, schedule):
+    state = checkpoint / "training_state"
+    saved = json.loads((state / "training_state.json").read_bytes())
+    old_receipt = saved["receipt"]
+    step = saved["step"]
+    if (
+        step not in SAVE_STEPS[:-1] or checkpoint.name != f"{step:06d}"
+        or any(old_receipt.get(key) != value for key, value in (source | schedule).items())
+        or saved["model_sha256"] != sha256_file(checkpoint / MODEL_FILE)
+        or saved["files"] != {name: sha256_file(state / name) for name in STATE_FILES}
+    ):
+        raise ValueError("Resume requires a verified intermediate checkpoint from this exact fit")
+    losses = json.loads((state / "loss.json").read_bytes())
+    if (
+        not losses or losses[-1]["step"] != step
+        or saved["samples_seen"] != step * old_receipt["effective_batch_size"]
+        or losses[-1]["samples_seen"] != saved["samples_seen"]
+    ):
+        raise ValueError("Intermediate checkpoint sample accounting differs")
+    arrays = load_file(state / "arrays.safetensors", device="cpu")
+    rng = arrays.pop("sampler_rng"), arrays.pop("torch_rng")
+    return saved, arrays, rng, losses
+
+
+def _index(output, checkpoints):
+    _json(output / "checkpoints.json", [
+        {
+            "step": int(checkpoint.name),
+            "path": str((checkpoint / MODEL_FILE).relative_to(output)),
+            "sha256": sha256_file(checkpoint / MODEL_FILE),
+            "training_state": str((checkpoint / "training_state").relative_to(output)),
+        }
+        for checkpoint in checkpoints
+    ])
 
 
 def _fit(args, output):
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
-    data = _read(args.features)
-    x, y, indices, refused = _features(data, args.q, args.encoder_device)
-    fit, domains, stages, seeds = (data[key][indices] for key in ("fit", "domain", "stage", "seed"))
+    source = {"format": FORMAT, "data_sha256": sha256_file(args.features), "frozen_q": q_receipt(args.q)}
+    schedule = dict(
+        seed=SEED, updates=UPDATES, archive_steps=list(SAVE_STEPS),
+        batch_size=BATCH, learning_rate=LR, selection="fixed last update",
+        confidence=CONFIDENCE, margin=MARGIN,
+    )
+    saved, losses, checkpoints = None, [], []
+    resume = getattr(args, "resume_checkpoint", None)
+    if resume is None:
+        arrays, exported, refused = _prepare(args)
+    else:
+        saved, arrays, rng, losses = _restore_checkpoint(resume, source, schedule)
+        exported, refused = (saved["receipt"][key] for key in ("exported", "rejected"))
+    x, y = arrays["x"], arrays["y"]
+    fit, domains, stages, seeds = (arrays[key].numpy() for key in ("fit", "domain", "stage", "seed"))
     if len(set(seeds[fit])) < 16 or len(set(seeds[~fit])) < 6 or set(domains[~fit]) != {0, 1}:
         raise ValueError("Insufficient associated train or disjoint domain holdout families")
+    fit_rows = int(fit.sum())
+    batch = min(BATCH, fit_rows)
+    receipt = source | schedule | dict(
+        exported=exported, accepted=len(y), rejected=refused, effective_batch_size=batch,
+        fit_rows=fit_rows, fit_families=sorted(set(seeds[fit].tolist())),
+        holdout_families=sorted(set(seeds[~fit].tolist())),
+    )
+    if saved is not None and receipt != saved["receipt"]:
+        raise ValueError("Resumed encoded rows differ from the archived receipt")
     families = Counter(seeds[fit])
-    weights = torch.tensor([1 / families[seed] if used else 0 for seed, used in zip(seeds, fit)], dtype=torch.float32)
+    weights = torch.tensor(
+        [1 / families[seed] if used else 0 for seed, used in zip(seeds, fit, strict=True)],
+        dtype=torch.float32,
+    )
     sampler = torch.Generator().manual_seed(SEED)
     head = SignedGraspHead()
     optimizer = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=0.001)
-    losses = []
-    for step in range(1, UPDATES + 1):
-        ids = torch.multinomial(weights, min(BATCH, int(fit.sum())), replacement=True, generator=sampler)
+    directory = output / "checkpoints"
+    directory.mkdir()
+    first = 1
+    if saved is not None:
+        head.load_state_dict(load_file(resume / MODEL_FILE, device="cpu"))
+        optimizer.load_state_dict(torch.load(
+            resume / "training_state" / "optimizer.pt", map_location="cpu", weights_only=True
+        ))
+        sampler.set_state(rng[0])
+        torch.set_rng_state(rng[1])
+        first = saved["step"] + 1
+        copied = directory / resume.name
+        copytree(resume, copied)
+        checkpoints.append(copied)
+        _json(output / "loss.json", losses)
+        _index(output, checkpoints)
+    _json(output / "receipt.json", receipt)
+    for step in range(first, UPDATES + 1):
+        ids = torch.multinomial(weights, batch, replacement=True, generator=sampler)
         loss = F.cross_entropy(head(x[ids]), y[ids])
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
-        if step == 1 or step % 100 == 0:
+        if step == 1 or step % 100 == 0 or step in SAVE_STEPS:
             losses.append(dict(
                 step=step, loss=float(loss.detach()),
+                effective_batch_size=batch, samples_seen=step * batch, epoch=step * batch / fit_rows,
                 fit=_metrics(head, x, y, fit, domains, stages),
                 holdout=_metrics(head, x, y, ~fit, domains, stages),
             ))
             _json(output / "loss.json", losses)
-    receipt = q_receipt(args.q)
-    data_sha = sha256_file(args.features)
-    filename = "signed-grasp.safetensors"
-    save_file(head.state_dict(), output / filename, metadata={
-        "format": FORMAT,
-        "frozen_q": json.dumps(receipt, sort_keys=True),
-        "data_sha256": data_sha,
-    })
-    _json(output / "checkpoints.json", [{"step": UPDATES, "path": filename, "sha256": sha256_file(output / filename)}])
-    _json(output / "receipt.json", dict(
-        format=FORMAT, data_sha256=data_sha, frozen_q=receipt, seed=SEED, updates=UPDATES,
-        batch_size=BATCH, learning_rate=LR, selection="fixed last update", exported=len(data["seed"]),
-        accepted=len(indices), rejected=refused,
-        fit_families=sorted(set(seeds[fit].tolist())), holdout_families=sorted(set(seeds[~fit].tolist())),
-        confidence=CONFIDENCE, margin=MARGIN,
-    ))
+        if step in SAVE_STEPS:
+            checkpoints.append(_checkpoint(directory, head, optimizer, sampler, arrays, losses, receipt, step))
+            _index(output, checkpoints)
+    (output / MODEL_FILE).hardlink_to(directory / f"{UPDATES:06d}" / MODEL_FILE)
 
 
 def main():
@@ -177,15 +286,12 @@ def main():
     parser.add_argument("q", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--encoder-device", default="cuda")
+    parser.add_argument("--resume-checkpoint", type=Path, help="Verified step-300 archival checkpoint")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output directory")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=args.output.parent) as work:
-        result = Path(work) / "result"
-        result.mkdir()
-        _fit(args, result)
-        result.rename(args.output)
+    args.output.mkdir(parents=True)
+    _fit(args, args.output)
 
 
 if __name__ == "__main__":
