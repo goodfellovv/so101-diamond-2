@@ -297,7 +297,16 @@ def _new_adjustment(
 
 
 def _stage_two_target(
-    model, scorer, staged, device, observation, *, minimum_height_m, minimum_feasibility
+    model,
+    scorer,
+    staged,
+    device,
+    observation,
+    *,
+    minimum_height_m,
+    minimum_feasibility,
+    staged_counts=(2,),
+    stage_three_unique_empty=False,
 ):
     """Select a confident empty feasible slot without using a Q proposal."""
     import torch
@@ -316,7 +325,8 @@ def _stage_two_target(
     if not torch.isfinite(occupancy).all():
         return evidence | {"status": "nonfinite_staging"}
     stable = occupancy[:, 2] >= 0.75
-    if int(stable.sum()) != 2 or not (occupancy[~stable, 2] <= 0.25).all():
+    staged_count = int(stable.sum())
+    if staged_count not in staged_counts or not (occupancy[~stable, 2] <= 0.25).all():
         return evidence | {"status": "staging_uncertain"}
     evidence.update(
         staged_probabilities=occupancy[:, 2].tolist(), empty_probabilities=occupancy[:, 0].tolist()
@@ -344,11 +354,19 @@ def _stage_two_target(
     feasibility = scorer(feasibility_features(joints, rgb, carried=model, staged=staged))[
         0
     ].sigmoid()
-    if not torch.isfinite(feasibility).all():
-        return evidence | {"status": "nonfinite_feasibility"}
-    evidence["feasibility_probabilities"] = feasibility.tolist()
-    candidate = feasibility.masked_fill(~empty, -torch.inf)
-    goal = candidate.argmax().item()
-    if candidate[goal].item() < minimum_feasibility:
-        return evidence | {"status": "feasibility_low"}
-    return evidence | {"status": "eligible", "goal_slot": goal}
+    rejection = "nonfinite_feasibility"
+    if torch.isfinite(feasibility).all():
+        evidence["feasibility_probabilities"] = feasibility.tolist()
+        candidate = feasibility.masked_fill(~empty, -torch.inf)
+        goal = candidate.argmax().item()
+        if candidate[goal].item() >= minimum_feasibility:
+            return evidence | {"status": "eligible", "goal_slot": goal}
+        rejection = "feasibility_low"
+    if stage_three_unique_empty and staged_count == 3 and int(empty.sum()) == 1:
+        return evidence | {
+            "status": "eligible",
+            "goal_slot": int(torch.nonzero(empty).item()),
+            "goal_selection": "stage_three_unique_empty",
+            "feasibility_status": rejection,
+        }
+    return evidence | {"status": rejection}

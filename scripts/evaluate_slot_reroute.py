@@ -30,6 +30,31 @@ EXPLICIT_CADENCE = 6
 STAGED_PROBABILITY_MIN = 0.75
 
 
+def _stable_staging_assignments(sim):
+    from so101_diamond.expert import Expert
+    from so101_diamond.held_placement_eval import _cube_contacts
+    from so101_diamond.partial_demo import staged_assignments
+
+    supported, touched = _cube_contacts(sim)
+    return {
+        slot: cube
+        for slot, cube in staged_assignments(Expert(sim)).items()
+        if sim.cubes[cube] in supported and sim.cubes[cube] not in touched
+    }
+
+
+def _placement_clear_audit(entry, staged, slot):
+    held = entry["two_pad_cubes"]
+    previous = entry["staged"]
+    lost = [cell for cell, cube in previous.items() if staged.get(cell) != cube]
+    return {
+        "staged": staged,
+        "intended_slot_strict_pose": staged.get(slot) == held[0] if len(held) == 1 else None,
+        "retained_prior_staging": not lost if previous else None,
+        "lost_prior_slots": sorted(lost),
+    }
+
+
 class AssemblyReroute:
     def __init__(self, factory, *, refresh_after_redirect=False):
         self.adjust = factory()
@@ -88,7 +113,14 @@ class AssemblyReroute:
 
 class ExplicitSlotReroute(AssemblyReroute):
     def __init__(
-        self, factory, actor, *, min_staged, refresh_after_redirect=False, yaw_estimator=None
+        self,
+        factory,
+        actor,
+        *,
+        min_staged,
+        refresh_after_redirect=False,
+        yaw_estimator=None,
+        audit_placement=False,
     ):
         super().__init__(factory, refresh_after_redirect=refresh_after_redirect)
         self.actor = actor
@@ -100,6 +132,7 @@ class ExplicitSlotReroute(AssemblyReroute):
         self.insufficient_staging = 0
         self.yaw_estimator = yaw_estimator
         self.yaw_adjustment = None
+        self.audit_placement = audit_placement
 
     def _start_explicit_carry(self, detail, step):
         scores = detail.get("staged_probabilities", ())
@@ -166,6 +199,12 @@ class ExplicitSlotReroute(AssemblyReroute):
                 if route.released(poses[0], pinch, jaw):
                     if route.started_at is not None:
                         self._finish(rollout, "released")
+                        if entry := self.carry.get("physical_entry"):
+                            self.carry["physical_at_clear"] = _placement_clear_audit(
+                                entry,
+                                _stable_staging_assignments(rollout.sim),
+                                self.carry["goal_slot"],
+                            )
                     self.carry["release_step"] = rollout.steps
                     self.carry = None
 
@@ -176,6 +215,12 @@ class ExplicitSlotReroute(AssemblyReroute):
         if self.actor_macro_start is None:
             _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
             self.actor_macro_start = rollout.macros
+            if self.audit_placement:
+                pads = rollout.lift_score.pad_support(rollout.sim)
+                self.carry["physical_entry"] = {
+                    "staged": _stable_staging_assignments(rollout.sim),
+                    "two_pad_cubes": np.flatnonzero(pads == 3).tolist(),
+                }
             if self.yaw_estimator is not None:
                 from held_carried_goal_yaw import FrozenGoalYaw
 
@@ -206,25 +251,41 @@ class ExplicitSlotReroute(AssemblyReroute):
                 "activations": self.activations,
                 "insufficient_staging": self.insufficient_staging,
                 **({"yaw_enabled": True} if self.yaw_estimator is not None else {}),
+                **({"physical_audit_enabled": True} if self.audit_placement else {}),
             }
         }
 
 
 class FreshStageTwoReroute(ExplicitSlotReroute):
-    def __init__(self, factory, actor, *, shadow, refresh_after_redirect, yaw_estimator=None):
+    def __init__(
+        self,
+        factory,
+        actor,
+        *,
+        shadow,
+        refresh_after_redirect,
+        yaw_estimator=None,
+        staged_counts=(2,),
+        stage_three_unique_empty=False,
+        audit_placement=False,
+    ):
         super().__init__(
             factory,
             actor,
             min_staged=0,
             refresh_after_redirect=refresh_after_redirect,
             yaw_estimator=yaw_estimator,
+            audit_placement=audit_placement,
         )
         self.shadow = shadow
+        self.staged_counts = staged_counts
+        self.stage_three_unique_empty = stage_three_unique_empty
         self.primary_selected = False
         self.checks = Counter()
         self.first_by_status = {}
         self.first_staged_hold = None
         self.first_eligible = None
+        self.eligible_by_count = {}
 
     def _start_explicit_carry(self, detail, step):
         return False
@@ -236,8 +297,15 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
 
     def select_fresh_primary(self, rollout, observations, primary):
         self.primary_selected = True
-        if self.first_eligible is None:
-            evidence = self.adjust.stage_two_target(observations[0])
+        remaining = tuple(
+            count for count in self.staged_counts if count not in self.eligible_by_count
+        )
+        if self.carry is None and remaining:
+            evidence = self.adjust.stage_two_target(
+                observations[0],
+                staged_counts=remaining,
+                stage_three_unique_empty=self.stage_three_unique_empty,
+            )
             self.checks[evidence["status"]] += 1
             event = {"step": rollout.steps, **evidence}
             if "held_probability" in evidence:
@@ -245,11 +313,15 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
             if self.first_staged_hold is None and evidence.get("held_probability", 0) >= 0.90:
                 self.first_staged_hold = event
             if evidence["status"] == "eligible":
-                self.first_eligible = event
+                scores = event["staged_probabilities"]
+                count = sum(score >= STAGED_PROBABILITY_MIN for score in scores)
+                self.eligible_by_count[count] = event
+                if self.first_eligible is None:
+                    self.first_eligible = event
                 if not self.shadow:
-                    self._begin_carry(
-                        rollout.steps, event["goal_slot"], None, event["staged_probabilities"], 2
-                    )
+                    self._begin_carry(rollout.steps, event["goal_slot"], None, scores, count)
+                    if "goal_selection" in event:
+                        self.carry["goal_selection"] = event["goal_selection"]
         return self._carry_commands(rollout, observations, primary)
 
     def after_route(self, rollout):
@@ -264,6 +336,11 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 "first_by_status": self.first_by_status,
                 "first_staged_hold": self.first_staged_hold,
                 "first_eligible": self.first_eligible,
+                **(
+                    {"first_eligible_by_staged_count": self.eligible_by_count}
+                    if self.staged_counts != (2,)
+                    else {}
+                ),
             }
         }
 
@@ -286,6 +363,22 @@ def _reroute_counts(episodes):
         if any(row.get("yaw_enabled") for row in explicit):
             actor_report["explicit_yaw_modified_commands"] = sum(
                 event.get("yaw_modified_commands", 0) for event in events
+            )
+        if any(row.get("physical_audit_enabled") for row in explicit):
+            audits = [
+                event["physical_at_clear"] for event in events if "physical_at_clear" in event
+            ]
+            actor_report.update(
+                explicit_audited_clears=len(audits),
+                explicit_unique_held_audited_clears=sum(
+                    audit["intended_slot_strict_pose"] is not None for audit in audits
+                ),
+                explicit_intended_strict_clears=sum(
+                    audit["intended_slot_strict_pose"] is True for audit in audits
+                ),
+                explicit_prior_slots_retained_clears=sum(
+                    audit["retained_prior_staging"] is True for audit in audits
+                ),
             )
     fresh = [row["fresh_stage_two"] for row in rerouting if "fresh_stage_two" in row]
     if fresh:
@@ -448,11 +541,21 @@ def evaluate(args):
     explicit_min_staged = getattr(args, "explicit_min_staged", 0)
     fresh = getattr(args, "fresh_stage_two", False)
     shadow = getattr(args, "fresh_stage_two_shadow", False)
+    requested_staged_counts = getattr(args, "fresh_staged_counts", None)
+    staged_counts = tuple(sorted(set(requested_staged_counts or (2,))))
+    stage_three_unique_empty = getattr(args, "fresh_stage_three_unique_empty", False)
+    audit_placement = getattr(args, "audit_explicit_placement", False)
     fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
     fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
     yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
     if fresh and explicit_path is None:
         raise ValueError("Fresh stage two requires the explicit-slot checkpoint")
+    if requested_staged_counts is not None and not (fresh or shadow):
+        raise ValueError("Fresh staged counts require fresh active or shadow mode")
+    if stage_three_unique_empty and (not (fresh or shadow) or 3 not in staged_counts):
+        raise ValueError("Unique-empty fallback requires fresh mode with three staged cubes")
+    if audit_placement and (explicit_path is None or shadow):
+        raise ValueError("Placement outcome audit requires an active explicit-slot actor")
     if yaw_path is not None and (explicit_path is None or shadow):
         raise ValueError("Explicit yaw requires an active explicit-slot actor")
     if not math.isfinite(fresh_height) or fresh_height < 0 or not 0 <= fresh_feasibility <= 1:
@@ -522,6 +625,9 @@ def evaluate(args):
             shadow=shadow,
             refresh_after_redirect=refresh,
             yaw_estimator=yaw_estimator,
+            staged_counts=staged_counts,
+            stage_three_unique_empty=stage_three_unique_empty,
+            audit_placement=audit_placement,
         )
         explicit_settings.update(
             fresh_stage_two_mode="shadow" if shadow else "active",
@@ -530,6 +636,10 @@ def evaluate(args):
             fresh_stage_two_min_empty_probability=0.75,
             fresh_stage_two_min_blue_up=0.70,
         )
+        if requested_staged_counts is not None:
+            explicit_settings["fresh_staged_counts"] = staged_counts
+        if stage_three_unique_empty:
+            explicit_settings["fresh_stage_three_unique_empty"] = True
     elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
@@ -538,6 +648,7 @@ def evaluate(args):
             min_staged=explicit_min_staged,
             refresh_after_redirect=refresh,
             yaw_estimator=yaw_estimator,
+            audit_placement=audit_placement,
         )
         explicit_settings.update(explicit_min_staged=explicit_min_staged)
     else:
@@ -551,6 +662,8 @@ def evaluate(args):
         )
     if yaw_path is not None:
         explicit_settings["explicit_yaw_checkpoint"] = str(yaw_path)
+    if audit_placement:
+        explicit_settings["audit_explicit_placement"] = "simulation_only"
     counts, reports = {}, {}
     for domain, requested in requests.items():
         baseline = baselines.get(domain)
@@ -632,6 +745,23 @@ def main() -> None:
         "--fresh-stage-two-shadow",
         action="store_true",
         help="Log fresh stage-two eligibility without changing incumbent actions",
+    )
+    parser.add_argument(
+        "--fresh-staged-counts",
+        type=int,
+        choices=range(1, CUBE_COUNT),
+        nargs="+",
+        help="Allow one fresh carry per specified number of staged cubes (default: 2)",
+    )
+    parser.add_argument(
+        "--fresh-stage-three-unique-empty",
+        action="store_true",
+        help="Use the sole confidently empty slot at count three when feasibility abstains",
+    )
+    parser.add_argument(
+        "--audit-explicit-placement",
+        action="store_true",
+        help="Log physical slot pose and prior staging retention at specialist clear",
     )
     parser.add_argument(
         "--fresh-stage-two-min-height-m",
