@@ -1,5 +1,7 @@
 """Certify one table-supported jaw release and vertical lift on sealed B1 train states."""
 
+from functools import partial
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -35,6 +37,11 @@ MORE_JAW_RAD = 0.10
 MAX_JAW_RAD = OPEN + 0.15
 MAX_CUBE_SHIFT_M = 0.002
 MAX_CUBE_ROTATION_DEG = 5
+MAX_SOURCE_SHIFT_M = 0.006
+MAX_SOURCE_ROTATION_DEG = 12
+SETTLED_LINEAR_M_S = 0.01
+SETTLED_ANGULAR_RAD_S = 0.25
+BOUNDED_SOURCE_PROFILE = "bounded-source-reposition"
 MAX_OPEN_PINCH_DRIFT_M = 0.003
 MAX_OPEN_WRIST_DRIFT_DEG = 5
 LIFT_HEIGHT_M = 0.030
@@ -70,7 +77,7 @@ def _contact_receipt(sim, state):
     )
 
 
-def _certify_release_lift(live, _requested, _marker):
+def _certify_release_lift(live, _requested, _marker, *, bounded_source=False):
     initial = live.last_command.copy()
     boundary = _snapshot(live.sim, live.history, live.steps, "release_lift", live.peak_staging_cubes)
     route = live.assembly_recovery_routing
@@ -104,12 +111,22 @@ def _certify_release_lift(live, _requested, _marker):
         )
         phase = "admission"
         actions = []
-        max_shift = max_rotation = max_command_ratio = max_measured_ratio = max_pinch_drift = 0.0
+        shift = np.zeros(len(sim.cubes))
+        rotation = np.zeros(len(sim.cubes))
+        shift_limit = np.full(len(sim.cubes), MAX_CUBE_SHIFT_M)
+        rotation_limit = np.full(len(sim.cubes), MAX_CUBE_ROTATION_DEG)
+        max_command_ratio = max_measured_ratio = max_pinch_drift = 0.0
+        source_terminal = None
 
         def result(status, **extra):
+            if bounded_source:
+                extra.update(
+                    max_shift_m_by_cube=shift.tolist(), max_rotation_deg_by_cube=rotation.tolist(),
+                    source_terminal=source_terminal,
+                )
             return dict(
-                status=status, **context, phase=phase, ticks=len(actions), max_cube_shift_m=max_shift,
-                max_cube_rotation_deg=max_rotation, max_issued_joint_speed_ratio=max_command_ratio,
+                status=status, **context, phase=phase, ticks=len(actions), max_cube_shift_m=float(shift.max()),
+                max_cube_rotation_deg=float(rotation.max()), max_issued_joint_speed_ratio=max_command_ratio,
                 max_measured_joint_speed_ratio=max_measured_ratio, max_open_pinch_drift_m=max_pinch_drift,
                 final_contacts=_contact_receipt(sim, contact), **extra,
             )
@@ -129,6 +146,12 @@ def _certify_release_lift(live, _requested, _marker):
             return result("abstain", reason="initial_cube_support_or_protected_slot_not_intact"), None
         if open_joint - max(initial[-1], q[-1]) < 0.01:
             return result("abstain", reason="insufficient_bounded_jaw_opening_range"), None
+        if bounded_source:
+            if len(sources) != 1:
+                return result("abstain", reason="reposition_requires_one_unprotected_source_cube"), None
+            source = int(sources[0])
+            shift_limit[source] = MAX_SOURCE_SHIFT_M
+            rotation_limit[source] = MAX_SOURCE_ROTATION_DEG
 
         screen = motion.MotionController(
             sim.model, initial=initial, nominal=HOME, frequency=FPS, read_pinch=pinch, send=lambda _: None,
@@ -141,7 +164,7 @@ def _certify_release_lift(live, _requested, _marker):
         lift_start_tick = lift_steps = 0
 
         def send(action):
-            nonlocal contact, previous, max_shift, max_rotation, max_command_ratio, max_measured_ratio, max_pinch_drift
+            nonlocal contact, previous, max_command_ratio, max_measured_ratio, max_pinch_drift
             if len(actions) >= limit:
                 raise motion.MotionFailure("native_route_or_teacher_time_bound")
             issued = np.clip(action, *sim.limits.T)
@@ -173,9 +196,9 @@ def _certify_release_lift(live, _requested, _marker):
             supported, touched, pads, unexpected = contact
             measured_ratio = float(np.max(np.abs(sim.state - measured) * FPS / motion.SPEED))
             max_measured_ratio = max(max_measured_ratio, measured_ratio)
-            max_shift = max(max_shift, float(np.linalg.norm(sim.cube_positions - initial_positions, axis=1).max()))
+            np.maximum(shift, np.linalg.norm(sim.cube_positions - initial_positions, axis=1), out=shift)
             delta = (initial_rotations.inv() * sim.cube_rotations).magnitude()
-            max_rotation = max(max_rotation, float(np.rad2deg(delta.max())))
+            np.maximum(rotation, np.rad2deg(delta), out=rotation)
             if done:
                 raise motion.MotionFailure("goal_completed_inside_teacher_splice")
             if measured_ratio > 1.0001:
@@ -186,8 +209,13 @@ def _certify_release_lift(live, _requested, _marker):
                 raise motion.MotionFailure("protected_cube_contact_or_departure")
             if unexpected or np.any(pads if lifting else pads & ~source_pads):
                 raise motion.MotionFailure("new_pad_or_non_pad_robot_contact")
-            if max_shift > MAX_CUBE_SHIFT_M or max_rotation > MAX_CUBE_ROTATION_DEG:
-                raise motion.MotionFailure("cube_shift_or_rotation_exceeded")
+            exceeded = (shift > shift_limit) | (rotation > rotation_limit)
+            if np.any(exceeded):
+                if not bounded_source:
+                    raise motion.MotionFailure("cube_shift_or_rotation_exceeded")
+                if exceeded.sum() == 1 and exceeded[source]:
+                    raise motion.MotionFailure("source_cube_shift_or_rotation_exceeded")
+                raise motion.MotionFailure("other_cube_shift_or_rotation_exceeded")
             actual = pinch()
             if lifting:
                 if np.linalg.norm(actual[:2] - lift_start[:2]) > MAX_MEASURED_LIFT_ERROR_M:
@@ -233,6 +261,14 @@ def _certify_release_lift(live, _requested, _marker):
                 raise motion.MotionFailure("incomplete_vertical_lift")
             if np.linalg.norm(pinch() - lift_target) > MAX_MEASURED_LIFT_ERROR_M:
                 raise motion.MotionFailure("measured_lift_endpoint_not_reached")
+            if bounded_source:
+                dof = int(sim.cube_joints[source].dofadr[0])
+                linear = float(np.linalg.norm(sim.data.qvel[dof:dof + 3]))
+                angular = float(np.linalg.norm(sim.data.qvel[dof + 3:dof + 6]))
+                supported = sim.cubes[source] in contact[0]
+                source_terminal = dict(table_supported=supported, linear_m_s=linear, angular_rad_s=angular)
+                if not (supported and linear <= SETTLED_LINEAR_M_S and angular <= SETTLED_ANGULAR_RAD_S):
+                    raise motion.MotionFailure("source_cube_not_settled_on_table_at_endpoint")
         except motion.MotionFailure as error:
             message = str(error)
             reason = "vertical_lift_strict_IK_rejected" if message.startswith("Unreachable pinch pose") else message
@@ -250,6 +286,7 @@ def _certify_release_lift(live, _requested, _marker):
 
 def main():
     parser = _base_parser(__doc__)
+    parser.add_argument("--profile", choices=("conservative", BOUNDED_SOURCE_PROFILE), default="conservative")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output JSON")
@@ -264,6 +301,7 @@ def main():
     ):
         raise ValueError("The fixed train release-lift anchors differ")
     completed = {}
+    bounded_source = args.profile == BOUNDED_SOURCE_PROFILE
     if not args.preflight_only:
         factory, _ = load_adjustment(
             args.carried_yaw_checkpoint, args.device, compensate=True, reroute_only=True,
@@ -271,15 +309,22 @@ def main():
         )
         completed = _run(
             args, {seed: archive[seed] for seed in fixed}, factory, markers, case_by_seed,
-            certify=_certify_release_lift,
+            certify=partial(_certify_release_lift, bounded_source=bounded_source),
         )
-    write_json(args.output, dict(
+    report = dict(
         teacher="release-lift", split="train", official_score_eligible=False,
         domain=args.domain, audit_sha256=args.audit_sha256, preflight_only=args.preflight_only,
         selected=len(fixed), replayed=len(completed),
         certified=sum(r["status"] == "certified" for r in completed.values()),
         cases=[dict(seed=seed, **completed.get(seed, marker)) for seed, marker in markers.items()],
-    ))
+    )
+    if bounded_source:
+        report.update(
+            profile=args.profile, max_source_shift_m=MAX_SOURCE_SHIFT_M, max_source_rotation_deg=MAX_SOURCE_ROTATION_DEG,
+            max_other_cube_shift_m=MAX_CUBE_SHIFT_M, max_other_cube_rotation_deg=MAX_CUBE_ROTATION_DEG,
+            settled_linear_m_s=SETTLED_LINEAR_M_S, settled_angular_rad_s=SETTLED_ANGULAR_RAD_S,
+        )
+    write_json(args.output, report)
 
 
 if __name__ == "__main__":
