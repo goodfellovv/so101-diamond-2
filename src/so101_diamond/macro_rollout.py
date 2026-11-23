@@ -49,6 +49,7 @@ from .placement_routing import (
 from .placement_routing import estimated_cubes_staged as _estimated_cubes_staged
 from .scene import CUBE_COUNT, HALF_CUBE
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+from .stage_two import StageTwoPrimarySwitch, load_stage_two_gate
 from .waypoint_labels import TaskPhase
 
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
@@ -154,6 +155,7 @@ class _MacroRollout(_Rollout):
     first_physics_lift_step: int | None = None
     midpoint_recovery_routing: MidpointRecoveryRouting | None = None
     midpoint_staging_scores: dict[int, dict[str, int]] | None = None
+    stage_two_switch: StageTwoPrimarySwitch | None = None
 
     def __init__(
         self,
@@ -782,7 +784,16 @@ def _predict_handoff(
     return _predict_specialist(rollout, observations, specialist, staged_motions_per_query)
 
 
-def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=False):
+def _primary_chunk(rollout, observations, primary, commands, estimate, count, *, compressing=False):
+    stage_two = rollout.stage_two_switch
+    if (
+        stage_two is not None
+        and not compressing
+        and stage_two.maybe_activate(rollout.steps, observations[0])
+    ):
+        primary = stage_two.actor
+        commands, poses = _predict_macro_batch(*primary, observations, count, with_poses=True)
+        estimate = poses[0]
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
     )
@@ -816,6 +827,9 @@ def _predict_assembly_handoff(
     staged: tuple | None = None,
     staged_motions_per_query: int | None = None,
 ) -> np.ndarray:
+    stage_two = rollout.stage_two_switch
+    if stage_two is not None and stage_two.activation is not None:
+        primary = stage_two.actor
     if rollout.staged_cadence_step is not None:
         assert staged_motions_per_query is not None
         return _predict_specialist(
@@ -953,7 +967,9 @@ def _predict_assembly_handoff(
                 )
             if slots is not None and midpoint.entry_slots < slots:
                 midpoint.finish(rollout.steps, "slot_gain")
-                return _primary_chunk(rollout, primary, commands, estimate, motions_per_query)
+                return _primary_chunk(
+                    rollout, observations, primary, commands, estimate, motions_per_query
+                )
             return _predict_specialist(
                 rollout,
                 observations,
@@ -1033,7 +1049,13 @@ def _predict_assembly_handoff(
             )
 
     return _primary_chunk(
-        rollout, primary, commands, estimate, motions_per_query, compressing=compression_ready
+        rollout,
+        observations,
+        primary,
+        commands,
+        estimate,
+        motions_per_query,
+        compressing=compression_ready,
     )
 
 
@@ -1070,6 +1092,10 @@ def evaluate_macro(
     lift_calibrated_handoff: bool = False,
     late_assembly_checkpoint: str | None = None,
     late_assembly_motions_per_query: int = 3,
+    stage_two_checkpoint: str | None = None,
+    stage_two_slots_checkpoint: str | None = None,
+    stage_two_carried_checkpoint: str | None = None,
+    stage_two_require_blue_up: bool = False,
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
     assembly_recovery_before_first_stage: bool = False,
@@ -1097,6 +1123,17 @@ def evaluate_macro(
         raise ValueError("Unknown layout group or domain")
     if objective not in OBJECTIVE_STEP_LIMITS:
         raise ValueError("Unknown evaluation objective")
+    stage_two_paths = (
+        stage_two_checkpoint,
+        stage_two_slots_checkpoint,
+        stage_two_carried_checkpoint,
+    )
+    if (any(path is not None for path in stage_two_paths) or stage_two_require_blue_up) and (
+        not all(stage_two_paths) or objective != "assembly" or batch_size != 1
+    ):
+        raise ValueError(
+            "Stage-two switch requires all three checkpoints, assembly and batch size 1"
+        )
     staged_grasp_diagnostics = protect_staged_grasps or audit_staged_grasps
     if staged_grasp_diagnostics and objective != "assembly":
         raise ValueError("Staged grasp protection and audit require assembly")
@@ -1205,9 +1242,11 @@ def evaluate_macro(
     policy, preprocess, _ = _load_act(checkpoint, device)
     if not callable(getattr(policy, "predict_motion_chunk", None)):
         raise ValueError("Expected an ACT checkpoint with a motion head")
-    if (staged_motions_per_query is not None or staged_grasp_diagnostics) and not callable(
-        getattr(policy, "predict_motion_chunk_with_poses", None)
-    ):
+    if (
+        staged_motions_per_query is not None
+        or staged_grasp_diagnostics
+        or stage_two_checkpoint is not None
+    ) and not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
         raise ValueError("Staging options require RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
@@ -1313,6 +1352,29 @@ def evaluate_macro(
         if staged_motions_per_query > staged_policy.config.chunk_size:
             raise ValueError("Staged cadence exceeds the staged checkpoint's chunk length")
         specialist = staged_policy, staged_preprocess
+    stage_two = stage_two_gate = None
+    if stage_two_checkpoint is not None:
+        candidate, candidate_preprocess, _ = _load_act(stage_two_checkpoint, device)
+        _validate_staged_policy(policy, candidate, label="stage-two primary")
+        if not callable(getattr(candidate, "predict_motion_chunk_with_poses", None)):
+            raise ValueError("Stage-two primary requires ACT RGB pose estimates")
+        cadence = motions_per_query
+        if specialist is None and staged_motions_per_query is not None:
+            cadence = max(cadence, staged_motions_per_query)
+        if cadence > candidate.config.chunk_size:
+            raise ValueError("Primary cadence exceeds the stage-two checkpoint's chunk length")
+        if (placement is not None or turn is not None) and (
+            not callable(getattr(candidate, "predict_motion_chunk_with_routing", None))
+            or not getattr(candidate.config, "active_target_loss_weight", 0)
+        ):
+            raise ValueError("Placement and turn routing require stage-two learned phase logits")
+        stage_two = candidate, candidate_preprocess
+        stage_two_gate = load_stage_two_gate(
+            stage_two_slots_checkpoint,
+            stage_two_carried_checkpoint,
+            device,
+            require_geometry=stage_two_require_blue_up,
+        )
     if recover_joint_target and not any(
         getattr(actor[0].config, "use_joint_target_head", False)
         for actor in (
@@ -1325,6 +1387,7 @@ def evaluate_macro(
             late_assembly,
             assembly_recovery,
             midpoint_recovery,
+            stage_two,
         )
         if actor is not None
     ):
@@ -1367,6 +1430,10 @@ def evaluate_macro(
             )
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
+        if stage_two is not None:
+            rollout.stage_two_switch = StageTwoPrimarySwitch(
+                stage_two, stage_two_gate, require_blue_up=stage_two_require_blue_up
+            )
         if assembly_recovery is not None:
             rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
                 stall_before_first_stage=assembly_recovery_before_first_stage
@@ -1395,6 +1462,7 @@ def evaluate_macro(
             late_assembly,
             assembly_recovery,
             midpoint_recovery,
+            stage_two,
         )
     )
     with (
@@ -1480,6 +1548,8 @@ def evaluate_macro(
                     result["first_physics_lift_step"] = rollout.first_physics_lift_step
                 if rollout.late_assembly_routing is not None:
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
+                if rollout.stage_two_switch is not None:
+                    result["stage_two_switch"] = rollout.stage_two_switch.report()
                 if rollout.assembly_recovery_routing is not None:
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 if rollout.midpoint_recovery_routing is not None:
@@ -1495,6 +1565,21 @@ def evaluate_macro(
             active = updated
 
     episodes = [by_seed[seed] for seed in candidates]
+    stage_two_report = {}
+    if stage_two is not None:
+        activations = [
+            {"seed": episode["seed"], "step": activation["step"]}
+            for episode in episodes
+            if (activation := episode["stage_two_switch"]["activation"]) is not None
+        ]
+        stage_two_report["stage_two_switch"] = {
+            "checkpoint": stage_two_checkpoint,
+            "slots_checkpoint": stage_two_slots_checkpoint,
+            "carried_checkpoint": stage_two_carried_checkpoint,
+            "require_blue_up": stage_two_require_blue_up,
+            "activation_count": len(activations),
+            "activation_steps": activations,
+        }
     grasp_report = {}
     if staged_grasp_diagnostics:
         counts = {
@@ -1624,6 +1709,7 @@ def evaluate_macro(
         ),
         "recover_gripper": recover_gripper,
         **grasp_report,
+        **stage_two_report,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
             {
@@ -1714,6 +1800,14 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--late-assembly-checkpoint", help="ACT checkpoint for correcting the final staged cube"
     )
     parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
+    parser.add_argument(
+        "--stage-two-checkpoint", help="Replace Q after a two-slot held observation"
+    )
+    parser.add_argument("--stage-two-slots-checkpoint", help="RGB/q staging-slot weights")
+    parser.add_argument("--stage-two-carried-checkpoint", help="RGB/q carried-cube weights")
+    parser.add_argument(
+        "--stage-two-require-blue-up", action="store_true", help="Require a confident blue-up hold"
+    )
     parser.add_argument(
         "--assembly-recovery-checkpoint", help="ACT checkpoint for stalled or rejected assembly"
     )
@@ -1811,6 +1905,10 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_calibrated_handoff=args.lift_calibrated_handoff,
         late_assembly_checkpoint=args.late_assembly_checkpoint,
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
+        stage_two_checkpoint=args.stage_two_checkpoint,
+        stage_two_slots_checkpoint=args.stage_two_slots_checkpoint,
+        stage_two_carried_checkpoint=args.stage_two_carried_checkpoint,
+        stage_two_require_blue_up=args.stage_two_require_blue_up,
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
         assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
         assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
