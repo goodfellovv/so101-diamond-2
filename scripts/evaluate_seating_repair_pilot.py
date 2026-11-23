@@ -22,7 +22,7 @@ from so101_diamond.motion import CartesianLine, JointMove, MotionFailure, PoseMo
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import ASSEMBLY_RECOVERY_TICK_LIMIT
 from so101_diamond.scene import TURN_XY
-from so101_diamond.sim import PLACEMENT_DOMAINS
+from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 from so101_diamond.waypoint_labels import TaskPhase
 
 JAW_OPEN = macro.STAGED_RELEASE_MIN_JAW_RAD
@@ -535,7 +535,16 @@ class _PilotRollout(macro._MacroRollout):
         return result
 
 
-def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout, primary_checkpoint=None):
+def _run_b1(
+    args,
+    factory,
+    gate,
+    repair,
+    *,
+    rollout_class=_PilotRollout,
+    primary_checkpoint=None,
+    probe_seeds=None,
+):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
     trace, observation, policies = None, None, {}
@@ -688,6 +697,14 @@ def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout, primary
         return output
 
     bundle = args.bundle.resolve()
+    candidates = seeds(args.split, args.seed_offset, args.episodes)
+    group = "mixed"
+    if probe_seeds is not None:
+        groups = {FACE_NAMES[candidates.index(seed) % len(FACE_NAMES)] for seed in probe_seeds}
+        if len(groups) != 1:
+            raise ValueError("A probe must contain cases from exactly one face group")
+        group = groups.pop()
+        candidates = probe_seeds
     with (
         patch.object(macro, "_MacroRollout", Watch),
         patch.object(macro, "_predict_macro_outputs", predict),
@@ -697,8 +714,8 @@ def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout, primary
         return macro.evaluate_macro(
             str(bundle / "q" if primary_checkpoint is None else primary_checkpoint),
             args.device,
-            "mixed",
-            seeds(args.split, args.seed_offset, args.episodes),
+            group,
+            candidates,
             3600,
             domain=args.domain,
             batch_size=1,
