@@ -256,7 +256,7 @@ def verify_batch(merged, sources, source_lengths):
         stats[key].update(IMAGENET_STATS)
     prep, post = make_act_pre_post_processors(config, stats)
     batch = default_collate(items)
-    result = _preprocess_dataset_batch(batch, list(CAMERAS), {}, prep)
+    result = _preprocess_dataset_batch(batch.copy(), list(CAMERAS), {}, prep)
     for key in expected:
         raw = batch[key].float() / 255.0 if key in CAMERAS else batch[key].float()
         wanted = (raw - torch.as_tensor(stats[key]["mean"])) / (
