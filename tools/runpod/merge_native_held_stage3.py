@@ -27,6 +27,10 @@ OUTCOME = "native_q_held_place"
 EXTRA_LABELS = ("desired-slot.npy", "waypoints.npy")
 SOURCE_KEYS = ("source_manifest", "source_episode_index", "source_snapshot")
 SCENE_KEYS = ("seed", "domain", "group", "arm_profile", "staged_cubes", "occupied_slots")
+PREPARED_PAIRS = ([0, 1], [2, 3])
+PREPARED_OFFSETS = {"grid": 550_000, "continuous": 560_000}
+PREPARED_FACES = ("blue_up", "blue_side", "blue_down")
+PREPARED_BLOCK = 512
 
 
 def _digest(array):
@@ -35,6 +39,45 @@ def _digest(array):
 
 def _is_sha256(value):
     return isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")
+
+
+def _prepared_window(domain, slot, face):
+    if (
+        domain not in PREPARED_OFFSETS
+        or type(slot) is not int
+        or slot not in range(CUBE_COUNT)
+        or face not in PREPARED_FACES
+    ):
+        raise ValueError("Invalid prepared domain, vacant slot or face")
+    first = PREPARED_OFFSETS[domain] + (3 * slot + PREPARED_FACES.index(face)) * PREPARED_BLOCK
+    return range(first, first + PREPARED_BLOCK)
+
+
+def _prepared_source_pairs(trials, sources):
+    groups_by_source = {name: set() for name in sources}
+    for row in trials:
+        name, slot, face = row["source_manifest"], row["source_vacancy"], row["source_target_face"]
+        domain = row["domain"]
+        if (
+            row["source_kind"] != "expert_prepared_train"
+            or name not in groups_by_source
+            or face != row["group"]
+            or row["seed"] not in _prepared_window(domain, slot, face)
+        ):
+            raise ValueError(f"Prepared training trial outside its declared block: {row['seed']}")
+        groups_by_source[name].add((domain, slot, face))
+    pairs = {}
+    for name, groups in groups_by_source.items():
+        domains = {domain for domain, _, _ in groups}
+        pair = sorted({slot for _, slot, _ in groups})
+        if (
+            len(domains) != 1
+            or pair not in PREPARED_PAIRS
+            or len(groups) != 2 * len(PREPARED_FACES)
+        ):
+            raise ValueError(f"Expected a complete prepared pair 0/1 or 2/3 for {name}")
+        pairs[name] = pair
+    return pairs
 
 
 def _read_receipt(root):
@@ -88,6 +131,8 @@ def _read_receipt(root):
         requested_scenes=len(seeds),
         accepted_episodes=len(rows),
     )
+    if kind == "expert_prepared_train":
+        audit["prepared_source_pairs"] = _prepared_source_pairs(trials, sources)
     return data, sources, accepted, audit
 
 
@@ -107,6 +152,8 @@ def _check_branch(root, row, entry, sources, kind, max_steps):
         or row["source_manifest"] not in sources
         or origin < 0
         or row["source_snapshot"] != f"snapshots/episode-{origin:06d}.npz"
+        or goal not in range(CUBE_COUNT)
+        or cube not in range(CUBE_COUNT)
         or sorted(occupied) != row["occupied_slots"]
         or set(occupied) != set(range(CUBE_COUNT)) - {goal}
         or set(occupied.values()) != set(range(CUBE_COUNT)) - {cube}
@@ -149,16 +196,13 @@ def _check_branch(root, row, entry, sources, kind, max_steps):
             "source_preparation_tape",
             "source_preparation_tape_sha256",
         )
-        low = {"grid": 550_000, "continuous": 560_000}[row["domain"]]
-        face = ("blue_up", "blue_side", "blue_down").index(row["source_target_face"])
-        low += (3 * goal + face) * 512
+        block = _prepared_window(row["domain"], goal, row["source_target_face"])
         if (
             any(row[key] != trial[key] for key in fields)
             or row["source_kind"] != kind
-            or goal not in (0, 1)
             or row["source_vacancy"] != goal
             or row["source_target_face"] != row["group"]
-            or not low <= seed < low + 512
+            or seed not in block
             or row["source_preparation_tape"] != f"prefixes/episode-{origin:06d}.npz"
             or not _is_sha256(row["source_preparation_tape_sha256"])
             or row["prefix_steps"] <= tick
@@ -248,7 +292,7 @@ def _labels(root, stops, rows, held_receipts):
     return targets, waypoints
 
 
-def _original_sources(sources, kind):
+def _original_sources(sources, kind, prepared_pairs=None):
     originals = {}
     expected = "native_next_slot" if kind == "native" else "expert_prepared_next_slot"
     for name, digest in sources.items():
@@ -263,6 +307,22 @@ def _original_sources(sources, kind):
             or data["outcome"] != expected
         ):
             raise ValueError(f"Original source manifest differs from its training receipt: {path}")
+        if prepared_pairs is not None:
+            strata = data["strata"]
+            expected_strata = {
+                (slot, face) for slot in prepared_pairs[name] for face in PREPARED_FACES
+            }
+            if (
+                len(strata) != len(expected_strata)
+                or {(row["slot"], row["face"]) for row in strata} != expected_strata
+            ):
+                raise ValueError(f"Original prepared source vacancy pair differs at {path}")
+            for row in strata:
+                block = _prepared_window(data["domain"], row["slot"], row["face"])
+                if not block.start <= row["seed_start"] < row["seed_stop"] <= block.stop:
+                    raise ValueError(
+                        f"Original prepared source interval crosses its block at {path}"
+                    )
         originals[name] = data["episodes"]
     return originals
 
@@ -292,7 +352,7 @@ def _check_original(row, held, originals):
 def _source(root, seen_seeds, seen_holds):
     data, sources, accepted, audit = _read_receipt(root)
     rows = data["episodes"]
-    originals = _original_sources(sources, audit["source_kind"])
+    originals = _original_sources(sources, audit["source_kind"], audit.get("prepared_source_pairs"))
     audit["original_manifests_checked"] = sorted(originals)
     held = []
     for row, item in zip(rows, accepted, strict=True):
