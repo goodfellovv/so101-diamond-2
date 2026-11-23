@@ -749,7 +749,7 @@ def main() -> None:
     parser.add_argument(
         "--fresh-staged-counts",
         type=int,
-        choices=range(1, CUBE_COUNT),
+        choices=range(CUBE_COUNT),
         nargs="+",
         help="Allow one fresh carry per specified number of staged cubes (default: 2)",
     )
