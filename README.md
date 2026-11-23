@@ -153,3 +153,27 @@ python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
 Файл памяти получают из записанных RGB-кадров и углов суставов теми же весами,
 которые заморожены при обучении. При оценке ACT сохраняет оценки из уже
 обработанных кадров.
+
+## ACT для заданной ячейки размещения
+
+Политика размещения принимает выбранную ячейку от вызывающего кода. Для
+обучения запишите один успешный перенос из сохранённого захвата на эпизод.
+Файл `desired-slot.npy` содержит по одному `int8` от 0 до 3 на каждый
+кадр LeRobot. Значение постоянно внутри эпизода. Все варианты одного
+исходного состояния должны попасть в один набор данных.
+
+```bash
+python scripts/init_desired_staging_slot.py "$Q_CHECKPOINT" "$WARM_CHECKPOINT"
+python -m so101_diamond.train --config_path=configs/pose_act_waypoint.json \
+  --dataset.root="$DATASET" --dataset.video_backend=torchcodec \
+  --policy.path="$WARM_CHECKPOINT" --policy.motion_labels_path="$MACROS" \
+  --policy.joint_history_path="$JOINT_HISTORY" --policy.active_phase_labels_path="$PHASES" \
+  --policy.desired_staging_slot_path="$DESIRED_SLOTS" --policy.push_to_hub=false \
+  --output_dir="$OUTPUT"
+```
+
+Перед запросом через `_predict_macros` добавьте к каждому словарю наблюдения
+`"observation.desired_staging_slot": np.asarray(slot, dtype=np.int64)`.
+В прямом вызове политики после препроцессора этот ключ содержит целочисленный
+тензор формы `(batch,)`. Выбранная ячейка сохраняется до окончания переноса.
+Суставные входы, RGB и история подаются в обычном формате.

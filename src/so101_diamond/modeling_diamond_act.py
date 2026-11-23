@@ -28,6 +28,7 @@ from .macro_targets import (
 )
 from .motion_anchors import MotionAnchors
 from .motion_context import (
+    DESIRED_STAGING_SLOT,
     GRASP_FRAME_INDEX,
     HISTORY_COUNT,
     HISTORY_WIDTH,
@@ -222,6 +223,7 @@ class DiamondACTPolicy(ACTPolicy):
             joint_history_path=None,
             active_phase_labels_path=None,
             motion_labels_path=None,
+            desired_staging_slot_path=None,
             motion_phase_weights=None,
             held_replan_boundary_weight=1.0,
             pose_memory_path=None,
@@ -272,6 +274,10 @@ class DiamondACTPolicy(ACTPolicy):
             self.pose_encoder.eval().requires_grad_(False)
             period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
             self._pose_memory = PoseMemory(period)
+        self.desired_staging_slot_embedding = None
+        if config.use_desired_staging_slot:
+            self.desired_staging_slot_embedding = nn.Embedding(CUBE_COUNT, geometry_size)
+            nn.init.zeros_(self.desired_staging_slot_embedding.weight)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -344,6 +350,17 @@ class DiamondACTPolicy(ACTPolicy):
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
+        if self.desired_staging_slot_embedding is not None:
+            slots = batch.get(DESIRED_STAGING_SLOT)
+            if (
+                slots is None
+                or slots.shape != (len(geometry),)
+                or slots.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64)
+                or torch.any((slots < 0) | (slots >= CUBE_COUNT))
+            ):
+                raise ValueError("Expected one integer desired staging slot in [0, 3] per example")
+            embedding = self.desired_staging_slot_embedding(slots.long())
+            geometry = geometry + embedding.to(geometry.dtype)
         return geometry, target_logits
 
     @torch.no_grad()

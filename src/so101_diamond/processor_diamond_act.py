@@ -12,7 +12,7 @@ from lerobot.processor.converters import batch_to_transition
 from .cube_labels import CUBE_POSE
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
 from .macro_targets import MACRO_COMMAND_MULTIPLIER, MACRO_JOINT_TARGET, MACRO_TARGET, MacroTargets
-from .motion_context import MOTION_HISTORY
+from .motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from .pose_memory import POSE_HISTORY, read_sidecar
 from .scene import CUBE_COUNT
 from .waypoint_labels import ACTIVE_PHASE_LABEL, WAYPOINT_LABEL, TaskPhase
@@ -36,15 +36,25 @@ def _batch_with_training_labels(
     pose_memory=None,
     motion_targets=None,
     motion_history=False,
+    desired_slots=None,
 ):
     transition = batch_to_transition(batch)
     if CUBE_POSE in batch:
         transition[TransitionKey.COMPLEMENTARY_DATA][CUBE_POSE] = batch[CUBE_POSE]
     if "index" in batch and any(
         labels is not None
-        for labels in (waypoint_labels, joint_history, active_phases, pose_memory, motion_targets)
+        for labels in (
+            waypoint_labels,
+            joint_history,
+            active_phases,
+            pose_memory,
+            motion_targets,
+            desired_slots,
+        )
     ):
         indices = batch["index"].reshape(-1).to(device="cpu", dtype=torch.long)
+        if desired_slots is not None:
+            transition[TransitionKey.OBSERVATION][DESIRED_STAGING_SLOT] = desired_slots[indices]
         if motion_targets is not None:
             target, multiplier, joints = motion_targets.supervision(indices)
             complementary = transition[TransitionKey.COMPLEMENTARY_DATA]
@@ -131,9 +141,8 @@ def _use_training_labels(preprocessor, config):
         query_boundaries = getattr(config, "use_learned_query_boundaries", False)
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
         phase_motion_heads = getattr(config, "use_phase_motion_heads", False)
-        placement_yaw_anchor = (
-            getattr(config, "use_held_placement_yaw_anchor", False)
-            or getattr(config, "use_world_cardinal_placement_yaw", False)
+        placement_yaw_anchor = getattr(config, "use_held_placement_yaw_anchor", False) or getattr(
+            config, "use_world_cardinal_placement_yaw", False
         )
         turn_frame_anchor = getattr(config, "use_turn_frame_anchor", False)
         motion_phases = None
@@ -170,6 +179,23 @@ def _use_training_labels(preprocessor, config):
             for feature in (labels, history, active_phases)
         ):
             raise ValueError("Motion labels must cover the same dataset as other sidecars")
+    desired_slots = None
+    if slot_path := getattr(config, "desired_staging_slot_path", None):
+        if motion_targets is None:
+            raise ValueError("Desired staging slot labels require motion labels")
+        values = np.load(slot_path, allow_pickle=False)
+        if (
+            values.shape != (len(motion_targets),)
+            or values.dtype != np.int8
+            or np.any((values < 0) | (values >= CUBE_COUNT))
+        ):
+            raise ValueError("Expected one int8 desired staging slot in [0, 3] per recorded frame")
+        episodes = motion_targets.episode
+        episode_starts = motion_targets.start[1:][episodes[1:] != episodes[:-1]]
+        changes = np.flatnonzero(values[1:] != values[:-1]) + 1
+        if not np.isin(changes, episode_starts).all():
+            raise ValueError("Desired staging slots must remain constant within each episode")
+        desired_slots = torch.from_numpy(values)
     preprocessor.to_transition = partial(
         _batch_with_training_labels,
         waypoint_labels=labels,
@@ -178,6 +204,7 @@ def _use_training_labels(preprocessor, config):
         pose_memory=pose_memory,
         motion_targets=motion_targets,
         motion_history=config.use_motion_history,
+        desired_slots=desired_slots,
     )
 
 

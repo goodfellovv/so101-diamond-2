@@ -34,6 +34,8 @@ class DiamondACTConfig(ACTConfig):
     use_motion_macros: bool = False
     use_motion_history: bool = False
     use_spatial_motions: bool = False
+    use_desired_staging_slot: bool = False
+    desired_staging_slot_path: str | None = None
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -109,6 +111,12 @@ class DiamondACTConfig(ACTConfig):
 
         if self.use_spatial_motions and not self.use_motion_macros:
             raise ValueError("Spatial motions require a motion chunk policy")
+        if self.use_desired_staging_slot and not self.use_spatial_motions:
+            raise ValueError("A desired staging slot requires spatial motions")
+        if self.desired_staging_slot_path and (
+            not self.use_desired_staging_slot or not self.motion_labels_path
+        ):
+            raise ValueError("Desired slot labels require slot conditioning and motion labels")
         if self.use_joint_target_head and not self.use_spatial_motions:
             raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:
