@@ -9,27 +9,30 @@ from types import SimpleNamespace
 
 import numpy as np
 from collect_native_midpoint import CADENCE
-from native_held_release import _check_policy, _held_geometry, _read_start, write_json
+from native_held_release import _check_policy, _read_start, write_json
+from probe_held_query import (
+    BLUE_UP_MIN,
+    CONTROL_RECEIPT_ENCODING,
+    HELD_PLACEMENT_LIMIT,
+    HELD_SEARCH_LIMIT,
+    ControlDigest,
+    HeldCapture,
+)
 from probe_raw_act_seating_repair import run_trial, summarize
 
 from so101_diamond.expert import Expert
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.held_placement_eval import _cube_contacts, _staging_disturbed
-from so101_diamond.joint_history import JOINT_HISTORY
 from so101_diamond.learning import SPLIT_SIZE, SPLIT_START, _load_act
 from so101_diamond.macro_rollout import LIFT_HOLD_STEPS, LIFT_Z_M, _validate_staged_policy
-from so101_diamond.motion_context import MOTION_HISTORY
 from so101_diamond.partial_demo import staged_assignments
-from so101_diamond.recovery import _integration, _loose_rejection, _restore, _snapshot
+from so101_diamond.recovery import _integration, _loose_rejection, _restore
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 
 OUTCOME = "expert_prepared_next_slot_validation"
 OBJECTIVE = "single_strict_next_stage_from_expert_prepared_scene"
 LIMIT = 520
-MAX_LIMIT = 800
-HELD_PLACEMENT_LIMIT = 200
-BLUE_UP_MIN = 0.96
 MATCH_KEYS = ("seed", "group", "target_face", "desired_slot", "episode_index")
 TURN_EVENTS = (
     "blue_up",
@@ -181,109 +184,8 @@ class _TurnProgress:
         }
 
 
-class _ControlDigest:
-    def __init__(self):
-        self.digest = sha256()
-        self.ticks = 0
-
-    def observe(self, rollout):
-        self.digest.update(np.asarray(rollout.last_command, dtype="<f8").tobytes())
-        self.ticks += 1
-
-    def receipt(self, result):
-        if self.ticks != result["ticks"]:
-            raise RuntimeError("Control receipt does not cover every executed servo tick")
-        return {"servo_targets_sha256": self.digest.hexdigest(), "servo_target_ticks": self.ticks}
-
-
-class _HeldCapture:
-    def __init__(self, cube, occupied):
-        self.cube = cube
-        self.occupied = occupied
-        self.streak = 0
-        self.first_qualified_tick = None
-        self.frame = None
-        self.receipt = None
-        self.controls = _ControlDigest()
-
-    def observe(self, rollout):
-        self.controls.observe(rollout)
-        sim = rollout.sim
-        body = sim.cubes[self.cube]
-        qualified = (
-            rollout.disturb_tick is None
-            and rollout.lift_score.held[self.cube] > 0
-            and sim.data.xmat[body, 8] >= BLUE_UP_MIN
-        )
-        self.streak = self.streak + 1 if qualified else 0
-        if self.streak >= LIFT_HOLD_STEPS and self.first_qualified_tick is None:
-            self.first_qualified_tick = rollout.steps
-
-    def before_query(self, rollout, observation):
-        if rollout.disturb_tick is not None:
-            return "held_search_prior_disturbed"
-        if rollout.first_strict_hold_tick is not None:
-            return "held_search_already_placed"
-        if self.streak < LIFT_HOLD_STEPS:
-            return None
-        sim = rollout.sim
-        if (
-            np.flatnonzero(rollout.lift_score.pad_support(sim) == 3).tolist() != [self.cube]
-            or _held_geometry(sim, rollout.scores[0].probe, self.cube) != self.occupied
-        ):
-            return None
-        if self.frame is not None:
-            raise RuntimeError("Held continuation can capture only the first eligible query")
-        motions = rollout.motion_history.observe()
-        if (
-            not np.array_equal(rollout.last_command, sim.data.ctrl[sim.actions])
-            or not np.array_equal(observation[STATE], sim.state)
-            or not np.array_equal(observation[STATE], rollout.history.samples()[-1])
-            or not np.array_equal(observation[JOINT_HISTORY], rollout.history.observation())
-            or not np.array_equal(observation[MOTION_HISTORY], motions)
-        ):
-            raise ValueError(
-                "Held query inputs differ from the live measured and executed histories"
-            )
-        start = _snapshot(
-            sim,
-            rollout.history,
-            rollout.steps,
-            "prepared_validation_held_continuation",
-            len(self.occupied),
-            occupied_slots=tuple(sorted(self.occupied)),
-            motion_prehistory=motions,
-        )
-        rgb = np.stack([observation[key] for key in CAMERA_KEYS])
-        self.frame = (start, rgb)
-        self.receipt = {
-            "capture_tick": rollout.steps,
-            "query_index": rollout.queries + 1,
-            "integration_sha256": sha256(start.integration.tobytes()).hexdigest(),
-            "rgb_sha256": sha256(rgb.tobytes()).hexdigest(),
-            "q_rad": start.joint_history[-1].tolist(),
-            "joint_history_sha256": sha256(start.joint_history.tobytes()).hexdigest(),
-            "motion_prehistory_sha256": sha256(motions.tobytes()).hexdigest(),
-            "last_actuator_target": rollout.last_command.tolist(),
-        }
-        return "held_captured_before_query"
-
-    def admission(self, prefix):
-        if self.frame is not None:
-            return "admitted"
-        if prefix["prior_staging_disturbed_tick"] is not None:
-            return "prior_staging_disturbed"
-        if prefix["first_strict_intended_slot_hold_tick"] is not None:
-            return "already_placed_before_capture"
-        if self.first_qualified_tick is not None:
-            return "qualified_hold_not_live_at_query"
-        if prefix["remaining_cube_lift_tick"] is None:
-            return "remaining_cube_not_lifted"
-        return "no_qualified_blue_up_hold"
-
-
 def held_pair(sim, row, start, rgb, occupied, cube, slot, actors, limit):
-    capture = _HeldCapture(cube, occupied)
+    capture = HeldCapture((cube,), occupied)
     prefix = run_trial(
         sim,
         row,
@@ -300,20 +202,13 @@ def held_pair(sim, row, start, rgb, occupied, cube, slot, actors, limit):
         step_observer=capture.observe,
         stop_before_query=capture.before_query,
     )
-    result = {
-        "held_admission": capture.admission(prefix),
-        "q_prefix": prefix
-        | capture.controls.receipt(prefix)
-        | {
-            "first_qualified_held_tick": capture.first_qualified_tick,
-        },
-    }
+    result = capture.report(prefix)
     if capture.frame is None:
         return result
     result["held_receipt"] = capture.receipt
     held, held_rgb = capture.frame
     for role, actor in actors.items():
-        controls = _ControlDigest()
+        controls = ControlDigest()
         placed = run_trial(
             sim,
             row,
@@ -450,10 +345,10 @@ def main():
     if args.report.exists():
         parser.error("Choose an unused report path")
     held_continuation = args.task == "held-continuation"
-    limit = MAX_LIMIT if held_continuation else LIMIT
+    limit = HELD_SEARCH_LIMIT if held_continuation else LIMIT
     if args.max_steps is not None:
         limit = args.max_steps
-    if not 1 <= limit <= MAX_LIMIT:
+    if not 1 <= limit <= HELD_SEARCH_LIMIT:
         parser.error("Servo cap must be between 1 and 800")
     checkpoints = {"q": args.q, "explicit": args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
@@ -483,7 +378,7 @@ def main():
     scope = (
         {
             "q_search_servo_cap": limit,
-            "control_receipt_encoding": "row_major_little_endian_float64_actuator_targets",
+            "control_receipt_encoding": CONTROL_RECEIPT_ENCODING,
         }
         if held_continuation
         else {}

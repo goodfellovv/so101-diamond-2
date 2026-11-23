@@ -11,6 +11,14 @@ from types import SimpleNamespace
 import numpy as np
 from collect_native_midpoint import CADENCE
 from native_held_release import _check_policy, write_json
+from probe_held_query import (
+    BLUE_UP_MIN,
+    CONTROL_RECEIPT_ENCODING,
+    HELD_PLACEMENT_LIMIT,
+    HELD_SEARCH_LIMIT,
+    ControlDigest,
+    HeldCapture,
+)
 from probe_native_seating_repair import _cohort, _frames, _repair_context, _replay_frame
 
 from so101_diamond.expert import Expert
@@ -130,7 +138,7 @@ class _RepairRollout(_MacroRollout):
             "prior_staging_disturbed_tick": self.disturb_tick,
             "prior_staging_retained_to_horizon": self.disturb_tick is None,
         }
-        if len(self.target_cubes) > 1:
+        if len(self.target_cubes) > 1 or self.target_name == "held_cube":
             succeeds = any(
                 self.intended_slot is None or seat["slot"] == self.intended_slot
                 for seat in self.first_new_seats
@@ -280,6 +288,56 @@ def _remaining_targets(sim, row, event, staged, count):
     return tuple(sorted(cubes)), tuple(sorted(slots))
 
 
+def _native_held_pair(sim, row, start, rgb, staged, bodies, vacancies, actors, cadence, limit):
+    capture = HeldCapture(bodies, staged, native_partial=True)
+    prefix = run_trial(
+        sim,
+        row,
+        start,
+        rgb,
+        bodies,
+        None,
+        staged,
+        actors["q"],
+        cadence["q"],
+        explicit=False,
+        limit=limit,
+        target_name="loose_cube",
+        step_observer=capture.observe,
+        stop_before_query=capture.before_query,
+    )
+    result = capture.report(prefix)
+    if capture.frame is None:
+        return result
+    held, held_rgb = capture.frame
+
+    def resume(role, vacancy):
+        controls = ControlDigest()
+        placed = run_trial(
+            sim,
+            row,
+            held,
+            held_rgb,
+            capture.held_cube,
+            vacancy,
+            staged,
+            actors[role],
+            cadence[role],
+            explicit=role == "explicit",
+            limit=HELD_PLACEMENT_LIMIT,
+            target_name="held_cube",
+            step_observer=controls.observe,
+        )
+        return placed | controls.receipt(placed)
+
+    return result | {
+        "held_cube": capture.held_cube,
+        "held_receipt": capture.receipt,
+        "q": resume("q", None),
+        "explicit_goals": {str(vacancy): resume("explicit", vacancy) for vacancy in vacancies},
+    }
+
+
 def assay(
     sim,
     manifest,
@@ -290,6 +348,7 @@ def assay(
     q_conditions=False,
     observer=None,
     staged_count=None,
+    held_continuation=False,
     limit=LIMIT,
 ):
     multiple_vacancies = staged_count in (1, 2)
@@ -373,12 +432,18 @@ def assay(
             item
             | receipt
             | {
-                "admission": "paired_trial",
+                "admission": "eligible_native_clear" if held_continuation else "paired_trial",
                 "protected_staged": staged,
                 "joint_history_sha256": sha256(start.joint_history.tobytes()).hexdigest(),
                 "motion_prehistory_sha256": sha256(motions.tobytes()).hexdigest(),
             }
         )
+        if held_continuation:
+            result["initial_integration_sha256"] = sha256(start.integration.tobytes()).hexdigest()
+            yield result | _native_held_pair(
+                sim, row, start, rgb, staged, bodies, vacancies, actors, cadence, limit
+            )
+            continue
         if multiple_vacancies:
             result["q"] = run_trial(
                 sim,
@@ -533,6 +598,15 @@ def summarize_vacancies(rows, *, staged_count):
     }
 
 
+def summarize_held_vacancies(rows, *, staged_count):
+    admitted = [row for row in rows if row["held_admission"] == "admitted"]
+    return {
+        "eligible_native_clear_starts": len(rows),
+        "held_admission": dict(Counter(row["held_admission"] for row in rows)),
+        "paired_continuation_scenes": len(admitted),
+    } | summarize_vacancies(admitted, staged_count=staged_count)
+
+
 def main():
     import torch
 
@@ -549,7 +623,12 @@ def main():
     parser.add_argument("--explicit", type=Path, required=True)
     parser.add_argument("--task", choices=("repair", *STAGED_COUNTS), default="repair")
     parser.add_argument(
-        "--max-steps", type=int, help="Servo cap, 320 for repair or 480 for advancement"
+        "--held-continuation",
+        action="store_true",
+        help="Pair 200-tick placement trials from the first qualifying held query in stages 1–2",
+    )
+    parser.add_argument(
+        "--max-steps", type=int, help="Servo cap (repair 320, advancement 480, held search 800)"
     )
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
     parser.add_argument("--explicit-cadence", type=int, default=CADENCE["primary"])
@@ -566,16 +645,24 @@ def main():
         parser.error("Choose an unused report path")
     staged_count = STAGED_COUNTS.get(args.task)
     advancing = staged_count is not None
+    if args.held_continuation and staged_count not in (1, 2):
+        parser.error("Held continuation requires --task stage-one or stage-two")
     limit = NEXT_SLOT_LIMIT if advancing else LIMIT
+    if args.held_continuation:
+        limit = HELD_SEARCH_LIMIT
     if args.max_steps is not None:
         limit = args.max_steps
     if limit < 1:
         parser.error("The servo cap must be positive")
+    if args.held_continuation and limit > HELD_SEARCH_LIMIT:
+        parser.error(f"The held search servo cap must be at most {HELD_SEARCH_LIMIT}")
     if advancing and (args.q_condition_slot or args.pickup_observer is not None):
         parser.error("Advancement compares raw Q against ACT with a vacant slot as its only cue")
     cadence = {"q": args.q_cadence, "explicit": args.explicit_cadence}
     if advancing and cadence["q"] != cadence["explicit"]:
         parser.error("Advancement roles require matched cadence")
+    if args.held_continuation and cadence["q"] != CADENCE["primary"]:
+        parser.error("Held continuation requires the stock primary cadence")
     checkpoints = {"q": args.q, "explicit": args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
     for role, (policy, _) in actors.items():
@@ -607,16 +694,18 @@ def main():
                     q_conditions=args.q_condition_slot,
                     observer=observer,
                     staged_count=staged_count,
+                    held_continuation=args.held_continuation,
                     limit=limit,
                 )
             )
             sources.append({"capture": str(manifest), "score": str(score.resolve())})
-    paired = [row for row in rows if row["admission"] == "paired_trial"]
-    summarize_trials = (
-        partial(summarize_vacancies, staged_count=staged_count)
-        if staged_count in (1, 2)
-        else summarize
-    )
+    eligible = "eligible_native_clear" if args.held_continuation else "paired_trial"
+    evaluated = [row for row in rows if row["admission"] == eligible]
+    summarize_trials = summarize
+    if args.held_continuation:
+        summarize_trials = partial(summarize_held_vacancies, staged_count=staged_count)
+    elif staged_count in (1, 2):
+        summarize_trials = partial(summarize_vacancies, staged_count=staged_count)
     objective, goal_source = {
         "repair": (
             "native_seating_repair_raw_act_pair",
@@ -626,6 +715,14 @@ def main():
         "stage-two": ("native_stage_two_raw_act_pair", "each_vacancy_from_exact_native_snapshot"),
         "stage-one": ("native_stage_one_raw_act_pair", "each_vacancy_from_exact_native_snapshot"),
     }[args.task]
+    scope = {}
+    if args.held_continuation:
+        objective = f"native_{args.task.replace('-', '_')}_held_continuation_pair"
+        scope = {
+            "q_search_servo_cap": limit,
+            "blue_up_normal_min": BLUE_UP_MIN,
+            "control_receipt_encoding": CONTROL_RECEIPT_ENCODING,
+        }
     write_json(
         args.report,
         {
@@ -634,7 +731,8 @@ def main():
             "split": "validation",
             "checkpoints": {role: str(path.resolve()) for role, path in checkpoints.items()},
             "cadence": cadence,
-            "servo_ticks_per_role": limit,
+            "servo_ticks_per_role": HELD_PLACEMENT_LIMIT if args.held_continuation else limit,
+            **scope,
             "zero_tick_query_limit": MAX_QUERIES_WITHOUT_TICKS,
             "required_two_pad_lift_ticks": LIFT_HOLD_STEPS,
             "required_lift_height_m": LIFT_Z_M,
@@ -647,12 +745,12 @@ def main():
             "requested_seeds": len(seeds),
             "sources": sources,
             "admissions": dict(Counter(row["admission"] for row in rows)),
-            "overall": summarize_trials(paired),
+            "overall": summarize_trials(evaluated),
             "by_initial_staged_count": {
                 str(stage): summarize_trials(
-                    [row for row in paired if row["prior_staged_count"] == stage]
+                    [row for row in evaluated if row["prior_staged_count"] == stage]
                 )
-                for stage in sorted({row["prior_staged_count"] for row in paired})
+                for stage in sorted({row["prior_staged_count"] for row in evaluated})
             },
             "rows": rows,
         },
