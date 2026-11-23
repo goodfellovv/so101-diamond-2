@@ -133,8 +133,8 @@ def seating_loss(predicted: SeatingPrediction, batch: dict[str, Tensor]) -> tupl
         "presence": binary(predicted.present, present, observable),
         "blue_up": binary(predicted.blue_up, blue_up, pose_mask),
         "visibility": binary(predicted.visible, visible, torch.ones_like(observable)),
-        "position": mean(xyz, pose_mask),
-        "yaw": mean(yaw, pose_mask & (blue_up == 1)),
+        "position": mean(xyz, pose_mask & batch["delta_xyz_valid"]),
+        "yaw": mean(yaw, pose_mask & (blue_up == 1) & batch["yaw_valid"]),
     }
     return sum(losses.values()), {key: val.detach() for key, val in losses.items()}
 
