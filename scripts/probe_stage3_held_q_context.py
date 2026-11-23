@@ -18,7 +18,7 @@ from so101_diamond.held_placement_eval import _PlacementScore
 from so101_diamond.joint_history import JOINT_HISTORY
 from so101_diamond.learning import SPLIT_SIZE, _load_act
 from so101_diamond.macro_rollout import _LiftScore, _MacroRollout, _predict_macros
-from so101_diamond.motion_context import MOTION_HISTORY
+from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from so101_diamond.recovery import _integration, _restore
 from so101_diamond.sim import DiamondSim
 
@@ -101,7 +101,9 @@ class _HeldRollout(_MacroRollout):
                 self.actuators.update(np.asarray(self.last_command, dtype="<f8").tobytes())
 
 
-def _trial(sim, renderer, row, source, start, model, *, reset):
+def _trial(sim, renderer, row, source, start, model, *, reset, first_candidate=None):
+    if reset and first_candidate is not None:
+        raise ValueError("A first-macro splice requires the actual unmasked Q context")
     _restore(sim, start)
     held = source["held_receipt"]
     protected = {int(slot): cube for slot, cube in source["protected_staged"].items()}
@@ -127,11 +129,16 @@ def _trial(sim, renderer, row, source, start, model, *, reset):
         rollout.history.advance(state)
     rollout.motion_history.records[:] = start.motion_prehistory
     policy.reset()
+    if first_candidate is not None:
+        first_candidate[0].reset()
     first = None
     dry = 0
     while dry < MAX_DRY_QUERIES:
         observation = rollout.observe(renderer)
-        if first is None:
+        if first_candidate is not None and DESIRED_STAGING_SLOT in observation:
+            raise RuntimeError("The native Q observation unexpectedly contains the diagnostic slot")
+        is_first = first is None
+        if is_first:
             actual_rgb = _array_sha(np.stack([observation[key] for key in CAMERA_KEYS]))
             if actual_rgb != held["rgb_sha256"] or not np.array_equal(observation[STATE], start.joint_history[-1]):
                 raise RuntimeError(f"Exact first-query RGB/q does not match {row['seed']}")
@@ -143,14 +150,32 @@ def _trial(sim, renderer, row, source, start, model, *, reset):
                 motion_context_sha256=_array_sha(observation[MOTION_HISTORY]),
                 executed_motion_buffer_sha256=_array_sha(rollout.motion_history.records),
             )
-            commands = _predict_macros(policy, preprocess, [observation], CADENCE)[0]
+            if first_candidate is None:
+                commands = _predict_macros(policy, preprocess, [observation], CADENCE)[0]
+            else:
+                diagnostic_goal = {DESIRED_STAGING_SLOT: np.asarray(slot, dtype=np.int64)}
+                commands = _predict_macros(*first_candidate, [observation | diagnostic_goal], CADENCE)[0]
+                first["diagnostic_free_slot"] = slot
             first["proposed_chunk_sha256"] = _array_sha(commands)
             first["executed_row"] = commands[0].tolist()
             commands = commands[:1]
         else:
             commands = _predict_macros(policy, preprocess, [observation], CADENCE)[0]
+            if first_candidate is not None and "q_requery" not in first:
+                first["q_requery"] = dict(
+                    tick=rollout.steps, proposed_chunk_sha256=_array_sha(commands),
+                    motion_context_sha256=_array_sha(observation[MOTION_HISTORY]),
+                    diagnostic_slot_passed=False,
+                )
         before = rollout.steps
-        if rollout.run_predictions(commands) is not None:
+        terminal = rollout.run_predictions(commands)
+        if is_first and first_candidate is not None:
+            first["macro_receipt"] = dict(
+                executed_prediction_rows=len(commands), end_tick=rollout.steps,
+                controller_rejected=rollout.controller_failures > 0,
+                issued_actuators_sha256=rollout.actuators.hexdigest(),
+            )
+        if terminal is not None:
             if rollout.steps != LIMIT:
                 raise RuntimeError("The raw paired trial ended before its fixed budget")
             break
