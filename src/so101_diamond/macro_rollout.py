@@ -828,7 +828,12 @@ def _primary_chunk(rollout, observations, primary, commands, estimate, count, *,
     adjustment = getattr(rollout, "primary_adjustment", None)
     select = getattr(adjustment, "select_fresh_primary", None)
     if select is not None and not compressing:
-        commands_for_slot = select(rollout, observations, primary)
+        options = (
+            {"primary_commands": commands[0, :count]}
+            if getattr(adjustment, "keep_stage_zero_q_slot", False)
+            else {}
+        )
+        commands_for_slot = select(rollout, observations, primary, **options)
         if commands_for_slot is not None:
             return commands_for_slot
     rollout.learned_query_boundaries = getattr(

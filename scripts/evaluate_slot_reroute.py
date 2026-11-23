@@ -80,6 +80,28 @@ def _entry_plan_report(commands, limits, remaining, slot, measured_jaw, command_
     }
 
 
+def _q_slot_report(commands, limits, remaining, measured_jaw, command_jaw, eligible_slots):
+    if commands is None:
+        return {"status": "q_plan_unavailable"}
+    reports = {
+        slot: _entry_plan_report(commands, limits, remaining, slot, measured_jaw, command_jaw)
+        for slot in range(CUBE_COUNT)
+    }
+    matches = [slot for slot, report in reports.items() if report["accepted"]]
+    if len(matches) != 1:
+        return {
+            "status": "q_goal_not_unique",
+            "matching_slots": matches,
+            "q_plans_by_slot": reports,
+        }
+    slot = matches[0]
+    return {
+        "status": "supported" if slot in eligible_slots else "q_goal_not_eligible",
+        "q_slot": slot,
+        "q_plan": reports[slot],
+    }
+
+
 def _stable_staging_assignments(sim):
     from so101_diamond.expert import Expert
     from so101_diamond.held_placement_eval import _cube_contacts
@@ -324,6 +346,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         audit_placement=False,
         guard_plan=False,
         try_alternates=False,
+        keep_stage_zero_q_slot=False,
     ):
         super().__init__(
             factory,
@@ -338,6 +361,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.stage_three_unique_empty = stage_three_unique_empty
         self.guard_plan = guard_plan
         self.try_alternates = try_alternates
+        self.keep_stage_zero_q_slot = keep_stage_zero_q_slot
         self.primary_selected = False
         self.checks = Counter()
         self.first_by_status = {}
@@ -346,6 +370,8 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.eligible_by_count = {}
         self.plan_checks = Counter()
         self.plan_slot_checks = Counter()
+        self.q_goal_checks = Counter()
+        self.first_q_goal_checks = {}
         self.rejected_plans = {}
 
     def _start_explicit_carry(self, detail, step):
@@ -371,9 +397,9 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         )
         return chunk, report
 
-    def _select_entry_plan(self, rollout, observation, primary, event):
+    def _select_entry_plan(self, rollout, observation, primary, event, *, allow_alternates=True):
         original = event["goal_slot"]
-        ranked = event.get("eligible_slots", ()) if self.try_alternates else ()
+        ranked = event.get("eligible_slots", ()) if self.try_alternates and allow_alternates else ()
         slots = (original, *(slot for slot in ranked if slot != original))
         attempts = []
         for slot in slots:
@@ -387,18 +413,34 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 return slot, chunk, attempts
         return None, None, attempts
 
-    def select_fresh_primary(self, rollout, observations, primary):
+    def _check_stage_zero_q_goal(self, rollout, observation, primary_commands, event):
+        eligible_slots = event.get("eligible_slots", ())
+        report = _q_slot_report(
+            primary_commands,
+            rollout.sim.limits,
+            rollout.limit - rollout.steps,
+            float(observation["observation.state"][-1]),
+            float(rollout.last_command[-1]),
+            eligible_slots,
+        ) | {"ranked_goal_slot": event["goal_slot"], "eligible_slots": list(eligible_slots)}
+        status = report["status"]
+        self.q_goal_checks[status] += 1
+        self.first_q_goal_checks.setdefault(status, {"step": rollout.steps, **report})
+        return report
+
+    def select_fresh_primary(self, rollout, observations, primary, *, primary_commands=None):
         self.primary_selected = True
         planned_chunk = None
         remaining = tuple(
             count for count in self.staged_counts if count not in self.eligible_by_count
         )
         if self.carry is None and remaining:
+            rank_slots = self.try_alternates or (self.keep_stage_zero_q_slot and 0 in remaining)
             evidence = self.adjust.stage_two_target(
                 observations[0],
                 staged_counts=remaining,
                 stage_three_unique_empty=self.stage_three_unique_empty,
-                **({"rank_eligible_slots": True} if self.try_alternates else {}),
+                **({"rank_eligible_slots": True} if rank_slots else {}),
             )
             self.checks[evidence["status"]] += 1
             event = {"step": rollout.steps, **evidence}
@@ -411,9 +453,20 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 count = sum(score >= STAGED_PROBABILITY_MIN for score in scores)
                 plan = None
                 selection = {}
+                q_slot = None
+                keep_q_goal = self.keep_stage_zero_q_slot and count == 0
+                if keep_q_goal:
+                    q_report = self._check_stage_zero_q_goal(
+                        rollout, observations[0], primary_commands, event
+                    )
+                    if q_report["status"] != "supported":
+                        return None
+                    q_slot = q_report["q_slot"]
+                    selection["stage_zero_q_goal"] = q_report
+                    event = event | {"goal_slot": q_slot, "goal_selection": "stage_zero_q_slot"}
                 if self.guard_plan:
                     goal, planned_chunk, attempts = self._select_entry_plan(
-                        rollout, observations[0], primary, event
+                        rollout, observations[0], primary, event, allow_alternates=not keep_q_goal
                     )
                     accepted = goal is not None
                     status = "accepted" if accepted else "rejected"
@@ -435,7 +488,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 if self.first_eligible is None:
                     self.first_eligible = event
                 if not self.shadow:
-                    self._begin_carry(rollout.steps, event["goal_slot"], None, scores, count)
+                    self._begin_carry(rollout.steps, event["goal_slot"], q_slot, scores, count)
                     if "goal_selection" in event:
                         self.carry["goal_selection"] = event["goal_selection"]
                     if plan is not None:
@@ -467,6 +520,14 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 ),
                 **(
                     {"plan_slot_checks": dict(self.plan_slot_checks)} if self.try_alternates else {}
+                ),
+                **(
+                    {
+                        "stage_zero_q_goal_checks": dict(self.q_goal_checks),
+                        "first_stage_zero_q_goal_checks": self.first_q_goal_checks,
+                    }
+                    if self.keep_stage_zero_q_slot
+                    else {}
                 ),
             }
         }
@@ -533,6 +594,15 @@ def _reroute_counts(episodes):
                 ),
                 fresh_plan_alternate_accepts=sum(
                     counts.get("alternate_accepted", 0) for counts in alternates
+                ),
+            )
+        if any("stage_zero_q_goal_checks" in row for row in fresh):
+            q_goals = [row.get("stage_zero_q_goal_checks", {}) for row in fresh]
+            actor_report.update(
+                fresh_stage_zero_q_goal_checks=sum(sum(counts.values()) for counts in q_goals),
+                fresh_stage_zero_q_goal_rejections=sum(
+                    sum(count for status, count in counts.items() if status != "supported")
+                    for counts in q_goals
                 ),
             )
     return {
@@ -689,6 +759,7 @@ def evaluate(args):
     audit_placement = getattr(args, "audit_explicit_placement", False)
     guard_plan = getattr(args, "fresh_plan_guard", False)
     try_alternates = getattr(args, "fresh_plan_try_alternates", False)
+    keep_stage_zero_q_slot = getattr(args, "fresh_stage_zero_keep_q_slot", False)
     fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
     fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
     yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
@@ -698,6 +769,8 @@ def evaluate(args):
         raise ValueError("The fresh plan guard requires active --fresh-stage-two mode")
     if try_alternates and not guard_plan:
         raise ValueError("Trying alternate slots requires --fresh-plan-guard")
+    if keep_stage_zero_q_slot and (not (fresh and guard_plan) or 0 not in staged_counts):
+        raise ValueError("Keeping the first Q slot requires active guarded stage zero")
     if requested_staged_counts is not None and not (fresh or shadow):
         raise ValueError("Fresh staged counts require fresh active or shadow mode")
     if stage_three_unique_empty and (not (fresh or shadow) or 3 not in staged_counts):
@@ -778,6 +851,7 @@ def evaluate(args):
             audit_placement=audit_placement,
             guard_plan=guard_plan,
             try_alternates=try_alternates,
+            keep_stage_zero_q_slot=keep_stage_zero_q_slot,
         )
         explicit_settings.update(
             fresh_stage_two_mode="shadow" if shadow else "active",
@@ -794,6 +868,8 @@ def evaluate(args):
             explicit_settings["fresh_plan_guard"] = True
         if try_alternates:
             explicit_settings["fresh_plan_try_alternates"] = True
+        if keep_stage_zero_q_slot:
+            explicit_settings["fresh_stage_zero_keep_q_slot"] = True
     elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
@@ -926,6 +1002,11 @@ def main() -> None:
         "--fresh-plan-try-alternates",
         action="store_true",
         help="Try another eligible slot if the original plan fails the fresh plan guard",
+    )
+    parser.add_argument(
+        "--fresh-stage-zero-keep-q-slot",
+        action="store_true",
+        help="At guarded count zero, require the first ACT carry to keep Q's supported target",
     )
     parser.add_argument(
         "--fresh-stage-two-min-height-m",
