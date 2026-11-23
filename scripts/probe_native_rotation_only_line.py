@@ -41,7 +41,7 @@ NATIVE_POSITION_TOLERANCE_M = NATIVE_POSITION_RESIDUAL / POSITION_RESIDUAL_PER_M
 PROGRESS_WINDOW_TICKS = 320
 OPEN_JAW_RAD = 0.28
 NATIVE_MIN_LINE_SPEED_M_S = 0.01
-OPEN_POSE_DURATION_SCALES = (1.0, 1.25, 1.5, 2.0)
+OPEN_POSE_EXTRA_STEPS = (0, 1, 2, 3, 4)
 JOINT_SPEED_FAILURES = ("native_joint_speed_exceeded", "native_measured_joint_speed_exceeded")
 
 
@@ -210,22 +210,24 @@ def _certify(live, requested, marker, *, frame_proposal=None, retime_open_pose=F
             if not frames:
                 return dict(status="abstain", reason=receipt["status"], **context), None
         saw_velocity_failure = False
-        scales = (1.0, 0.5) if is_line else OPEN_POSE_DURATION_SCALES if retiming else (1.0,)
+        options = (1.0, 0.5) if is_line else (0,)
+        if retiming:
+            options = OPEN_POSE_EXTRA_STEPS
         original_pose_steps, last_pose_steps = None, None
         timing_attempts = []
         if retiming:
             context["open_pose_timing_attempts"] = timing_attempts
-        for scale in scales:
-            if scale != 1.0 and not saw_velocity_failure:
+        for index, option in enumerate(options):
+            if index and not saw_velocity_failure:
                 break
-            candidate_speed = max(NATIVE_MIN_LINE_SPEED_M_S, speed * scale) if is_line else None
-            if is_line and scale != 1.0 and candidate_speed >= speed:
+            candidate_speed = max(NATIVE_MIN_LINE_SPEED_M_S, speed * option) if is_line else None
+            if is_line and index and candidate_speed >= speed:
                 break
             pose_steps = requested.steps if isinstance(requested, motion.PoseMove) else None
-            if retiming and scale != 1.0:
+            if retiming and index:
                 if original_pose_steps is None:
                     raise RuntimeError("No native PoseMove schedule from the speed-limited attempt")
-                pose_steps = int(np.ceil(original_pose_steps * scale))
+                pose_steps = original_pose_steps + option
                 if pose_steps == last_pose_steps:
                     continue
                 saw_velocity_failure = False
@@ -235,7 +237,7 @@ def _certify(live, requested, marker, *, frame_proposal=None, retime_open_pose=F
                 errors["native_motion_exceeds_assay_or_recovery_tick_bound"] += 1
                 if retiming:
                     timing_attempts.append(dict(
-                        duration_multiplier=scale, requested_pose_steps=pose_steps,
+                        additional_pose_steps=option, requested_pose_steps=pose_steps,
                         status="native_motion_exceeds_assay_or_recovery_tick_bound",
                     ))
                     break
@@ -291,7 +293,7 @@ def _certify(live, requested, marker, *, frame_proposal=None, retime_open_pose=F
                 )
                 attempt = None
                 if retiming:
-                    attempt = dict(duration_multiplier=scale, requested_pose_steps=pose_steps,
+                    attempt = dict(additional_pose_steps=option, requested_pose_steps=pose_steps,
                                    settle_ticks=requested.settle)
                     timing_attempts.append(attempt)
                     _record_pose_schedule(controller, attempt)
@@ -307,7 +309,7 @@ def _certify(live, requested, marker, *, frame_proposal=None, retime_open_pose=F
                     saw_velocity_failure |= reason in JOINT_SPEED_FAILURES
                     if attempt is not None:
                         last_pose_steps = attempt.get("interpolation_steps")
-                        if scale == 1.0:
+                        if not index:
                             original_pose_steps = last_pose_steps
                         attempt.update(status=reason, certified_prefix_ticks=len(actions))
                     errors["strict_IK_rejected" if reason.startswith("Unreachable pinch pose") else reason] += 1

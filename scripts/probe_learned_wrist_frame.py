@@ -28,7 +28,7 @@ from native_held_release import write_json
 from probe_native_rotation_only_line import (
     MAX_ROTATION_DEG,
     OFFSETS,
-    OPEN_POSE_DURATION_SCALES,
+    OPEN_POSE_EXTRA_STEPS,
     ROSTER,
     _archive,
     _marker,
@@ -196,9 +196,9 @@ def main():
         no_analytical_fallback=True,
         max_learned_proposals=1,
         retime_open_pose=args.retime_open_pose,
-        declared_pose_move_duration_multipliers=OPEN_POSE_DURATION_SCALES
+        declared_pose_move_extra_steps=OPEN_POSE_EXTRA_STEPS
         if args.retime_open_pose
-        else [1.0],
+        else [0],
         preflight_only=args.preflight_only,
     )
     if args.head_dir:
