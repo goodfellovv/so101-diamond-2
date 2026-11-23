@@ -212,7 +212,7 @@ def _cohort(manifest, report_path, previous, *, split="validation"):
     return report["cases"]
 
 
-def _frames(rows):
+def _frames(rows, *, refuse=_refusal, unique_per_seed=True):
     chosen = set()
     for row in rows:
         seed, slot = row["seed"], row["target"]["slot"]
@@ -240,8 +240,8 @@ def _frames(rows):
                 "physical_status": physical["status"],
                 "released_cube": physical.get("released_cube"),
             }
-            refusal = "not_primary" if sample["kind"] != "primary" else _refusal(sample, physical)
-            if refusal is None and seed in chosen:
+            refusal = "not_primary" if sample["kind"] != "primary" else refuse(sample, physical)
+            if refusal is None and unique_per_seed and seed in chosen:
                 refusal = "later_eligible_same_seed"
             if refusal is not None:
                 yield item | {"admission": refusal}, row, sample, physical
