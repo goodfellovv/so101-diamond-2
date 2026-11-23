@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from collect_native_midpoint import CADENCE
+from held_stage2_reroute_shadow import load_shadow, summarize_shadow
 from native_held_release import _check_policy, write_json
 from probe_held_query import (
     BLUE_UP_MIN,
@@ -249,6 +250,7 @@ def run_trial(
     step_observer=None,
     stop_before_query=None,
     audit_first_query=False,
+    shadow_slot_reroute=None,
 ):
     import torch
 
@@ -295,6 +297,7 @@ def run_trial(
         else nullcontext()
     )
     first_query = None
+    stage_two_slot_shadow = None
     with hook:
         while True:
             if stop_before_query is not None:
@@ -306,8 +309,13 @@ def run_trial(
             if cue_valid and rollout.first_measured_close_tick is None:
                 observation[REPAIR_PICKUP_CUE] = cue
             commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
-            if audit_first_query and rollout.queries == 0:
-                first_query = _first_held_query(rollout, commands)
+            if rollout.queries == 0:
+                if audit_first_query:
+                    first_query = _first_held_query(rollout, commands)
+                if shadow_slot_reroute is not None:
+                    stage_two_slot_shadow = shadow_slot_reroute(
+                        observation, commands, sim.limits, limit
+                    )
             before = rollout.steps
             if rollout.run_predictions(commands) is not None:
                 if rollout.steps != limit:
@@ -322,6 +330,8 @@ def run_trial(
     result = rollout.report(reason)
     if first_query is not None:
         result["first_query"] = first_query
+    if stage_two_slot_shadow is not None:
+        result["stage_two_slot_shadow"] = stage_two_slot_shadow
     if observer is not None:
         result["pickup_cue"] = {
             "world_xyz": cue[:3].tolist() if cue_valid else None,
@@ -380,6 +390,7 @@ def _native_held_pair(
     limit,
     *,
     audit_first_query=False,
+    shadow_slot_reroute=None,
 ):
     capture = HeldCapture(bodies, staged, native_partial=True)
     prefix = run_trial(
@@ -420,6 +431,7 @@ def _native_held_pair(
             target_name="held_cube",
             step_observer=controls.observe,
             audit_first_query=audit_first_query,
+            shadow_slot_reroute=shadow_slot_reroute if role == "q" else None,
         )
         return placed | controls.receipt(placed)
 
@@ -429,6 +441,8 @@ def _native_held_pair(
         "q": resume("q", None),
         "explicit_goals": {str(vacancy): resume("explicit", vacancy) for vacancy in vacancies},
     }
+    if shadow_slot_reroute is not None:
+        result["stage_two_slot_shadow"] = result["q"].pop("stage_two_slot_shadow")
     if audit_first_query:
         result["first_query_goal_sensitivity"] = _goal_sensitivity(result["explicit_goals"])
     return result
@@ -446,6 +460,7 @@ def assay(
     staged_count=None,
     held_continuation=False,
     audit_first_query=False,
+    shadow_slot_reroute=None,
     limit=LIMIT,
 ):
     multiple_vacancies = staged_count in (1, 2)
@@ -549,6 +564,7 @@ def assay(
                 cadence,
                 limit,
                 audit_first_query=audit_first_query,
+                shadow_slot_reroute=shadow_slot_reroute,
             )
             continue
         if multiple_vacancies:
@@ -761,6 +777,13 @@ def main():
         help="Record the first executed-policy query for held continuation trials",
     )
     parser.add_argument(
+        "--shadow-slot-reroute",
+        nargs=3,
+        type=Path,
+        metavar=("CARRIED", "FEASIBILITY", "STAGED"),
+        help="Report the incumbent alternate lock from the first held stage-two Q query",
+    )
+    parser.add_argument(
         "--max-steps", type=int, help="Servo cap (repair 320, advancement 480, held search 800)"
     )
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
@@ -782,6 +805,8 @@ def main():
         parser.error("Held continuation requires --task stage-one or stage-two")
     if args.first_query_goal_sweep and not args.held_continuation:
         parser.error("The goal sweep requires --held-continuation")
+    if args.shadow_slot_reroute and not (args.held_continuation and args.task == "stage-two"):
+        parser.error("The slot-reroute shadow requires stage-two held continuation")
     limit = NEXT_SLOT_LIMIT if advancing else LIMIT
     if args.held_continuation:
         limit = HELD_SEARCH_LIMIT
@@ -815,6 +840,9 @@ def main():
         if not getattr(actors["explicit"][0].config, "use_repair_pickup_cue", False):
             parser.error("The explicit checkpoint does not accept a pickup cue")
         observer = load_pickup_observer(args.pickup_observer, args.device)
+    shadow_slot_reroute, shadow_metadata = (None, None)
+    if args.shadow_slot_reroute:
+        shadow_slot_reroute, shadow_metadata = load_shadow(args.shadow_slot_reroute, args.device)
     seeds, sources, rows = set(), [], []
     with DiamondSim() as sim, torch.inference_mode():
         for capture, score in args.cohort:
@@ -831,6 +859,7 @@ def main():
                     staged_count=staged_count,
                     held_continuation=args.held_continuation,
                     audit_first_query=args.first_query_goal_sweep,
+                    shadow_slot_reroute=shadow_slot_reroute,
                     limit=limit,
                 )
             )
@@ -868,6 +897,8 @@ def main():
             "min_tool_up_dot": AUDIT_APPROACH_TOOL_UP,
             "max_planned_closed_jaw_rad": PICKUP_CLOSED_JAW_RAD,
         }
+    if shadow_metadata is not None:
+        scope["stage_two_slot_shadow"] = shadow_metadata | summarize_shadow(evaluated)
     write_json(
         args.report,
         {
