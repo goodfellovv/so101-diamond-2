@@ -19,7 +19,7 @@ from so101_diamond.sim import HOLD_STEPS
 OUTCOME = "expert_prepared_next_slot"
 OFFSETS = {"grid": 550_000, "continuous": 560_000}
 FACES = ("blue_up", "blue_side", "blue_down")
-VACANCIES = (0, 1)
+VACANCY_PAIRS = ((0, 1), (2, 3))
 BLOCK = 512
 
 
@@ -27,20 +27,28 @@ def _strata(data, domain):
     windows = {}
     for row in data["strata"]:
         key = row["slot"], row["face"]
-        if key in windows or key[0] not in VACANCIES or key[1] not in FACES:
+        if (
+            key in windows
+            or type(key[0]) is not int
+            or key[0] not in range(CUBE_COUNT)
+            or key[1] not in FACES
+        ):
             raise ValueError(f"Invalid prepared vacancy/face stratum in {domain}")
         low = OFFSETS[domain] + (key[0] * len(FACES) + FACES.index(key[1])) * BLOCK
         first, last = row["seed_start"], row["seed_stop"]
         if not low <= first < last <= low + BLOCK:
             raise ValueError(f"Prepared training seed interval is outside the {domain} block")
         windows[key] = range(first, last)
-    if set(windows) != {(slot, face) for slot in VACANCIES for face in FACES}:
-        raise ValueError(f"Expected all six prepared vacancy/face strata in {domain}")
+    slots = tuple(sorted({slot for slot, _ in windows}))
+    if slots not in VACANCY_PAIRS or set(windows) != {
+        (slot, face) for slot in slots for face in FACES
+    }:
+        raise ValueError(f"Expected a complete prepared pair 0/1 or 2/3 in {domain}")
     return windows
 
 
 def prepared_sources(roots, per_stratum, selection_seed):
-    groups, receipts, seen, domains = defaultdict(list), [], set(), set()
+    groups, receipts, seen, covered = defaultdict(list), [], set(), set()
     for root in roots:
         path = (root / "generation.json").resolve()
         payload = path.read_bytes()
@@ -53,11 +61,13 @@ def prepared_sources(roots, per_stratum, selection_seed):
             or data["official_score_eligible"] is not False
             or data.get("fixtures_only")
             or domain not in OFFSETS
-            or domain in domains
         ):
-            raise ValueError(f"Expected independent slot-0/1 TRAIN preparation in {path}")
-        domains.add(domain)
+            raise ValueError(f"Expected independent balanced TRAIN preparation in {path}")
         windows = _strata(data, domain)
+        slots = {(domain, slot) for slot, _ in windows}
+        if covered & slots:
+            raise ValueError(f"Repeated prepared domain/vacancy coverage in {path}")
+        covered.update(slots)
         rows = data["episodes"]
         trials = data["trials"]
         actual = Counter((row["desired_slot"], row["target_face"]) for row in rows)
@@ -87,13 +97,12 @@ def prepared_sources(roots, per_stratum, selection_seed):
 
     rng = np.random.default_rng(selection_seed)
     selected = []
-    for domain in sorted(domains):
-        for slot in VACANCIES:
-            for face in FACES:
-                choices = sorted(groups[domain, slot, face], key=lambda entry: entry[1]["seed"])
-                if len(choices) < per_stratum:
-                    raise ValueError(f"Too few prepared starts for {domain}, slot {slot}, {face}")
-                selected.extend(choices[i] for i in rng.permutation(len(choices))[:per_stratum])
+    for domain, slot in sorted(covered):
+        for face in FACES:
+            choices = sorted(groups[domain, slot, face], key=lambda entry: entry[1]["seed"])
+            if len(choices) < per_stratum:
+                raise ValueError(f"Too few prepared starts for {domain}, slot {slot}, {face}")
+            selected.extend(choices[i] for i in rng.permutation(len(choices))[:per_stratum])
     return selected, receipts
 
 
@@ -108,7 +117,7 @@ def _validate_row(row, trial, domain, max_steps):
         or row["group"] != trial["group"]
         or row["target_face"] != trial["active_face"]
         or row["target_face"] != row["group"]
-        or slot not in VACANCIES
+        or slot not in range(CUBE_COUNT)
         or slot != trial["desired_slot"]
         or cube != trial["target_cube"]
         or not 0 <= cube < CUBE_COUNT
