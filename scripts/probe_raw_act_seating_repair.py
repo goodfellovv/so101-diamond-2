@@ -164,6 +164,7 @@ def run_trial(
     limit=LIMIT,
     target_name="released_cube",
     step_observer=None,
+    stop_before_query=None,
 ):
     import torch
 
@@ -211,6 +212,10 @@ def run_trial(
     )
     with hook:
         while True:
+            if stop_before_query is not None:
+                reason = stop_before_query(rollout, observation)
+                if reason is not None:
+                    break
             if explicit:
                 observation[DESIRED_STAGING_SLOT] = np.asarray(slot, dtype=np.int64)
             if cue_valid and rollout.first_measured_close_tick is None:
