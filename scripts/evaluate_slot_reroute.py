@@ -323,6 +323,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         stage_three_unique_empty=False,
         audit_placement=False,
         guard_plan=False,
+        try_alternates=False,
     ):
         super().__init__(
             factory,
@@ -336,6 +337,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.staged_counts = staged_counts
         self.stage_three_unique_empty = stage_three_unique_empty
         self.guard_plan = guard_plan
+        self.try_alternates = try_alternates
         self.primary_selected = False
         self.checks = Counter()
         self.first_by_status = {}
@@ -343,6 +345,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.first_eligible = None
         self.eligible_by_count = {}
         self.plan_checks = Counter()
+        self.plan_slot_checks = Counter()
         self.rejected_plans = {}
 
     def _start_explicit_carry(self, detail, step):
@@ -368,6 +371,22 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         )
         return chunk, report
 
+    def _select_entry_plan(self, rollout, observation, primary, event):
+        original = event["goal_slot"]
+        ranked = event.get("eligible_slots", ()) if self.try_alternates else ()
+        slots = (original, *(slot for slot in ranked if slot != original))
+        attempts = []
+        for slot in slots:
+            chunk, plan = self._preview_plan(rollout, observation, primary, slot)
+            role = "original" if slot == original else "alternate"
+            attempts.append({"slot": slot, "role": role, "plan": plan})
+            if self.try_alternates:
+                status = "accepted" if plan["accepted"] else "rejected"
+                self.plan_slot_checks[f"{role}_{status}"] += 1
+            if plan["accepted"]:
+                return slot, chunk, attempts
+        return None, None, attempts
+
     def select_fresh_primary(self, rollout, observations, primary):
         self.primary_selected = True
         planned_chunk = None
@@ -379,6 +398,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 observations[0],
                 staged_counts=remaining,
                 stage_three_unique_empty=self.stage_three_unique_empty,
+                **({"rank_eligible_slots": True} if self.try_alternates else {}),
             )
             self.checks[evidence["status"]] += 1
             event = {"step": rollout.steps, **evidence}
@@ -390,15 +410,27 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                 scores = event["staged_probabilities"]
                 count = sum(score >= STAGED_PROBABILITY_MIN for score in scores)
                 plan = None
+                selection = {}
                 if self.guard_plan:
-                    planned_chunk, plan = self._preview_plan(
-                        rollout, observations[0], primary, event["goal_slot"]
+                    goal, planned_chunk, attempts = self._select_entry_plan(
+                        rollout, observations[0], primary, event
                     )
-                    status = "accepted" if plan["accepted"] else "rejected"
+                    accepted = goal is not None
+                    status = "accepted" if accepted else "rejected"
                     self.plan_checks[status] += 1
-                    if not plan["accepted"]:
-                        self.rejected_plans.setdefault(count, event | {"plan": plan})
+                    if self.try_alternates:
+                        selection["entry_plan_selection"] = {
+                            "original_slot": event["goal_slot"],
+                            "attempts": attempts,
+                            "accepted_slot": goal,
+                        }
+                    if not accepted:
+                        details = {"plan": attempts[0]["plan"], **selection}
+                        self.rejected_plans.setdefault(count, event | details)
                         return None
+                    plan = attempts[-1]["plan"]
+                    if goal != event["goal_slot"]:
+                        event = event | {"goal_slot": goal}
                 self.eligible_by_count[count] = event
                 if self.first_eligible is None:
                     self.first_eligible = event
@@ -408,6 +440,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                         self.carry["goal_selection"] = event["goal_selection"]
                     if plan is not None:
                         self.carry["entry_plan"] = plan
+                        self.carry.update(selection)
         return self._carry_commands(rollout, observations, primary, commands=planned_chunk)
 
     def after_route(self, rollout):
@@ -431,6 +464,9 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                     {"plan_checks": dict(self.plan_checks), "rejected_plans": self.rejected_plans}
                     if self.guard_plan
                     else {}
+                ),
+                **(
+                    {"plan_slot_checks": dict(self.plan_slot_checks)} if self.try_alternates else {}
                 ),
             }
         }
@@ -487,6 +523,17 @@ def _reroute_counts(episodes):
         if any("plan_checks" in row for row in fresh):
             actor_report["fresh_plan_rejections"] = sum(
                 row["plan_checks"].get("rejected", 0) for row in fresh
+            )
+        if any("plan_slot_checks" in row for row in fresh):
+            alternates = [row.get("plan_slot_checks", {}) for row in fresh]
+            actor_report.update(
+                fresh_plan_alternate_attempts=sum(
+                    counts.get("alternate_accepted", 0) + counts.get("alternate_rejected", 0)
+                    for counts in alternates
+                ),
+                fresh_plan_alternate_accepts=sum(
+                    counts.get("alternate_accepted", 0) for counts in alternates
+                ),
             )
     return {
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
@@ -641,6 +688,7 @@ def evaluate(args):
     stage_three_unique_empty = getattr(args, "fresh_stage_three_unique_empty", False)
     audit_placement = getattr(args, "audit_explicit_placement", False)
     guard_plan = getattr(args, "fresh_plan_guard", False)
+    try_alternates = getattr(args, "fresh_plan_try_alternates", False)
     fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
     fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
     yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
@@ -648,6 +696,8 @@ def evaluate(args):
         raise ValueError("Fresh stage two requires the explicit-slot checkpoint")
     if guard_plan and not fresh:
         raise ValueError("The fresh plan guard requires active --fresh-stage-two mode")
+    if try_alternates and not guard_plan:
+        raise ValueError("Trying alternate slots requires --fresh-plan-guard")
     if requested_staged_counts is not None and not (fresh or shadow):
         raise ValueError("Fresh staged counts require fresh active or shadow mode")
     if stage_three_unique_empty and (not (fresh or shadow) or 3 not in staged_counts):
@@ -727,6 +777,7 @@ def evaluate(args):
             stage_three_unique_empty=stage_three_unique_empty,
             audit_placement=audit_placement,
             guard_plan=guard_plan,
+            try_alternates=try_alternates,
         )
         explicit_settings.update(
             fresh_stage_two_mode="shadow" if shadow else "active",
@@ -741,6 +792,8 @@ def evaluate(args):
             explicit_settings["fresh_stage_three_unique_empty"] = True
         if guard_plan:
             explicit_settings["fresh_plan_guard"] = True
+        if try_alternates:
+            explicit_settings["fresh_plan_try_alternates"] = True
     elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
@@ -868,6 +921,11 @@ def main() -> None:
         "--fresh-plan-guard",
         action="store_true",
         help="Require the first two raw ACT commands to approach the goal upright and closed",
+    )
+    parser.add_argument(
+        "--fresh-plan-try-alternates",
+        action="store_true",
+        help="Try another eligible slot if the original plan fails the fresh plan guard",
     )
     parser.add_argument(
         "--fresh-stage-two-min-height-m",

@@ -307,6 +307,7 @@ def _stage_two_target(
     minimum_feasibility,
     staged_counts=(2,),
     stage_three_unique_empty=False,
+    rank_eligible_slots=False,
 ):
     """Select a confident empty feasible slot without using a Q proposal."""
     import torch
@@ -360,6 +361,13 @@ def _stage_two_target(
         candidate = feasibility.masked_fill(~empty, -torch.inf)
         goal = candidate.argmax().item()
         if candidate[goal].item() >= minimum_feasibility:
+            if rank_eligible_slots:
+                candidates = sorted(
+                    enumerate(candidate.tolist()), key=lambda item: (-item[1], item[0])
+                )
+                evidence["eligible_slots"] = [
+                    slot for slot, score in candidates if score >= minimum_feasibility
+                ]
             return evidence | {"status": "eligible", "goal_slot": goal}
         rejection = "feasibility_low"
     if stage_three_unique_empty and staged_count == 3 and int(empty.sum()) == 1:
