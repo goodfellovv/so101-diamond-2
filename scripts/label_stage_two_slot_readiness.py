@@ -129,7 +129,7 @@ def _restore_features(sim, path, row, trial):
     return start, occupied, (rgb, q, history, start.motion_prehistory), evidence
 
 
-def _branch(sim, start, occupied, target, slot):
+def _verified_branch(sim, start, occupied, target, slot):
     _restore(sim, start)
     teacher = _LabeledRepair(sim, target, slot, occupied)
     teacher.tick_limit = MAX_STEPS
@@ -148,7 +148,13 @@ def _branch(sim, start, occupied, target, slot):
                 _integration(sim), terminal
             ):
                 raise RuntimeError("Exact stage-two counterfactual replay diverged")
-    return evidence | dict(target_cube=target, feasible=strictly_possible)
+    branch = evidence | dict(target_cube=target, feasible=strictly_possible)
+    replay = (teacher, terminal, hold) if strictly_possible else None
+    return branch, replay
+
+
+def _branch(sim, start, occupied, target, slot):
+    return _verified_branch(sim, start, occupied, target, slot)[0]
 
 
 def _slot(sim, start, occupied, slot):
@@ -160,14 +166,19 @@ def _slot(sim, start, occupied, slot):
     )
 
 
+def _select_rows(rows, limit):
+    if limit is None:
+        return rows
+    # Include base frames and exact variants in a small replay smoke.
+    originals = (entry for entry in rows if entry[1]["variant"] is None)
+    variants = (entry for entry in rows if entry[1]["variant"] is not None)
+    paired = (entry for pair in zip_longest(originals, variants) for entry in pair if entry)
+    return list(islice(paired, limit))
+
+
 def collect(output, roots, limit):
     receipts, rows = _sources(roots)
-    if limit:
-        # Include base frames and exact variants in a small replay smoke.
-        originals = (entry for entry in rows if entry[1]["variant"] is None)
-        variants = (entry for entry in rows if entry[1]["variant"] is not None)
-        paired = (entry for pair in zip_longest(originals, variants) for entry in pair if entry)
-        rows = list(islice(paired, limit))
+    rows = _select_rows(rows, limit)
     if not rows:
         raise ValueError("No exact stage-two snapshots in the supplied train receipts")
     features, labels, states = [], [], set()
