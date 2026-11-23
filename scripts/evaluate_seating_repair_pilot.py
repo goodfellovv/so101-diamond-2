@@ -31,6 +31,10 @@ REPAIR_TICKS = 320
 STAGE_THREE_TICKS = 480
 HELD_STAGE_THREE_TICKS = 160
 STAGE_THREE_TASKS = ("stage-three", "stage-three-held")
+STAGE_TWO_HELD_TASK = "stage-two-held-reroute"
+STAGE_TWO_HELD_TICKS = 200
+HELD_TASKS = ("stage-three-held", STAGE_TWO_HELD_TASK)
+NEXT_SLOT_TASKS = (*STAGE_THREE_TASKS, STAGE_TWO_HELD_TASK)
 REPAIR_CADENCE = 6
 STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
@@ -69,6 +73,8 @@ def _tick_budget(args):
         return args.stage_three_ticks
     if args.task == "stage-three-held":
         return args.stage_three_held_ticks
+    if args.task == STAGE_TWO_HELD_TASK:
+        return STAGE_TWO_HELD_TICKS
     return REPAIR_TICKS
 
 
@@ -155,6 +161,26 @@ class _RepairDeadline(macro._SpecialistRefresh):
     pass
 
 
+class _StageTwoReroute(AssemblyReroute):
+    def __init__(self, factory):
+        super().__init__(factory, refresh_after_redirect=True)
+        self.marked_carry = None
+        self.held_refresh = None
+
+    def _refresh_after_motion(self, start_step, end_step, start_jaw, end_jaw, pending):
+        refresh = super()._refresh_after_motion(start_step, end_step, start_jaw, end_jaw, pending)
+        if refresh and self.marked_carry != self.carry_resets and self.decisions:
+            decision = self.decisions[-1]
+            if decision["locked_slot"] is not None:
+                self.marked_carry = self.carry_resets
+                self.held_refresh = {
+                    "redirect_start_tick": start_step,
+                    "stock_refresh": self.refresh_events[-1].copy(),
+                    "stock_decision": decision.copy(),
+                }
+        return refresh
+
+
 class _PilotRollout(macro._MacroRollout):
     gate = None
     actor = None
@@ -174,6 +200,7 @@ class _PilotRollout(macro._MacroRollout):
         self.compression_pending = None
         self.held_arm = None
         self.hold_checks = []
+        self.stage_two_checks = []
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -189,7 +216,7 @@ class _PilotRollout(macro._MacroRollout):
         return self.held_arm is not None and self.held_arm["status"] == "waiting"
 
     def _track_open(self, command):
-        if self.gate is None or self.entry is not None:
+        if self.gate is None or self.entry is not None or self.task == STAGE_TWO_HELD_TASK:
             return
         old = self.last_command[-1]
         jaw = np.clip(command[-1], *self.sim.limits[-1])
@@ -217,7 +244,7 @@ class _PilotRollout(macro._MacroRollout):
     def _send(self, command):
         if self.repair is not None and self.steps >= self.repair["deadline"]:
             raise _RepairDeadline
-        held_transfer = self.repair is not None and self.task == "stage-three-held"
+        held_transfer = self.repair is not None and self.task in HELD_TASKS
         if held_transfer:
             new_jaw = np.clip(command[-1], *self.sim.limits[-1])
             if self.repair["issued_open"] and new_jaw < JAW_OPEN <= self.last_command[-1]:
@@ -368,6 +395,63 @@ class _PilotRollout(macro._MacroRollout):
             self._activate(sample, slot)
             self.held_arm.update(status=sample["status"], end_tick=self.steps)
 
+    def _consider_stage_two(self, observation):
+        route = self.primary_adjustment
+        marker, route.held_refresh = route.held_refresh, None
+        if (
+            marker is None
+            or self.entry is not None
+            or marker["stock_refresh"]["step"] != self.steps
+        ):
+            return
+        sample = marker | {"query_tick": self.steps, "jaw_rad": float(observation[STATE][-1])}
+        self.stage_two_checks.append(sample)
+        decision = marker["stock_decision"]
+        goal = decision["locked_slot"]
+        if not sample["jaw_rad"] <= 0.25 or not self.last_command[-1] < JAW_OPEN:
+            sample["status"] = "jaw_not_closed"
+            return
+        held, _, scores, _, _, up, height = self.gate.read(observation, with_carried=True)
+        protected = _known_slots(scores)
+        vacancies = {decision["q_slot"], goal}
+        sample.update(
+            p_held=held if math.isfinite(held) else None,
+            blue_up_posterior=up,
+            carried_z_m=height,
+            slot_probabilities=scores.tolist() if np.isfinite(scores).all() else None,
+        )
+        if (
+            protected is None
+            or len(protected) != 2
+            or len(vacancies) != 2
+            or vacancies != set(range(len(scores))) - protected
+            or any(scores[slot, 0] < STAGED_MIN for slot in vacancies)
+        ):
+            sample["status"] = "vacancies_unconfirmed"
+        elif not 0.90 <= held <= 1.0:
+            sample["status"] = "hold_uncertain"
+        elif height is None or not height >= CLEAR_HEIGHT:
+            sample["status"] = "not_elevated"
+        elif up is None or not up >= 0.70:
+            sample["status"] = "blue_up_uncertain"
+        else:
+            sample["protected"] = sorted(protected)
+            self._activate(sample, goal)
+
+    def _stage_two_exit(self, observation):
+        held, height, scores, _, _ = self.gate.read(observation)
+        prior = scores[self.entry["protected"], 2]
+        if not np.all(prior >= STAGED_MIN):
+            return "protected_staging_changed_or_unknown"
+        if (
+            self.repair["issued_open"]
+            and observation[STATE][-1] >= JAW_OPEN
+            and 0 <= held <= 0.20
+            and height >= CLEAR_HEIGHT
+        ):
+            return "held_release_clear"
+        return None
+
     def _activate(self, event, slot):
         event["goal_slot"] = slot
         if self.mode == "abstain":
@@ -377,7 +461,7 @@ class _PilotRollout(macro._MacroRollout):
         self.repair = {
             "slot": slot,
             "deadline": self.steps + self.tick_budget,
-            "closed_since_entry": self.task == "stage-three-held",
+            "closed_since_entry": self.task in HELD_TASKS,
             "issued_open": False,
         }
         self.entry = event | {"actuators_before": self.controls.hexdigest()}
@@ -510,6 +594,8 @@ class _PilotRollout(macro._MacroRollout):
                 "hold_checks": self.hold_checks,
                 "hold_counts": dict(Counter(row["status"] for row in self.hold_checks)),
             }
+            if self.task == STAGE_TWO_HELD_TASK and self.gate is not None:
+                result["repair_pilot"]["stage_two_checks"] = self.stage_two_checks
         return result
 
 
@@ -554,9 +640,12 @@ def _run_b1(args, factory, gate, repair):
         output = base_primary(rollout, actor, commands, estimate, count, compressing=compressing)
         trace["selected"] = "q"
         if rollout.gate is not None and not compressing:
-            rollout._consider(observation)
-            if rollout.task == "stage-three-held":
-                rollout._consider_held(observation, phase_logits)
+            if rollout.task == STAGE_TWO_HELD_TASK:
+                rollout._consider_stage_two(observation)
+            else:
+                rollout._consider(observation)
+                if rollout.task == "stage-three-held":
+                    rollout._consider_held(observation, phase_logits)
             rollout.latest_q = (rollout.steps, observation)
             if rollout.repair is not None:
                 trace["selected"] = "repair"
@@ -602,19 +691,23 @@ def _run_b1(args, factory, gate, repair):
                 if rollout.compress_after_stage_three:
                     rollout._stage_three_finished(observation)
                 rollout._finish_repair("horizon")
-            elif rollout._stage_three_finished(observation):
-                rollout._finish_repair(
-                    "held_release_clear"
-                    if rollout.task == "stage-three-held"
-                    else "clear_four_slot_observation"
-                )
-            elif interruption := rollout.repair.get("interruption"):
-                rollout._finish_repair(interruption)
             else:
-                same_tick = bool(rollout.tape and rollout.steps == rollout.tape[-1]["tick"])
-                rollout.dry_queries = rollout.dry_queries + 1 if same_tick else 0
-                if rollout.dry_queries >= 32:
-                    rollout._finish_repair("zero_tick_query_stall")
+                termination = None
+                if rollout.task == STAGE_TWO_HELD_TASK:
+                    termination = rollout._stage_two_exit(observation)
+                elif rollout._stage_three_finished(observation):
+                    termination = (
+                        "held_release_clear"
+                        if rollout.task == "stage-three-held"
+                        else "clear_four_slot_observation"
+                    )
+                if reason := termination or rollout.repair.get("interruption"):
+                    rollout._finish_repair(reason)
+                else:
+                    same_tick = bool(rollout.tape and rollout.steps == rollout.tape[-1]["tick"])
+                    rollout.dry_queries = rollout.dry_queries + 1 if same_tick else 0
+                    if rollout.dry_queries >= 32:
+                        rollout._finish_repair("zero_tick_query_stall")
         if rollout.repair is not None:
             trace["selected"] = "repair"
             output = rollout._repair_commands(observation)
@@ -673,8 +766,10 @@ def _run_b1(args, factory, gate, repair):
             assembly_recovery_before_first_stage=True,
             late_assembly_checkpoint=str(bundle / "final-correction"),
             late_assembly_motions_per_query=3,
-            primary_adjustment_factory=lambda: AssemblyReroute(
-                factory, refresh_after_redirect=True
+            primary_adjustment_factory=lambda: (
+                _StageTwoReroute(factory)
+                if args.task == STAGE_TWO_HELD_TASK and gate is not None
+                else AssemblyReroute(factory, refresh_after_redirect=True)
             ),
         )
 
@@ -692,7 +787,7 @@ def _evaluate(args):
     if args.mode != "off" or args.stock_compression != "off":
         gate = _Gate(factory, args.seating_checkpoint, args.device)
     actor_checkpoint = (
-        args.next_slot_checkpoint if args.task in STAGE_THREE_TASKS else args.repair_checkpoint
+        args.next_slot_checkpoint if args.task in NEXT_SLOT_TASKS else args.repair_checkpoint
     )
     if args.mode != "off" and actor_checkpoint is not None:
         repair = _load_act(str(actor_checkpoint), args.device)[:2]
@@ -748,6 +843,26 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
         raise ValueError(f"Intervention changed the native prefix at seed {seed}")
 
 
+def _verify_stage_two_receipts(original, checks, entry):
+    stock = original["slot_reroute"]
+    seed = original["seed"]
+    active = [event for event in checks if event["status"] == "activated"]
+    if len(active) != int(entry is not None) or (
+        active and any(entry[key] != value for key, value in active[0].items())
+    ):
+        raise ValueError(f"Stage-two activation receipt mismatch at seed {seed}")
+    for event in checks:
+        refresh, decision = (event[key] for key in ("stock_refresh", "stock_decision"))
+        if (
+            decision["locked_slot"] is None
+            or not decision["step"] <= event["redirect_start_tick"] < event["query_tick"]
+            or refresh["step"] != event["query_tick"]
+            or refresh not in stock["refresh_events"]
+            or decision not in stock["decisions"]
+        ):
+            raise ValueError(f"Stage-two transfer changed the native reroute at seed {seed}")
+
+
 def _verify(reference, candidate):
     before, after = (json.loads(path.read_text()) for path in (reference, candidate))
     config = (
@@ -784,11 +899,14 @@ def _verify(reference, candidate):
     stage_three = after.get("task") in STAGE_THREE_TASKS
     held_stage_three = after.get("task") == "stage-three-held"
     limit = after.get("repair_tick_limit", REPAIR_TICKS)
-    if not 1 <= limit <= 3600 or (not stage_three and limit != REPAIR_TICKS):
+    stage_two = after.get("task") == STAGE_TWO_HELD_TASK
+    fixed_limit = STAGE_TWO_HELD_TICKS if stage_two else REPAIR_TICKS
+    if not 1 <= limit <= 3600 or (not stage_three and limit != fixed_limit):
         raise ValueError("Unexpected pilot servo cap")
     gained = lost = activated = baseline_successes = successes = 0
     compressed = shadow = arms = 0
     hold_checks = Counter()
+    stage_two_checks = Counter()
     coverage = {
         name: {"episodes": 0, "candidate_seeds": 0}
         for name in ("full_success", "failed_peak_three", "failed_other")
@@ -801,6 +919,10 @@ def _verify(reference, candidate):
         if held_stage_three:
             arms += tested.get("held_arm") is not None
             hold_checks.update(tested.get("hold_counts", {}))
+        if stage_two:
+            checks = tested.get("stage_two_checks", ())
+            stage_two_checks.update(event["status"] for event in checks)
+            _verify_stage_two_receipts(original, checks, entry)
         marks = tested.get("compression", ())
         latches = [mark for mark in marks if mark["status"] == "activated"]
         if len(latches) > 1:
@@ -865,6 +987,7 @@ def _verify(reference, candidate):
                 "gains": gained,
                 "losses": lost,
                 **({"stage_three_coverage": coverage} if stage_three else {}),
+                **({"stage_two_checks": dict(stage_two_checks)} if stage_two else {}),
                 **(
                     {"held_arms": arms, "hold_counts": dict(hold_checks)}
                     if held_stage_three
@@ -881,7 +1004,7 @@ def main():
     evaluate = modes.add_parser("evaluate")
     evaluate.add_argument("bundle", type=Path)
     evaluate.add_argument("--mode", choices=("off", "abstain", "active"), default="off")
-    evaluate.add_argument("--task", choices=("repair", *STAGE_THREE_TASKS), default="repair")
+    evaluate.add_argument("--task", choices=("repair", *NEXT_SLOT_TASKS), default="repair")
     evaluate.add_argument("--stage-three-ticks", type=int, default=STAGE_THREE_TICKS)
     evaluate.add_argument("--stage-three-held-ticks", type=int, default=HELD_STAGE_THREE_TICKS)
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
@@ -914,14 +1037,16 @@ def main():
                 "Stage-three compression requires an active stage-three ACT and seating observer"
             )
         if args.stock_compression != "off" and (
-            args.mode != "off" or args.seating_checkpoint is None
+            args.mode != "off"
+            or args.seating_checkpoint is None
+            or args.task == STAGE_TWO_HELD_TASK
         ):
             parser.error("Stock compression requires --mode off and the fixed seating observer")
-        if args.task in STAGE_THREE_TASKS:
+        if args.task in NEXT_SLOT_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
             if args.mode == "active" and args.next_slot_checkpoint is None:
-                parser.error("Active stage three requires --next-slot-checkpoint")
+                parser.error("Active next-slot placement requires --next-slot-checkpoint")
         elif args.mode != "off" and (
             args.repair_checkpoint is None or args.seating_checkpoint is None
         ):
