@@ -25,26 +25,30 @@ from so101_diamond.macro_rollout import (
     _validate_staged_policy,
 )
 from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
-from so101_diamond.recovery import _integration, _restore, _snapshot
+from so101_diamond.recovery import _integration, _loose_rejection, _restore, _snapshot
 from so101_diamond.repair_pickup_cue import (
     PICKUP_CLOSED_JAW_RAD,
     REPAIR_PICKUP_CUE,
     load_pickup_observer,
     pickup_selected,
 )
+from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import HOLD_STEPS, DiamondSim
 
 LIMIT = 320
+NEXT_SLOT_LIMIT = 480
 MAX_QUERIES_WITHOUT_TICKS = 32
 
 
 class _RepairRollout(_MacroRollout):
-    def __init__(self, sim, row, config, cube, slot, staged):
+    def __init__(
+        self, sim, row, config, cube, slot, staged, limit=LIMIT, target_name="released_cube"
+    ):
         super().__init__(
             sim,
             row["seed"],
             row["group"],
-            LIMIT,
+            limit,
             config.use_joint_history,
             "raw-seating-repair",
             config.use_motion_history,
@@ -55,6 +59,7 @@ class _RepairRollout(_MacroRollout):
         )
         self.score = _PlacementScore(Expert(sim), cube, staged)
         self.intended_slot = slot
+        self.target_name = target_name
         self.first_lift_cubes = []
         self.target_lift_tick = None
         self.first_strict_hold_tick = self.repair_tick = self.disturb_tick = None
@@ -84,7 +89,7 @@ class _RepairRollout(_MacroRollout):
         first = self.first_lift_cubes
         identity = "ambiguous" if first else "none"
         if len(first) == 1:
-            identity = "released_cube" if first[0] == self.score.cube else "other_cube"
+            identity = self.target_name if first[0] == self.score.cube else "other_cube"
         return {
             "termination": reason,
             "ticks": self.steps,
@@ -96,7 +101,7 @@ class _RepairRollout(_MacroRollout):
             "first_measured_close_tick": self.first_measured_close_tick,
             "first_lift_cubes": first,
             "first_lift_identity": identity,
-            "released_cube_lift_tick": self.target_lift_tick,
+            f"{self.target_name}_lift_tick": self.target_lift_tick,
             "first_strict_intended_slot_hold_tick": self.first_strict_hold_tick,
             "same_cube_repair_tick": self.repair_tick,
             "prior_staging_disturbed_tick": self.disturb_tick,
@@ -112,7 +117,20 @@ def history_from(states):
 
 
 def run_trial(
-    sim, row, start, initial_rgb, cube, slot, staged, actor, cadence, *, explicit, observer=None
+    sim,
+    row,
+    start,
+    initial_rgb,
+    cube,
+    slot,
+    staged,
+    actor,
+    cadence,
+    *,
+    explicit,
+    observer=None,
+    limit=LIMIT,
+    target_name="released_cube",
 ):
     import torch
 
@@ -122,7 +140,7 @@ def run_trial(
     ):
         raise ValueError("Paired ACT failed exact pre-query restore")
     policy, preprocess = actor
-    rollout = _RepairRollout(sim, row, policy.config, cube, slot, staged)
+    rollout = _RepairRollout(sim, row, policy.config, cube, slot, staged, limit, target_name)
     rollout.last_command = sim.data.ctrl[sim.actions].copy()
     rollout.controller.target = rollout.last_command.copy()
     rollout.history = history_from(start.joint_history)
@@ -165,7 +183,7 @@ def run_trial(
             commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
             before = rollout.steps
             if rollout.run_predictions(commands) is not None:
-                if rollout.steps != LIMIT:
+                if rollout.steps != limit:
                     raise RuntimeError("Raw repair rollout ended before its scoring horizon")
                 reason = "horizon"
                 break
@@ -185,10 +203,66 @@ def run_trial(
     return result
 
 
-def assay(sim, manifest, rows, actors, cadence, *, q_conditions=False, observer=None):
-    for item, row, sample, physical in _frames(rows):
+def _new_seat_refusal(sample, physical):
+    if not sample["clear"]:
+        return "clearance_unconfirmed"
+    if physical["status"] == "no_exact_tape":
+        return "no_exact_tape"
+    cube = physical["released_cube"]
+    if cube is None:
+        return "unknown_released_cube"
+    if not physical["prior_staging_retained"]:
+        return "prior_staging_lost"
+    if physical["target_prior_cube"] is not None:
+        return "target_preoccupied"
+    if physical["status"] != "correct_slot":
+        return "third_seat_not_correct"
+    if physical["target_staged_cube"] != cube or any(
+        neighbor != cube for neighbor in physical["target_near_cubes"]
+    ):
+        return "target_occupied_or_ambiguous"
+    return None
+
+
+def _remaining_target(sim, row, event, staged):
+    before = {int(slot): cube for slot, cube in row["truth"]["staged_before_open"].items()}
+    if staged != before | {event["intended_slot"]: event["released_cube"]}:
+        return None
+    universe = set(range(CUBE_COUNT))
+    cubes, slots = universe.difference(staged.values()), universe - staged.keys()
+    if len(cubes) != 1 or len(slots) != 1 or _loose_rejection(sim) is not None:
+        return None
+    if _staging_disturbed(Expert(sim), staged, *_cube_contacts(sim)):
+        return None
+    return cubes.pop(), slots.pop()
+
+
+def assay(
+    sim,
+    manifest,
+    rows,
+    actors,
+    cadence,
+    *,
+    q_conditions=False,
+    observer=None,
+    next_slot=False,
+    limit=LIMIT,
+):
+    selected = set()
+    frames = (
+        _frames(rows, refuse=_new_seat_refusal, unique_per_seed=False)
+        if next_slot
+        else _frames(rows)
+    )
+    for item, row, sample, physical in frames:
+        if next_slot and item["prior_staged_count"] != CUBE_COUNT - 2:
+            continue
         if "admission" in item:
             yield item
+            continue
+        if next_slot and item["seed"] in selected:
+            yield item | {"admission": "later_clear_same_seed"}
             continue
         features = (manifest.parent / sample["features"]).resolve()
         if not features.is_relative_to(manifest.parent):
@@ -200,7 +274,21 @@ def assay(sim, manifest, rows, actors, cadence, *, q_conditions=False, observer=
             rgb = data["rgb"]
         staged, receipt = _replay_frame(sim, manifest, row, sample, physical)
         cube, slot = item["released_cube"], item["intended_slot"]
-        if cube in staged.values() or _staging_disturbed(Expert(sim), staged, *_cube_contacts(sim)):
+        if next_slot:
+            remaining = _remaining_target(sim, row, item, staged)
+            if remaining is None:
+                yield item | {"admission": "unsafe_or_wrong_native_stage"}
+                continue
+            cube, slot = remaining
+            item = item | {
+                "third_release_slot": item["intended_slot"],
+                "intended_slot": slot,
+                "remaining_cube": cube,
+                "prior_staged_count": len(staged),
+            }
+        elif cube in staged.values() or _staging_disturbed(
+            Expert(sim), staged, *_cube_contacts(sim)
+        ):
             yield item | {"admission": "prior_or_released_cube_not_free"}
             continue
         joints, motions = _repair_context(sim, manifest, sample)
@@ -215,11 +303,13 @@ def assay(sim, manifest, rows, actors, cadence, *, q_conditions=False, observer=
             sim,
             history_from(joints),
             sample["tick"],
-            "native_seating_repair",
+            "native_next_slot" if next_slot else "native_seating_repair",
             len(staged),
             occupied_slots=tuple(sorted(staged)),
             motion_prehistory=motions,
         )
+        if next_slot:
+            selected.add(item["seed"])
         result = (
             item
             | receipt
@@ -243,11 +333,16 @@ def assay(sim, manifest, rows, actors, cadence, *, q_conditions=False, observer=
                 cadence[role],
                 explicit=role == "explicit" or q_conditions,
                 observer=observer if role == "explicit" else None,
+                limit=limit,
+                target_name="remaining_cube" if next_slot else "released_cube",
             )
         yield result
 
 
 def summarize(rows):
+    def target_first(result):
+        return result["first_lift_identity"] in ("released_cube", "remaining_cube")
+
     def compare(success):
         pairs = [(success(row["q"]), success(row["explicit"])) for row in rows]
         return {
@@ -263,16 +358,13 @@ def summarize(rows):
             role: dict(Counter(row[role]["first_lift_identity"] for row in rows))
             for role in ("q", "explicit")
         },
-        "first_lift_same_cube": compare(lambda x: x["first_lift_identity"] == "released_cube"),
+        "first_lift_same_cube": compare(target_first),
         "strict_intended_slot_hold": compare(
             lambda x: x["first_strict_intended_slot_hold_tick"] is not None
         ),
         "same_cube_repair_after_lift": compare(lambda x: x["same_cube_repair_tick"] is not None),
         "same_cube_first_lift_and_repair": compare(
-            lambda x: (
-                x["first_lift_identity"] == "released_cube"
-                and x["same_cube_repair_tick"] is not None
-            )
+            lambda x: target_first(x) and x["same_cube_repair_tick"] is not None
         ),
         "prior_staging_retained_to_horizon": compare(
             lambda x: x["prior_staging_retained_to_horizon"]
@@ -294,6 +386,10 @@ def main():
     )
     parser.add_argument("--q", type=Path, required=True)
     parser.add_argument("--explicit", type=Path, required=True)
+    parser.add_argument("--task", choices=("repair", "next-slot"), default="repair")
+    parser.add_argument(
+        "--max-steps", type=int, help="Servo cap, 320 for repair or 480 for next-slot"
+    )
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
     parser.add_argument("--explicit-cadence", type=int, default=CADENCE["primary"])
     parser.add_argument(
@@ -307,7 +403,17 @@ def main():
     args = parser.parse_args()
     if args.report.exists():
         parser.error("Choose an unused report path")
+    next_slot = args.task == "next-slot"
+    limit = NEXT_SLOT_LIMIT if next_slot else LIMIT
+    if args.max_steps is not None:
+        limit = args.max_steps
+    if limit < 1:
+        parser.error("The servo cap must be positive")
+    if next_slot and (args.q_condition_slot or args.pickup_observer is not None):
+        parser.error("Next-slot compares raw Q against ACT with the unique vacancy as its only cue")
     cadence = {"q": args.q_cadence, "explicit": args.explicit_cadence}
+    if next_slot and cadence["q"] != cadence["explicit"]:
+        parser.error("Next-slot roles require matched cadence")
     checkpoints = {"q": args.q, "explicit": args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
     for role, (policy, _) in actors.items():
@@ -338,6 +444,8 @@ def main():
                     cadence,
                     q_conditions=args.q_condition_slot,
                     observer=observer,
+                    next_slot=next_slot,
+                    limit=limit,
                 )
             )
             sources.append({"capture": str(manifest), "score": str(score.resolve())})
@@ -345,17 +453,21 @@ def main():
     write_json(
         args.report,
         {
-            "objective": "native_seating_repair_raw_act_pair",
+            "objective": "native_next_slot_raw_act_pair"
+            if next_slot
+            else "native_seating_repair_raw_act_pair",
             "official_score_eligible": False,
             "split": "validation",
             "checkpoints": {role: str(path.resolve()) for role, path in checkpoints.items()},
             "cadence": cadence,
-            "servo_ticks_per_role": LIMIT,
+            "servo_ticks_per_role": limit,
             "zero_tick_query_limit": MAX_QUERIES_WITHOUT_TICKS,
             "required_two_pad_lift_ticks": LIFT_HOLD_STEPS,
             "required_lift_height_m": LIFT_Z_M,
             "required_strict_stable_ticks": HOLD_STEPS,
-            "explicit_goal_source": "recorded_issued_primary_staging_endpoint",
+            "explicit_goal_source": "unique_vacancy_from_exact_native_snapshot"
+            if next_slot
+            else "recorded_issued_primary_staging_endpoint",
             "q_conditions_on_slot": args.q_condition_slot,
             "pickup_observer": str(args.pickup_observer.resolve())
             if observer is not None
