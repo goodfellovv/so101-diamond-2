@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,12 @@ from so101_diamond.macro_rollout import (
 )
 from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_HISTORY
 from so101_diamond.recovery import _integration, _restore, _snapshot
+from so101_diamond.repair_pickup_cue import (
+    PICKUP_CLOSED_JAW_RAD,
+    REPAIR_PICKUP_CUE,
+    load_pickup_observer,
+    pickup_selected,
+)
 from so101_diamond.sim import HOLD_STEPS, DiamondSim
 
 LIMIT = 320
@@ -51,8 +58,11 @@ class _RepairRollout(_MacroRollout):
         self.first_lift_cubes = []
         self.target_lift_tick = None
         self.first_strict_hold_tick = self.repair_tick = self.disturb_tick = None
+        self.first_measured_close_tick = None
 
     def _step_success(self, assembly_succeeded):
+        if self.first_measured_close_tick is None and self.sim.state[-1] <= PICKUP_CLOSED_JAW_RAD:
+            self.first_measured_close_tick = self.steps
         first_lift = self.first_physics_lift_step is None
         super()._step_success(assembly_succeeded)
         if first_lift and self.first_physics_lift_step is not None:
@@ -83,6 +93,7 @@ class _RepairRollout(_MacroRollout):
             "gripper_recoveries": self.gripper_recoveries,
             "line_recovery_attempts": self.line_recovery_attempts,
             "first_two_pad_lift_tick": self.first_physics_lift_step,
+            "first_measured_close_tick": self.first_measured_close_tick,
             "first_lift_cubes": first,
             "first_lift_identity": identity,
             "released_cube_lift_tick": self.target_lift_tick,
@@ -100,7 +111,11 @@ def history_from(states):
     return history
 
 
-def run_trial(sim, row, start, initial_rgb, cube, slot, staged, actor, cadence, *, explicit):
+def run_trial(
+    sim, row, start, initial_rgb, cube, slot, staged, actor, cadence, *, explicit, observer=None
+):
+    import torch
+
     _restore(sim, start)
     if not np.array_equal(_integration(sim), start.integration) or not np.array_equal(
         sim.state, start.joint_history[-1]
@@ -120,22 +135,57 @@ def run_trial(sim, row, start, initial_rgb, cube, slot, staged, actor, cadence, 
     policy.reset()
     dry_queries = 0
     observation = first
-    while True:
-        if explicit:
-            observation[DESIRED_STAGING_SLOT] = np.asarray(slot, dtype=np.int64)
-        commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
-        before = rollout.steps
-        if rollout.run_predictions(commands) is not None:
-            if rollout.steps != LIMIT:
-                raise RuntimeError("Raw repair rollout terminated before its fixed scoring horizon")
-            return rollout.report("horizon")
-        dry_queries = 0 if rollout.steps > before else dry_queries + 1
-        if dry_queries == MAX_QUERIES_WITHOUT_TICKS:
-            return rollout.report("zero_tick_query_stall")
-        observation = rollout.observe()
+    cue, presence = None, None
+    if observer is not None:
+        features, probability = observer(
+            torch.from_numpy(initial_rgb).permute(0, 3, 1, 2)[None],
+            torch.from_numpy(sim.state)[None],
+            torch.tensor([slot]),
+        )
+        cue, presence = features[0].numpy(), float(probability[0])
+    proposals = []
+
+    def capture_pickup(_module, _inputs, output):
+        if rollout.first_measured_close_tick is None:
+            selected = int(pickup_selected(output[:, :cadence]).sum())
+            proposals.append({"tick": rollout.steps, "selected": selected})
+
+    cue_valid = cue is not None and cue[-1] == 1
+    hook = (
+        policy.model.action_head.pickup.register_forward_hook(capture_pickup)
+        if cue_valid
+        else nullcontext()
+    )
+    with hook:
+        while True:
+            if explicit:
+                observation[DESIRED_STAGING_SLOT] = np.asarray(slot, dtype=np.int64)
+            if cue_valid and rollout.first_measured_close_tick is None:
+                observation[REPAIR_PICKUP_CUE] = cue
+            commands = _predict_macros(policy, preprocess, [observation], cadence)[0]
+            before = rollout.steps
+            if rollout.run_predictions(commands) is not None:
+                if rollout.steps != LIMIT:
+                    raise RuntimeError("Raw repair rollout ended before its scoring horizon")
+                reason = "horizon"
+                break
+            dry_queries = 0 if rollout.steps > before else dry_queries + 1
+            if dry_queries == MAX_QUERIES_WITHOUT_TICKS:
+                reason = "zero_tick_query_stall"
+                break
+            observation = rollout.observe()
+    result = rollout.report(reason)
+    if observer is not None:
+        result["pickup_cue"] = {
+            "world_xyz": cue[:3].tolist() if cue_valid else None,
+            "presence": presence if np.isfinite(presence) else None,
+            "selected_proposals": sum(row["selected"] for row in proposals),
+            "proposals_by_pre_close_query": proposals,
+        }
+    return result
 
 
-def assay(sim, manifest, rows, actors, cadence):
+def assay(sim, manifest, rows, actors, cadence, *, q_conditions=False, observer=None):
     for item, row, sample, physical in _frames(rows):
         if "admission" in item:
             yield item
@@ -191,7 +241,8 @@ def assay(sim, manifest, rows, actors, cadence):
                 staged,
                 actor,
                 cadence[role],
-                explicit=role == "explicit",
+                explicit=role == "explicit" or q_conditions,
+                observer=observer if role == "explicit" else None,
             )
         yield result
 
@@ -245,6 +296,12 @@ def main():
     parser.add_argument("--explicit", type=Path, required=True)
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
     parser.add_argument("--explicit-cadence", type=int, default=CADENCE["primary"])
+    parser.add_argument(
+        "--q-condition-slot", action="store_true", help="Use an explicit-slot baseline"
+    )
+    parser.add_argument(
+        "--pickup-observer", type=Path, help="Enable the frozen pickup cue for explicit only"
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -258,14 +315,31 @@ def main():
             _check_policy(policy, cadence[role])
         except ValueError as error:
             parser.error(f"{role}: {error}. Requested cadence {cadence[role]}")
-        if getattr(policy.config, "use_desired_staging_slot", False) != (role == "explicit"):
+        if getattr(policy.config, "use_desired_staging_slot", False) != (
+            role == "explicit" or args.q_condition_slot
+        ):
             parser.error(f"{role} checkpoint has incompatible desired-slot conditioning")
     _validate_staged_policy(actors["q"][0], actors["explicit"][0], label="explicit")
+    observer = None
+    if args.pickup_observer is not None:
+        if not getattr(actors["explicit"][0].config, "use_repair_pickup_cue", False):
+            parser.error("The explicit checkpoint does not accept a pickup cue")
+        observer = load_pickup_observer(args.pickup_observer, args.device)
     seeds, sources, rows = set(), [], []
     with DiamondSim() as sim, torch.inference_mode():
         for capture, score in args.cohort:
             manifest = capture.resolve() / "generation.json"
-            rows.extend(assay(sim, manifest, _cohort(manifest, score, seeds), actors, cadence))
+            rows.extend(
+                assay(
+                    sim,
+                    manifest,
+                    _cohort(manifest, score, seeds),
+                    actors,
+                    cadence,
+                    q_conditions=args.q_condition_slot,
+                    observer=observer,
+                )
+            )
             sources.append({"capture": str(manifest), "score": str(score.resolve())})
     paired = [row for row in rows if row["admission"] == "paired_trial"]
     write_json(
@@ -282,6 +356,10 @@ def main():
             "required_lift_height_m": LIFT_Z_M,
             "required_strict_stable_ticks": HOLD_STEPS,
             "explicit_goal_source": "recorded_issued_primary_staging_endpoint",
+            "q_conditions_on_slot": args.q_condition_slot,
+            "pickup_observer": str(args.pickup_observer.resolve())
+            if observer is not None
+            else None,
             "requested_seeds": len(seeds),
             "sources": sources,
             "admissions": dict(Counter(row["admission"] for row in rows)),
