@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import Counter
+from collections import Counter, deque
 from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +28,7 @@ from so101_diamond import macro_rollout
 from so101_diamond.expert import Expert
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.held_placement_eval import _cube_contacts
+from so101_diamond.joint_history import HISTORY_AGES
 from so101_diamond.learning import seeds
 from so101_diamond.macro_labels import _save
 from so101_diamond.partial_demo import staged_assignments
@@ -46,6 +47,10 @@ CLEAR_HEIGHT_M = 0.055
 NEAR_SLOT_M = 0.020
 IDENTITY_MAX_ERROR_M = 0.015
 IDENTITY_MIN_GAP_M = 0.005
+EARLIER_TICKS = WITNESS_STEPS // 2
+CHECKPOINT_STRIDE = max(HISTORY_AGES)
+JAW_TOLERANCE_RAD = 1e-5
+CONTACT_TICKS = macro_rollout.LIFT_HOLD_STEPS
 
 
 def _slots(evidence):
@@ -112,12 +117,17 @@ def _after(case, evidence, poses):
 
 
 class _Audit(macro_rollout._MacroRollout):
+    earlier_contact = False
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cases, self.tapes = [], []
         self.latest = self.observation = self.observation_tick = None
         self.audit_fk = copy(self.controller)
         self.audit_fk.kinematics = mujoco.MjData(self.sim.model)
+        if self.earlier_contact:
+            self.earlier_controls = deque(maxlen=EARLIER_TICKS)
+            self.earlier_checkpoints = deque(maxlen=EARLIER_TICKS // CHECKPOINT_STRIDE + 1)
 
     def observe(self, renderer=None):
         observation = super().observe(renderer)
@@ -141,6 +151,18 @@ class _Audit(macro_rollout._MacroRollout):
         window = _Window(start, band, inputs)
         self.tapes.append(window)
         return window
+
+    def _pre_opening_tape(self):
+        if not self.earlier_controls:
+            return None
+        oldest_tick = self.earlier_controls[0][0] - 1
+        for start, jaw in self.earlier_checkpoints:
+            if oldest_tick <= start.step < self.steps:
+                actions = [command for tick, command in self.earlier_controls if tick > start.step]
+                if len(actions) != self.steps - start.step:
+                    raise RuntimeError("Earlier actuator tape is not contiguous")
+                return start, jaw, np.stack(actions)
+        return None
 
     def _evidence(self):
         return self.classify(self.observation) | {"jaw": float(self.observation[STATE][-1])}
@@ -168,6 +190,16 @@ class _Audit(macro_rollout._MacroRollout):
             )
 
     def _send(self, command):
+        if self.earlier_contact and self.steps % CHECKPOINT_STRIDE == 0:
+            start = _snapshot(
+                self.sim,
+                self.history,
+                self.steps,
+                "pre_opening_contact_witness",
+                0,
+                motion_prehistory=self.motion_history.observe(),
+            )
+            self.earlier_checkpoints.append((start, float(self.last_command[-1])))
         old = self.last_command[-1]
         new = np.clip(command[-1], *self.sim.limits[-1])
         tick = self.steps + 1
@@ -194,11 +226,15 @@ class _Audit(macro_rollout._MacroRollout):
                 "_opening": self._window("executed_q_opening", {}),
                 "_nomination": None,
             }
+            if self.earlier_contact:
+                self.latest["_earlier"] = self._pre_opening_tape()
             self.cases.append(self.latest)
         return super()._send(command)
 
     def _step_success(self, assembly_succeeded):
         success = super()._step_success(assembly_succeeded)
+        if self.earlier_contact:
+            self.earlier_controls.append((self.steps, self.last_command.copy()))
         case = self.latest
         if case is not None:
             jaw = self.sim.state[-1]
@@ -241,6 +277,8 @@ def _collect(args, root):
         return factory, metadata
 
     class Watch(_Audit):
+        earlier_contact = args.earlier_contact_witness
+
         def classify(self, observation):
             return classifier(observation)
 
@@ -264,6 +302,24 @@ def _collect(args, root):
     with DiamondSim() as sim:
         for trial in trials:
             for case in cases.get(trial["seed"], ()):
+                if args.earlier_contact_witness:
+                    earlier = case.pop("_earlier")
+                    case["earlier_contact_archive"] = None
+                    if earlier is not None:
+                        start, jaw, actions = earlier
+                        witness = f"earlier/episode-{index:06d}.npz"
+                        _save(
+                            root / witness,
+                            {"actions": actions, "start_issued_jaw": np.asarray(jaw)},
+                        )
+                        case["earlier_contact_archive"] = {
+                            "snapshot": _write_snapshot(root, index, start),
+                            "prefix_steps": start.step,
+                            "staged_cubes": 0,
+                            "occupied_slots": [],
+                            "witness": witness,
+                        }
+                        index += 1
                 for name in ("opening", "nomination"):
                     case[name + "_archive"] = None
                     window = case.pop("_" + name)
@@ -302,6 +358,19 @@ def _collect(args, root):
             "seed_start": requested.start,
             "seed_stop": requested.stop,
             "bundle": str(args.bundle.resolve()),
+            **(
+                {
+                    "earlier_contact_witness": {
+                        "pre_ticks": EARLIER_TICKS,
+                        "checkpoint_stride": CHECKPOINT_STRIDE,
+                        "jaw_tolerance_rad": JAW_TOLERANCE_RAD,
+                        "sustained_contact_ticks": CONTACT_TICKS,
+                        "maximum_support_gap_ticks": CHECKPOINT_STRIDE,
+                    }
+                }
+                if args.earlier_contact_witness
+                else {}
+            ),
             "observer_checkpoints": {
                 key: str(getattr(args, key).resolve())
                 for key in (
@@ -344,6 +413,91 @@ def _identity(sim, sample, released_cube):
     return "same_cube" if order[0] == released_cube else "different_cube"
 
 
+def _ramp_start(jaw):
+    """Index of first increase after a stable closed dwell in the final rising segment."""
+    if not jaw[-2] < native.JAW_RELEASE_RAD <= jaw[-1]:
+        raise ValueError("Earlier actuator tape does not terminate at the recorded opening")
+    delta = np.diff(jaw)
+    decreases = np.flatnonzero(delta < -JAW_TOLERANCE_RAD)
+    start = int(decreases[-1] + 1) if len(decreases) else 0
+    for end in range(start + CONTACT_TICKS - 1, len(jaw) - 1):
+        dwell = jaw[end - CONTACT_TICKS + 1 : end + 1]
+        if np.ptp(dwell) <= JAW_TOLERANCE_RAD and dwell.max() <= CLOSED_JAW_MAX:
+            increases = np.flatnonzero(delta[end:] > JAW_TOLERANCE_RAD)
+            if len(increases):
+                return int(end + increases[0] + 1)
+    return None
+
+
+def _earlier_support(jaw, supports, start_tick):
+    ramp = _ramp_start(jaw)
+    unknown = {"cube": None, "status": "opening_ramp_unresolved", "ramp_start_tick": None}
+    if ramp is None:
+        return unknown
+    unknown["ramp_start_tick"] = start_tick + ramp
+    complete = supports == 3
+    ids = np.where(complete.sum(1) == 1, complete.argmax(1), -1)
+    older_opens = np.flatnonzero(jaw[:ramp] >= native.JAW_RELEASE_RAD)
+    first = int(older_opens[-1] + 1) if len(older_opens) else 0
+    for end in range(ramp - 1, first + CONTACT_TICKS - 2, -1):
+        cube = ids[end]
+        begin = end - CONTACT_TICKS + 1
+        if cube < 0 or not np.all(ids[begin : end + 1] == cube):
+            continue
+        while begin > first and ids[begin - 1] == cube:
+            begin -= 1
+        result = unknown | {
+            "first_contact_tick": start_tick + begin,
+            "last_contact_tick": start_tick + end,
+            "gap_to_ramp_ticks": ramp - end,
+        }
+        if np.any(np.delete(supports[begin:], cube, axis=1)):
+            return result | {"status": "conflicting_pad_contact"}
+        if ramp - end > CHECKPOINT_STRIDE:
+            return result | {"status": "support_too_old"}
+        return result | {"status": "supported", "cube": int(cube)}
+    return unknown | {"status": "no_sustained_unique_support"}
+
+
+def _score_earlier(sim, manifest, case, opening, opening_action):
+    archive = case["earlier_contact_archive"]
+    if archive is None:
+        return {"status": "no_earlier_tape", "cube": None, "ramp_start_tick": None}
+    start = _read_start(sim, manifest, archive)
+    witness = (manifest.parent / archive["witness"]).resolve()
+    if not witness.is_relative_to(manifest.parent):
+        raise ValueError("Earlier contact tape escapes its fixture directory")
+    with np.load(witness, allow_pickle=False) as file:
+        actions = file["actions"]
+        jaw = file["start_issued_jaw"].item()
+    duration = opening.step - start.step
+    if (
+        not 1 <= duration <= EARLIER_TICKS
+        or actions.shape != (duration, len(sim.actions))
+        or not np.isfinite(actions).all()
+        or not np.isfinite(jaw)
+    ):
+        raise ValueError("Earlier actuator timeline is incomplete")
+    _restore(sim, start)
+    lift = macro_rollout._LiftScore(sim)
+    supports = [lift.pad_support(sim)]
+    for action in actions:
+        sim.step(action)
+        supports.append(lift.pad_support(sim))
+    if not np.array_equal(_integration(sim), opening.integration) or sim._hold != opening.goal_hold:
+        raise ValueError("Earlier actuator tape failed exact replay to the opening snapshot")
+    issued = np.r_[jaw, actions[:, -1], opening_action[-1]]
+    return _earlier_support(issued, np.stack(supports), start.step)
+
+
+def _resolve_identity(at_snapshot, earlier):
+    if earlier is not None and at_snapshot is not None and earlier != at_snapshot:
+        return None, "contradictory_identities"
+    if at_snapshot is not None:
+        return at_snapshot, "opening_snapshot"
+    return (earlier, "earlier_contact") if earlier is not None else (None, "unknown")
+
+
 def _score_case(sim, manifest, case):
     archive = case["opening_archive"]
     if archive is None:
@@ -355,7 +509,7 @@ def _score_case(sim, manifest, case):
     probe = Expert(sim)
     before = staged_assignments(probe)
     held = np.flatnonzero(macro_rollout._LiftScore(sim).pad_support(sim) == 3)
-    cube = int(held[0]) if len(held) == 1 else None
+    at_snapshot = int(held[0]) if len(held) == 1 else None
     slot = case["target"]["slot"]
     witness = (manifest.parent / archive["witness"]).resolve()
     if not witness.is_relative_to(manifest.parent):
@@ -365,6 +519,12 @@ def _score_case(sim, manifest, case):
         hold = file["native_goal_hold"].item()
     if actions.shape != (WITNESS_STEPS, len(sim.actions)):
         raise ValueError("Post-PLACE witness must cover exactly 320 controls")
+    earlier = None
+    cube = at_snapshot
+    if "earlier_contact_archive" in case:
+        earlier = _score_earlier(sim, manifest, case, start, actions[0])
+        cube, source = _resolve_identity(at_snapshot, earlier["cube"])
+        _restore(sim, start)
     queries = {sample["tick"]: sample for sample in case["post_observations"]}
     samples, previous, same = [], None, 0
     first_settled = None
@@ -420,10 +580,19 @@ def _score_case(sim, manifest, case):
         raise ValueError("Post-PLACE replay did not reproduce its terminal state")
     return {
         "status": "scored",
-        "held_cube_before_open": cube,
+        "held_cube_before_open": at_snapshot,
         "staged_before_open": before,
         "first_settled_before_close": first_settled,
         "observations": samples,
+        **(
+            {
+                "earlier_contact": earlier,
+                "held_cube_used_for_scoring": cube,
+                "held_identity_source": source,
+            }
+            if earlier is not None
+            else {}
+        ),
     }
 
 
@@ -447,6 +616,17 @@ def _score(args):
             )
     nominated = [case for case in rows if case["nomination_tick"] is not None]
     stage12 = [case for case in rows if len(case["truth"].get("staged_before_open", {})) in (1, 2)]
+    identity = {}
+    if "earlier_contact_witness" in report:
+        identity = {
+            "earlier_contact_diagnostic": {
+                "criteria": report["earlier_contact_witness"],
+                "all": _earlier_totals(rows),
+                "stage_one_two_near_slot": _earlier_totals(
+                    [case for case in stage12 if case["target"]["slot"] is not None]
+                ),
+            }
+        }
     write_json(
         args.report,
         {
@@ -454,6 +634,7 @@ def _score(args):
             "split": report["split"],
             "official_score_eligible": False,
             "source": str(manifest),
+            **identity,
             "openings": len(rows),
             "before_status": dict(Counter(case["before_status"] for case in rows)),
             "post_status": dict(
@@ -501,6 +682,64 @@ def _score(args):
     )
 
 
+def _earlier_totals(cases):
+    labels = [case["truth"] for case in cases]
+    return {
+        "openings": len(labels),
+        "snapshot_id_count": sum(row.get("held_cube_before_open") is not None for row in labels),
+        "earlier_id_count": sum(
+            row.get("earlier_contact", {}).get("cube") is not None for row in labels
+        ),
+        "identity_source": dict(
+            Counter(row.get("held_identity_source", "unscored") for row in labels)
+        ),
+        "earlier_contact_status": dict(
+            Counter(row.get("earlier_contact", {}).get("status", "unscored") for row in labels)
+        ),
+    }
+
+
+def _verify_controls(original_root, rerun_root):
+    a, b = (
+        json.loads((directory / "generation.json").read_text())
+        for directory in (original_root, rerun_root)
+    )
+    fields = ("objective", "criteria", "split", "domain", "seed_start", "seed_stop", "trials")
+    if any(a[key] != b[key] for key in fields) or len(a["cases"]) != len(b["cases"]):
+        raise ValueError("Baseline cohort, nomination criteria, or stock outcomes differ")
+    windows = 0
+    for first, second in zip(a["cases"], b["cases"], strict=True):
+        added = {"earlier_contact_archive", "opening_archive", "nomination_archive"}
+        if {k: v for k, v in first.items() if k not in added} != (
+            {k: v for k, v in second.items() if k not in added}
+        ):
+            raise ValueError(f"Stock observations or opening timeline differ at {first['seed']}")
+        for field in ("opening_archive", "nomination_archive"):
+            old, new = first[field], second[field]
+            if (old is None) != (new is None):
+                raise ValueError(f"Archive coverage differs at {first['seed']}")
+            if old is None:
+                continue
+            for name in ("prefix_steps", "witness_steps", "native_executed_ticks"):
+                if old[name] != new[name]:
+                    raise ValueError(f"Archive timing differs at {first['seed']}")
+            for name in ("snapshot", "witness", "features"):
+                if (old[name] is None) != (new[name] is None):
+                    raise ValueError(f"Archive feature coverage differs at {first['seed']}")
+                if old[name] is None:
+                    continue
+                with (
+                    np.load(original_root / old[name], allow_pickle=False) as x,
+                    np.load(rerun_root / new[name], allow_pickle=False) as y,
+                ):
+                    if set(x.files) != set(y.files) or any(
+                        x[k].dtype != y[k].dtype or not np.array_equal(x[k], y[k]) for k in x.files
+                    ):
+                        raise ValueError(f"Native {name} arrays differ at {first['seed']}")
+            windows += 1
+    print(f"Exact parity across {len(a['cases'])} openings and {windows} native windows")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -512,13 +751,19 @@ def main():
     collect.add_argument("--seed-offset", type=int, required=True)
     collect.add_argument("--seeds", type=int, default=4)
     collect.add_argument("--device", default="cuda")
+    collect.add_argument("--earlier-contact-witness", action="store_true")
     for name in ("carried-yaw", "slot-feasibility", "staged-slots"):
         collect.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     score = modes.add_parser("score")
     score.add_argument("source", type=Path)
     score.add_argument("--report", type=Path, required=True)
+    verify = modes.add_parser("verify-controls")
+    verify.add_argument("original", type=Path)
+    verify.add_argument("rerun", type=Path)
     args = parser.parse_args()
-    if args.mode == "score":
+    if args.mode == "verify-controls":
+        _verify_controls(args.original, args.rerun)
+    elif args.mode == "score":
         if args.report.exists():
             parser.error("Choose an unused report path")
         _score(args)
