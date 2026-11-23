@@ -761,7 +761,14 @@ def _evaluate(args):
             or repair[0].config.chunk_size < REPAIR_CADENCE
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
-    report = _run_b1(args, factory, gate, repair)
+    rollout, clearance = _PilotRollout, None
+    if getattr(args, "clearance_mode", "off") != "off":
+        from clearance_pilot import load_rollout
+
+        rollout, clearance = load_rollout(args)
+    report = _run_b1(args, factory, gate, repair, rollout_class=rollout)
+    if clearance is not None:
+        report["clearance"] = clearance
     if args.recover_after_staged_grasp:
         report["recover_after_staged_grasp"] = True
     report.update(
@@ -1082,6 +1089,8 @@ def main():
     evaluate.add_argument("--audit-staged-grasps", action="store_true")
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
+    evaluate.add_argument("--clearance-mode", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--clearance-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1095,9 +1104,16 @@ def main():
     verify = modes.add_parser("verify")
     verify.add_argument("off", type=Path)
     verify.add_argument("candidate", type=Path)
+    verify_clearance = modes.add_parser("verify-clearance")
+    verify_clearance.add_argument("reference", type=Path)
+    verify_clearance.add_argument("candidate", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         _verify(args.off, args.candidate)
+    elif args.command == "verify-clearance":
+        from clearance_pilot import verify
+
+        verify(args.reference, args.candidate)
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
@@ -1117,6 +1133,12 @@ def main():
             args.mode != "off" or args.stock_compression != "off"
         ):
             parser.error("Staged-grasp protection requires --mode off and --stock-compression off")
+        if args.clearance_mode != "off" and (
+            args.clearance_checkpoint is None
+            or not args.recover_after_staged_grasp
+            or args.mode != "off"
+        ):
+            parser.error("Clearance evaluation requires its learned checkpoint and frozen recovery")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
