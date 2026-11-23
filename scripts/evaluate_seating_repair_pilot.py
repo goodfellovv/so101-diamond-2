@@ -535,7 +535,7 @@ class _PilotRollout(macro._MacroRollout):
         return result
 
 
-def _run_b1(args, factory, gate, repair):
+def _run_b1(args, factory, gate, repair, *, rollout_class=_PilotRollout):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
     trace, observation, policies = None, None, {}
@@ -543,7 +543,7 @@ def _run_b1(args, factory, gate, repair):
     validated = False
     protect = args.protect_staged_grasps or args.recover_after_staged_grasp
 
-    class Watch(_PilotRollout):
+    class Watch(rollout_class):
         pass
 
     Watch.gate, Watch.actor, Watch.mode = gate, repair, args.mode
