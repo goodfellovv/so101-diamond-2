@@ -132,7 +132,10 @@ def main():
             for row, start, source, layout in fixtures:
                 seed = row["seed"]
                 sim.layout = SimpleNamespace(**layout)
-                arm = _trial(sim, renderer, row, source, start, q, reset=False, first_candidate=candidate)
+                arm = _trial(
+                    sim, renderer, row, source, start, q, reset=False,
+                    first_candidate=candidate, first_candidate_slot=row["desired_slot"],
+                )
                 prior = control[seed]
                 receipts = _checked_candidate(prior, arm)
                 trials.append(dict(

@@ -101,9 +101,14 @@ class _HeldRollout(_MacroRollout):
                 self.actuators.update(np.asarray(self.last_command, dtype="<f8").tobytes())
 
 
-def _trial(sim, renderer, row, source, start, model, *, reset, first_candidate=None):
-    if reset and first_candidate is not None:
-        raise ValueError("A first-macro splice requires the actual unmasked Q context")
+def _trial(
+    sim, renderer, row, source, start, model, *, reset,
+    first_candidate=None, first_candidate_slot=None, initial_rgb=None,
+):
+    if first_candidate is not None and (reset or first_candidate_slot not in range(4)):
+        raise ValueError("A first-macro splice requires actual Q context and an explicit candidate slot")
+    if first_candidate is None and first_candidate_slot is not None:
+        raise ValueError("A diagnostic slot cannot be passed to the native Q arm")
     _restore(sim, start)
     held = source["held_receipt"]
     protected = {int(slot): cube for slot, cube in source["protected_staged"].items()}
@@ -134,7 +139,13 @@ def _trial(sim, renderer, row, source, start, model, *, reset, first_candidate=N
     first = None
     dry = 0
     while dry < MAX_DRY_QUERIES:
-        observation = rollout.observe(renderer)
+        if first is None and initial_rgb is not None:
+            observation = dict(zip(CAMERA_KEYS, initial_rgb, strict=True)) | {
+                STATE: sim.state, JOINT_HISTORY: rollout.history.observation(),
+                MOTION_HISTORY: rollout.motion_history.observe(),
+            }
+        else:
+            observation = rollout.observe(renderer)
         if first_candidate is not None and DESIRED_STAGING_SLOT in observation:
             raise RuntimeError("The native Q observation unexpectedly contains the diagnostic slot")
         is_first = first is None
@@ -153,9 +164,9 @@ def _trial(sim, renderer, row, source, start, model, *, reset, first_candidate=N
             if first_candidate is None:
                 commands = _predict_macros(policy, preprocess, [observation], CADENCE)[0]
             else:
-                diagnostic_goal = {DESIRED_STAGING_SLOT: np.asarray(slot, dtype=np.int64)}
+                diagnostic_goal = {DESIRED_STAGING_SLOT: np.asarray(first_candidate_slot, dtype=np.int64)}
                 commands = _predict_macros(*first_candidate, [observation | diagnostic_goal], CADENCE)[0]
-                first["diagnostic_free_slot"] = slot
+                first["diagnostic_free_slot"] = first_candidate_slot
             first["proposed_chunk_sha256"] = _array_sha(commands)
             first["executed_row"] = commands[0].tolist()
             commands = commands[:1]
