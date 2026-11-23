@@ -90,7 +90,7 @@ def _dataset(tar, root):
     return Dataset(manifest, sha256(raw).hexdigest(), macro, phase, action)
 
 
-def _final_pick(data, index):
+def _final_pick(data, index, *, include_frame=False):
     start, stop, kind, params, episode = (
         data.motion[key] for key in ("start", "stop", "kind", "params", "episode_index")
     )
@@ -119,7 +119,9 @@ def _final_pick(data, index):
     _require(PLACE in following and TURN not in following, "Final PICK did not lead to placement")
     jaw_x = params[descent, 3:12].reshape(3, 3)[:, 0]
     _require(abs(jaw_x[2]) <= 1e-6 and np.isclose(np.linalg.norm(jaw_x), 1), "Invalid signed jaw axis")
-    return jaw_x[:2], data.action[start[ids[0]]:start[ids[block]]], len(closes)
+    frame = int(start[ids[block]])
+    result = jaw_x[:2], data.action[start[ids[0]]:frame], len(closes)
+    return (*result, frame) if include_frame else result
 
 
 def _pair_start(alt_tar, original_tar, original_root, source, alternate):
