@@ -199,11 +199,14 @@ def verify_recovery_holds(reference, candidate):
                 route for route in original["assembly_recovery_intervals"]
                 if route["start_step"] == threshold["route_start"]
             ), None)
+            first_rejection = tick - RECOVERY_HOLD_LIMIT
+            # The first rejected macro may follow successful macros in the same query.
             if (
                 original["initial_side_selection"]["actor"] != "pooled"
                 or len(block) != RECOVERY_HOLD_LIMIT
                 or any(q["selected"] != "assembly_recovery" for q in block)
-                or [q["tick"] for q in block] != list(range(tick - RECOVERY_HOLD_LIMIT, tick))
+                or block[0]["tick"] > first_rejection
+                or [q["tick"] for q in block[1:]] != list(range(first_rejection + 1, tick))
                 or window is None
                 or not window["start_step"] <= block[0]["tick"] < tick <= window["end_step"]
             ):
