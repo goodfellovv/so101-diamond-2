@@ -26,6 +26,7 @@ JAW_OPEN = macro.STAGED_RELEASE_MIN_JAW_RAD
 MAX_AGE = 120
 CLEAR_HEIGHT = 0.055
 REPAIR_TICKS = 320
+STAGE_THREE_TICKS = 480
 REPAIR_CADENCE = 6
 STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
@@ -85,6 +86,9 @@ class _Gate:
 
         self.carried, _, _, _, self.staged = factory.args
         self.device = device
+        self.observer = None
+        if checkpoint is None:
+            return
         self.crop = SeatingCrop().to(device).eval()
         self.observer = SeatingObserver().to(device).eval()
         with safe_open(checkpoint, framework="pt", device="cpu") as file:
@@ -135,6 +139,8 @@ class _PilotRollout(macro._MacroRollout):
     gate = None
     actor = None
     mode = "off"
+    task = "repair"
+    tick_budget = REPAIR_TICKS
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -189,6 +195,8 @@ class _PilotRollout(macro._MacroRollout):
                 if self.repair is not None:
                     repeated = np.array_equal(previous, self.last_command)
                     self.repeated_controls = self.repeated_controls + 1 if repeated else 0
+                    if self.task == "stage-three" and self.sim.state[-1] <= 0.25:
+                        self.repair["closed_since_entry"] = True
 
     def _consider(self, observation):
         if self.pending is None or self.entry is not None:
@@ -227,18 +235,57 @@ class _PilotRollout(macro._MacroRollout):
             event["status"] = "prior_staging_changed_or_unknown"
         elif slot not in current_slots:
             event["status"] = "old_not_staged"
+        elif self.task == "stage-three":
+            if len(prior_slots) != 2:
+                event["status"] = "not_third_release"
+                return
+            last = next(i for i in range(len(after)) if i not in current_slots)
+            if after[last, 0] < STAGED_MIN:
+                event["status"] = "remaining_slot_not_confidently_empty"
+                return
+            if self.gate.observer is not None:
+                reasons, signals = self.gate.veto(rgb, joints, slot)
+                event.update(veto_reasons=reasons, seating=signals)
+                if reasons:
+                    event["status"] = "third_seat_vetoed"
+                    return
+            self._activate(event, last)
         else:
             reasons, signals = self.gate.veto(rgb, joints, slot)
             event.update(veto_reasons=reasons, seating=signals)
             if not reasons:
                 event["status"] = "veto_abstained"
-            elif self.mode == "abstain":
-                event["status"] = "forced_abstention"
             else:
-                event["status"] = "activated"
-                self.repair = {"slot": slot, "deadline": self.steps + REPAIR_TICKS}
-                self.entry = event | {"actuators_before": self.controls.hexdigest()}
-                self.actor[0].reset()
+                self._activate(event, slot)
+
+    def _activate(self, event, slot):
+        event["goal_slot"] = slot
+        if self.mode == "abstain":
+            event["status"] = "forced_abstention"
+            return
+        event["status"] = "activated"
+        self.repair = {
+            "slot": slot,
+            "deadline": self.steps + self.tick_budget,
+            "closed_since_entry": False,
+        }
+        self.entry = event | {"actuators_before": self.controls.hexdigest()}
+        self.actor[0].reset()
+
+    def _stage_three_finished(self, observation):
+        if not (
+            self.task == "stage-three"
+            and self.repair["closed_since_entry"]
+            and observation[STATE][-1] >= JAW_OPEN
+        ):
+            return False
+        held, height, scores, rgb, joints = self.gate.read(observation)
+        staged = _known_slots(scores)
+        if not (
+            0 <= held <= 0.20 and height >= CLEAR_HEIGHT and staged is not None and len(staged) == 4
+        ):
+            return False
+        return self.gate.observer is None or not self.gate.veto(rgb, joints, self.repair["slot"])[0]
 
     def _finish_repair(self, reason):
         if self.repair is not None:
@@ -317,6 +364,8 @@ def _run_b1(args, factory, gate, repair):
         pass
 
     Watch.gate, Watch.actor, Watch.mode = gate, repair, args.mode
+    Watch.task = args.task
+    Watch.tick_budget = args.stage_three_ticks if args.task == "stage-three" else REPAIR_TICKS
 
     def predict(policy, preprocess, observations, count, **kwargs):
         output = base_predict(policy, preprocess, observations, count, **kwargs)
@@ -363,6 +412,8 @@ def _run_b1(args, factory, gate, repair):
         if rollout.repair is not None:
             if rollout.steps >= rollout.repair["deadline"]:
                 rollout._finish_repair("horizon")
+            elif rollout._stage_three_finished(observation):
+                rollout._finish_repair("clear_four_slot_observation")
             else:
                 same_tick = bool(rollout.tape and rollout.steps == rollout.tape[-1]["tick"])
                 rollout.dry_queries = rollout.dry_queries + 1 if same_tick else 0
@@ -426,7 +477,11 @@ def _evaluate(args):
     gate = repair = None
     if args.mode != "off":
         gate = _Gate(factory, args.seating_checkpoint, args.device)
-        repair = _load_act(str(args.repair_checkpoint), args.device)[:2]
+    actor_checkpoint = (
+        args.next_slot_checkpoint if args.task == "stage-three" else args.repair_checkpoint
+    )
+    if gate is not None and actor_checkpoint is not None:
+        repair = _load_act(str(actor_checkpoint), args.device)[:2]
         if (
             not repair[0].config.use_desired_staging_slot
             or repair[0].config.chunk_size < REPAIR_CADENCE
@@ -437,13 +492,18 @@ def _evaluate(args):
         split=args.split,
         seed_offset=args.seed_offset,
         mode=args.mode,
+        task=args.task,
         incumbent="a4d990f",
         carried_observer=str(args.carried_yaw_checkpoint.resolve()),
         reroute=inputs,
-        repair_tick_limit=REPAIR_TICKS,
-        veto_revision="0b8ab06" if gate is not None else None,
-        seating_checkpoint=str(args.seating_checkpoint.resolve()) if gate is not None else None,
-        repair_checkpoint=str(args.repair_checkpoint.resolve()) if repair is not None else None,
+        repair_tick_limit=args.stage_three_ticks if args.task == "stage-three" else REPAIR_TICKS,
+        veto_revision="0b8ab06" if gate is not None and gate.observer is not None else None,
+        seating_checkpoint=(
+            str(args.seating_checkpoint.resolve())
+            if gate is not None and gate.observer is not None
+            else None
+        ),
+        repair_checkpoint=str(actor_checkpoint.resolve()) if repair is not None else None,
     )
     write_json(args.report, report)
 
@@ -467,12 +527,32 @@ def _verify(reference, candidate):
         raise ValueError(
             "Expected paired B1 parity reports with matching frozen settings and off reference"
         )
+    stage_three = after.get("task") == "stage-three"
+    limit = after.get("repair_tick_limit", REPAIR_TICKS)
+    if not 1 <= limit <= 3600 or (not stage_three and limit != REPAIR_TICKS):
+        raise ValueError("Unexpected pilot servo cap")
     gained = lost = activated = baseline_successes = successes = 0
+    coverage = {
+        name: {"episodes": 0, "candidate_seeds": 0}
+        for name in ("full_success", "failed_peak_three", "failed_other")
+    }
     for original, branch in zip(before["episodes"], after["episodes"], strict=True):
         if any(original[key] != branch[key] for key in ("seed", "domain", "group", "arm_profile")):
             raise ValueError("Reset identities differ")
         stock, tested = (episode["repair_pilot"] for episode in (original, branch))
         entry = tested["entry"]
+        if stage_three:
+            group = (
+                "full_success"
+                if original["success"]
+                else "failed_peak_three"
+                if original["peak_cubes_in_staging_tolerance"] == 3
+                else "failed_other"
+            )
+            coverage[group]["episodes"] += 1
+            coverage[group]["candidate_seeds"] += entry is not None or any(
+                event["status"] == "forced_abstention" for event in tested["opens"]
+            )
         if entry is None:
             if (
                 stock["actuator_sha256"] != tested["actuator_sha256"]
@@ -483,7 +563,7 @@ def _verify(reference, candidate):
             ):
                 raise ValueError(f"Unactivated episode diverged at seed {original['seed']}")
         else:
-            if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= REPAIR_TICKS:
+            if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= limit:
                 raise ValueError(f"Illegal repair at seed {original['seed']}")
             tick = entry["query_tick"]
             index = next(
@@ -521,6 +601,7 @@ def _verify(reference, candidate):
                 "successes": successes,
                 "gains": gained,
                 "losses": lost,
+                **({"stage_three_coverage": coverage} if stage_three else {}),
             }
         )
     )
@@ -532,6 +613,8 @@ def main():
     evaluate = modes.add_parser("evaluate")
     evaluate.add_argument("bundle", type=Path)
     evaluate.add_argument("--mode", choices=("off", "abstain", "active"), default="off")
+    evaluate.add_argument("--task", choices=("repair", "stage-three"), default="repair")
+    evaluate.add_argument("--stage-three-ticks", type=int, default=STAGE_THREE_TICKS)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -540,7 +623,7 @@ def main():
     evaluate.add_argument("--report", type=Path, required=True)
     for name in ("carried-yaw", "slot-feasibility", "staged-slots"):
         evaluate.add_argument(f"--{name}-checkpoint", type=Path, required=True)
-    for name in ("seating", "repair"):
+    for name in ("seating", "repair", "next-slot"):
         evaluate.add_argument(f"--{name}-checkpoint", type=Path)
     verify = modes.add_parser("verify")
     verify.add_argument("off", type=Path)
@@ -551,7 +634,12 @@ def main():
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
-        if args.mode != "off" and (
+        if args.task == "stage-three":
+            if not 1 <= args.stage_three_ticks <= 3600:
+                parser.error("Stage-three budget must be between 1 and 3600 ticks")
+            if args.mode == "active" and args.next_slot_checkpoint is None:
+                parser.error("Active stage three requires --next-slot-checkpoint")
+        elif args.mode != "off" and (
             args.repair_checkpoint is None or args.seating_checkpoint is None
         ):
             parser.error("The pilot requires seating and repair checkpoints")
