@@ -14,8 +14,9 @@ from probe_native_signed_grasp import _read, _start
 from signed_grasp_pilot import HIGH_PICK_M, MAX_CLOSED_RAD, PICK_RADIUS_M, SignedGraspPilot
 from signed_grasp_pilot import _motions, _pick, _rotated_prefix
 
+from so101_diamond.cube_labels import POSITION_SCALE_M
 from so101_diamond.expert import PICK_OFFSET, Expert
-from so101_diamond.held_placement_eval import _PlacementScore
+from so101_diamond.held_placement_eval import _cube_contacts, _PlacementScore
 from so101_diamond.learning import _load_act
 from so101_diamond.macro_rollout import (
     LIFT_HOLD_STEPS, STAGED_RELEASE_MIN_JAW_RAD, _MacroRollout, _SpecialistRefresh,
@@ -52,7 +53,41 @@ class _Replay(_MacroRollout):
         self.score = _PlacementScore(Expert(sim), row["cube"], {int(k): v for k, v in row["protected"].items()})
         self.requested_slot = row["slot"]
         self.closing, self.lift, self.seated, self.first_requery = None, None, None, None
+        self.first_prior_loss = self.first_new_seat = None
+        self.new_seat_ticks = 0
+        self.stop_reason = None
         self.commands, self.spans, self.tape = [], [], []
+
+    def _seat_defects(self, slot, cube, supported, touched):
+        body = self.sim.cubes[cube]
+        return [
+            reason for reason, failed in (
+                ("no_table_support", body not in supported),
+                ("non_table_contact", body in touched),
+                ("pose_or_velocity", not self.score.probe._staged(cube, slot)),
+            )
+            if failed
+        ]
+
+    def _observe_seats(self):
+        supported, touched = _cube_contacts(self.sim)
+        if self.first_prior_loss is None:
+            faults = [
+                dict(slot=slot, cube=cube, reasons=reasons)
+                for slot, cube in sorted(self.score.occupied.items())
+                if (reasons := self._seat_defects(slot, cube, supported, touched))
+            ]
+            if faults:
+                self.first_prior_loss = dict(tick=self.steps, faults=faults)
+        if self.first_new_seat is None:
+            if self._seat_defects(self.requested_slot, self.score.cube, supported, touched):
+                self.new_seat_ticks = 0
+            else:
+                self.new_seat_ticks += 1
+                if self.new_seat_ticks == HOLD_STEPS:
+                    self.first_new_seat = dict(
+                        first_tick=self.steps - HOLD_STEPS + 1, confirmed_tick=self.steps
+                    )
 
     def _held(self):
         cube = self.score.cube
@@ -74,6 +109,7 @@ class _Replay(_MacroRollout):
                     self.closing = self.steps
                 if self.lift is None and self._held():
                     self.lift = self.steps
+                self._observe_seats()
                 if self.score.observe() and self.score.slot == self.requested_slot and self.seated is None:
                     self.seated = self.steps
 
@@ -92,11 +128,13 @@ class _Replay(_MacroRollout):
     def receipt(self):
         return dict(
             issued_close_tick=self.closing, same_cube_lift_tick=self.lift, strict_seat_tick=self.seated,
+            first_prior_loss=self.first_prior_loss, first_new_seat=self.first_new_seat,
             prior_retained=not self.score.disturbed, strict_and_retained=self.seated is not None
             and self.score.hold >= HOLD_STEPS and self.score.slot == self.requested_slot
             and not self.score.disturbed, first_requery=self.first_requery,
             failures=self.controller_failures, gripper_recoveries=self.gripper_recoveries,
             pose_recoveries=self.line_recovery_attempts, actuator_sha256=_digest(np.asarray(self.commands)),
+            observed_until_tick=self.steps, stop_reason=self.stop_reason,
         )
 
 
@@ -166,8 +204,14 @@ def _continue(replay, actor):
         before = replay.steps
         commands, estimate = _predict(actor, [replay.observe()], NATIVE_WIDTH)
         replay.staged_grasp_poses = estimate
-        if replay.run_predictions(commands) is not None or replay.steps <= before:
+        if replay.run_predictions(commands) is not None:
+            replay.stop_reason = "local_driver_episode_end"
             break
+        if replay.steps <= before:
+            replay.stop_reason = "no_servo_progress"
+            break
+    if replay.stop_reason is None:
+        replay.stop_reason = "fixed_tick_cap"
     return replay.receipt()
 
 
@@ -181,6 +225,28 @@ def _planned(motions, commands):
         )
         for i, motion in enumerate(motions[:len(commands)])
     ]
+
+
+def _compensate_pick_offset(signed, native_motions, pick, proven_lift, limits, remaining):
+    """Retain the signed high approach and translate only the low pick and proven lift."""
+    edited_motions = _motions(signed, limits, remaining)
+    if len(edited_motions) != len(signed) or not proven_lift == pick.close + 1 == len(signed) - 1:
+        raise ValueError("Offset compensation requires one complete signed pickup and verified lift")
+    lower = [
+        i for i in range(pick.approach + 1, pick.close + 1)
+        if native_motions[i].position[2] < HIGH_PICK_M
+    ]
+    if pick.descent not in lower or pick.close not in lower:
+        raise ValueError("Offset compensation requires a low descent and close")
+    commands = signed.copy()
+    offsets = []
+    for index in [*lower, proven_lift]:
+        old_x = native_motions[index].frame[:2, 0]
+        new_x = edited_motions[index].frame[:2, 0]
+        commands[index, 8:10] -= (PICK_OFFSET / POSITION_SCALE_M) * (new_x - old_x)
+        delta = POSITION_SCALE_M * (commands[index, 8:10] - signed[index, 8:10])
+        offsets.append(dict(index=index, delta_xy_m=delta.tolist()))
+    return commands, offsets
 
 
 def _case(sim, row, factory, actor, pilot):
@@ -244,6 +310,11 @@ def _case(sim, row, factory, actor, pilot):
         rotated = _rotated_prefix(native, motions, longer, new_xy / np.linalg.norm(new_xy))
         if rotated is not None:
             variants["signed_through_native_lift"] = rotated
+            compensated, offsets = _compensate_pick_offset(
+                rotated, motions, pick, lift, sim.limits, 3600 - start.step
+            )
+            variants["signed_through_native_lift_offset"] = compensated
+            output["compensated_macro_offsets"] = offsets
     output["native_next_macro_verified_same_cube_lift"] = true_lift
     output["kinematic_nominal"] = {}
     for name, commands in {"stock": native, **variants}.items():
@@ -284,7 +355,14 @@ def main():
     write_json(args.report, dict(
         split="train", official_score_eligible=False, source_anchor_sha256=source,
         head_sha256=sha256_file(args.head), local_window_ticks=WINDOW, cases=cases,
-        continuation="from restored exact native primary query, Q-only continuations without specialist routing",
+        pick_offset_m=PICK_OFFSET,
+        first_prior_loss_definition="first issued tick that fails native strict prior placement",
+        first_new_seat_definition="target cube and requested slot held strictly for 15 ticks, regardless of prior losses",
+        continuation=dict(
+            type="bounded Q-only from restored native primary query",
+            assumptions="fresh native assembly reroute, specialist lifecycle unavailable, no specialist dispatch",
+            comparison="same frozen Q, learned query boundaries, controller and absolute tick cap in all branches",
+        ),
     ))
 
 
