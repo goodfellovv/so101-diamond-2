@@ -163,6 +163,7 @@ class _PilotRollout(macro._MacroRollout):
     tick_budget = REPAIR_TICKS
     compress_after_stage_three = False
     stock_compression = "off"
+    audit_held_release_compression = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -174,6 +175,7 @@ class _PilotRollout(macro._MacroRollout):
         self.compression_pending = None
         self.held_arm = None
         self.hold_checks = []
+        self.release_audit = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -226,11 +228,14 @@ class _PilotRollout(macro._MacroRollout):
         self._track_open(command)
         before = self.steps
         previous = self.last_command
+        audit_jaw = float(self.sim.state[-1]) if self.release_audit is not None else None
         try:
             super()._send(command)
         finally:
             if self.steps != before:
                 _array_hash(self.controls, self.last_command)
+                if audit_jaw is not None:
+                    self._audit_release_control(previous[-1], audit_jaw, held_transfer)
                 if self.repair is not None:
                     repeated = np.array_equal(previous, self.last_command)
                     self.repeated_controls = self.repeated_controls + 1 if repeated else 0
@@ -381,7 +386,102 @@ class _PilotRollout(macro._MacroRollout):
             "issued_open": False,
         }
         self.entry = event | {"actuators_before": self.controls.hexdigest()}
+        if self.audit_held_release_compression:
+            self.release_audit = {
+                "slot": slot,
+                "issued_open_tick": None,
+                "measured_open_tick": None,
+                "next_close_tick": None,
+                "observation": None,
+            }
         self.actor[0].reset()
+
+    def _audit_release_control(self, previous_command, previous_jaw, held_transfer):
+        event = self.release_audit
+        jaw_command = float(self.last_command[-1])
+        if (
+            held_transfer
+            and event["issued_open_tick"] is None
+            and previous_command < JAW_OPEN <= jaw_command
+        ):
+            event["issued_open_tick"] = self.steps
+        if (
+            (held_transfer or event["issued_open_tick"] is not None)
+            and event["measured_open_tick"] is None
+            and previous_jaw < JAW_OPEN <= self.sim.state[-1]
+        ):
+            event["measured_open_tick"] = self.steps
+        if (
+            event["issued_open_tick"] is not None
+            and event["next_close_tick"] is None
+            and jaw_command < previous_command
+        ):
+            event["next_close_tick"] = self.steps
+            event["next_close_jaw_command_rad"] = [float(previous_command), jaw_command]
+
+    def _audit_release_query(self):
+        event = self.release_audit
+        return (
+            event is not None
+            and event["issued_open_tick"] is not None
+            and event["measured_open_tick"] is not None
+            and event["next_close_tick"] is None
+            and event["observation"] is None
+        )
+
+    def _audit_release_frame(self, observation, trace, q_poses):
+        event = self.release_audit
+        held, height, scores, rgb, joints = self.gate.read(observation)
+        reasons, seating = self.gate.veto(rgb, joints, event["slot"])
+        jaw = float(observation[STATE][-1])
+        native_height = float(self._read_pinch(self.fk.kinematics)[2])
+        staged = _known_slots(scores)
+        empty_clear = jaw >= JAW_OPEN and 0 <= held <= 0.20 and height >= CLEAR_HEIGHT
+        all_staged = staged is not None and len(staged) == len(scores)
+        seat_accepted = (
+            not reasons
+            and all(value is not None for value in seating.values())
+            and seating["present"] >= 0.90
+        )
+        native_clear = jaw >= JAW_OPEN and native_height >= macro.STAGED_RELEASE_MIN_PINCH_Z_M
+        q_pose_gate = (
+            bool(
+                macro._estimated_cubes_staged(
+                    q_poses, yaw_tolerance_deg=self.staged_yaw_tolerance_deg
+                )
+            )
+            if q_poses is not None
+            else None
+        )
+        event["observation"] = {
+            "tick": self.steps,
+            "query_index": len(self.tape),
+            "input_sha256": trace["observation"],
+            "actuators_before": trace["actuators_before"],
+            "selected": trace["selected"],
+            "joints_rad": observation[STATE].tolist(),
+            "p_held": held if math.isfinite(held) else None,
+            "observer_pinch_z_m": height if math.isfinite(height) else None,
+            "native_pinch_z_m": native_height,
+            "slot_probabilities": scores.tolist() if np.isfinite(scores).all() else None,
+            "staged_slots": sorted(staged) if staged is not None else None,
+            "seating": seating,
+            "veto_reasons": reasons,
+            "empty_clear": empty_clear,
+            "all_staged": all_staged,
+            "seat_accepted": seat_accepted,
+            "native_clearance": native_clear,
+            "observer_can_request_compression": bool(
+                empty_clear and all_staged and seat_accepted and native_clear
+            ),
+            "q_dense_poses": (
+                q_poses.tolist() if q_poses is not None and np.isfinite(q_poses).all() else None
+            ),
+            "q_pose_gate": q_pose_gate,
+            "q_can_request_compression": (
+                q_pose_gate and native_clear if q_pose_gate is not None else None
+            ),
+        }
 
     def _stage_three_finished(self, observation):
         held_transfer = self.task == "stage-three-held"
@@ -510,6 +610,8 @@ class _PilotRollout(macro._MacroRollout):
                 "hold_checks": self.hold_checks,
                 "hold_counts": dict(Counter(row["status"] for row in self.hold_checks)),
             }
+            if self.audit_held_release_compression:
+                result["repair_pilot"]["held_release_compression"] = self.release_audit
         return result
 
 
@@ -518,6 +620,7 @@ def _run_b1(args, factory, gate, repair):
     base_predict = macro._predict_macro_outputs
     trace, observation, policies = None, None, {}
     read_held_phase, phase_logits = False, None
+    capture_release_frame, release_q_poses = False, None
     validated = False
 
     class Watch(_PilotRollout):
@@ -528,9 +631,10 @@ def _run_b1(args, factory, gate, repair):
     Watch.tick_budget = _tick_budget(args)
     Watch.compress_after_stage_three = args.compress_after_stage_three
     Watch.stock_compression = args.stock_compression
+    Watch.audit_held_release_compression = args.audit_held_release_compression
 
     def predict(policy, preprocess, observations, count, **kwargs):
-        nonlocal phase_logits
+        nonlocal phase_logits, release_q_poses
         if read_held_phase and policies[id(policy)] == "q" and kwargs.get("with_poses"):
             # This Q already returns routing logits through its joint-target head.
             output = base_predict(
@@ -541,6 +645,8 @@ def _run_b1(args, factory, gate, repair):
                 output = (*output[:2], None)
         else:
             output = base_predict(policy, preprocess, observations, count, **kwargs)
+        if capture_release_frame and policies[id(policy)] == "q" and output[1] is not None:
+            release_q_poses = output[1][0]
         trace["calls"].append(
             {
                 "actor": policies[id(policy)],
@@ -565,6 +671,7 @@ def _run_b1(args, factory, gate, repair):
 
     def handoff(rollout, observations, actor, *positional, **actors):
         nonlocal trace, observation, policies, validated, read_held_phase, phase_logits
+        nonlocal capture_release_frame, release_q_poses
         if not validated:
             if repair is not None:
                 macro._validate_staged_policy(actor[0], repair[0], label="seating repair")
@@ -583,6 +690,7 @@ def _run_b1(args, factory, gate, repair):
                 raise ValueError("Held stage three requires the incumbent Q routing and joint head")
             validated = True
         observation = observations[0]
+        capture_release_frame, release_q_poses = rollout._audit_release_query(), None
         read_held_phase = rollout._awaiting_held() and observation[STATE][-1] <= 0.25
         phase_logits = None
         policies = {id(actor[0]): "q"}
@@ -643,6 +751,8 @@ def _run_b1(args, factory, gate, repair):
                 rollout.held_arm.update(status="native_specialist_selected", end_tick=rollout.steps)
             rollout.latest_q = None
         trace["chunk"] = _digest(output)
+        if capture_release_frame:
+            rollout._audit_release_frame(observation, trace, release_q_poses)
         rollout.tape.append(trace)
         return output
 
@@ -702,6 +812,8 @@ def _evaluate(args):
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
     report = _run_b1(args, factory, gate, repair)
+    if args.audit_held_release_compression:
+        report["held_release_compaction_audit"] = True
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -748,8 +860,81 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
         raise ValueError(f"Intervention changed the native prefix at seed {seed}")
 
 
+def _verify_release_audit(before, after):
+    fields = {"episodes", "held_release_compaction_audit"}
+    if (
+        before.get("held_release_compaction_audit")
+        or after["mode"] != "active"
+        or after["task"] != "stage-three-held"
+        or {k: v for k, v in before.items() if k not in fields}
+        != {k: v for k, v in after.items() if k not in fields}
+    ):
+        raise ValueError("Expected a matched active stage-three-held reference without the audit")
+    counts, gates = Counter(), Counter()
+    for original, branch in zip(before["episodes"], after["episodes"], strict=True):
+        pilot = branch["repair_pilot"].copy()
+        event = pilot.pop("held_release_compression")
+        seed = branch["seed"]
+        if original != dict(branch, repair_pilot=pilot):
+            raise ValueError(f"Release audit changed controls, queries, or results at seed {seed}")
+        if (event is None) != (pilot["entry"] is None):
+            raise ValueError(f"Release audit entry mismatch at seed {seed}")
+        if event is None:
+            counts["no_specialist"] += 1
+            continue
+        open_tick, measured_tick, close_tick, sample = (
+            event[key]
+            for key in ("issued_open_tick", "measured_open_tick", "next_close_tick", "observation")
+        )
+        if event["slot"] != pilot["entry"]["goal_slot"]:
+            raise ValueError(f"Release audit goal mismatch at seed {seed}")
+        status, index = "closed_before_observation", None
+        if open_tick is None:
+            status = "no_issued_open"
+        elif measured_tick is None:
+            status = "no_measured_open"
+        else:
+            ready = max(open_tick, measured_tick)
+            index = next(
+                (
+                    i
+                    for i, query in enumerate(pilot["queries"])
+                    if query["tick"] >= ready and (close_tick is None or query["tick"] < close_tick)
+                ),
+                None,
+            )
+            if index is not None:
+                status = "observed"
+            elif close_tick is None:
+                status = "episode_ended_before_observation"
+        if index is None:
+            if sample is not None:
+                raise ValueError(f"Release audit captured outside its open window at seed {seed}")
+        else:
+            query = pilot["queries"][index]
+            if sample is None or any(
+                sample[k] != v
+                for k, v in (
+                    ("query_index", index),
+                    ("tick", query["tick"]),
+                    ("input_sha256", query["observation"]),
+                    ("actuators_before", query["actuators_before"]),
+                    ("selected", query["selected"]),
+                )
+            ):
+                raise ValueError(f"Release audit did not use the first open query at seed {seed}")
+            gates[
+                f"observer_{int(sample['observer_can_request_compression'])}"
+                f"_q_{sample['q_pose_gate']}"
+            ] += 1
+        counts[status] += 1
+    print(json.dumps({"paired": len(after["episodes"]), "release_frames": counts, "gates": gates}))
+
+
 def _verify(reference, candidate):
     before, after = (json.loads(path.read_text()) for path in (reference, candidate))
+    if after.get("held_release_compaction_audit"):
+        return _verify_release_audit(before, after)
     config = (
         "incumbent",
         "split",
@@ -886,6 +1071,7 @@ def main():
     evaluate.add_argument("--stage-three-held-ticks", type=int, default=HELD_STAGE_THREE_TICKS)
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--audit-held-release-compression", action="store_true")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -905,6 +1091,14 @@ def main():
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
+        if args.audit_held_release_compression and (
+            args.task != "stage-three-held"
+            or args.mode != "active"
+            or args.seating_checkpoint is None
+        ):
+            parser.error(
+                "Held release audit requires active stage-three-held and the seating observer"
+            )
         if args.compress_after_stage_three and (
             args.task not in STAGE_THREE_TASKS
             or args.mode != "active"
