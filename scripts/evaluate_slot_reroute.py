@@ -102,6 +102,17 @@ def _q_slot_report(commands, limits, remaining, measured_jaw, command_jaw, eligi
     }
 
 
+def _placement_sensor_clear(route, rollout, observations, primary):
+    jaw = float(observations[0]["observation.state"][-1])
+    if not jaw >= STAGED_RELEASE_MIN_JAW_RAD:
+        return False
+    pinch = rollout._read_pinch()
+    if not route.release_clearance(pinch, jaw):
+        return False
+    _, poses = _predict_macro_batch(*primary, observations, 1, with_poses=True)
+    return route.released(poses[0], pinch, jaw)
+
+
 def _stable_staging_assignments(sim):
     from so101_diamond.expert import Expert
     from so101_diamond.held_placement_eval import _cube_contacts
@@ -262,23 +273,15 @@ class ExplicitSlotReroute(AssemblyReroute):
         route = self.explicit_placement_route
         if route.timed_out(rollout.steps):
             self._finish(rollout, "timeout")
-        observation = observations[0]
-        jaw = float(observation["observation.state"][-1])
-        if jaw >= STAGED_RELEASE_MIN_JAW_RAD:
-            pinch = rollout._read_pinch()
-            if route.release_clearance(pinch, jaw):
-                _, poses = _predict_macro_batch(*primary, observations, 1, with_poses=True)
-                if route.released(poses[0], pinch, jaw):
-                    if route.started_at is not None:
-                        self._finish(rollout, "released")
-                        if entry := self.carry.get("physical_entry"):
-                            self.carry["physical_at_clear"] = _placement_clear_audit(
-                                entry,
-                                _stable_staging_assignments(rollout.sim),
-                                self.carry["goal_slot"],
-                            )
-                    self.carry["release_step"] = rollout.steps
-                    self.carry = None
+        if _placement_sensor_clear(route, rollout, observations, primary):
+            if route.started_at is not None:
+                self._finish(rollout, "released")
+                if entry := self.carry.get("physical_entry"):
+                    self.carry["physical_at_clear"] = _placement_clear_audit(
+                        entry, _stable_staging_assignments(rollout.sim), self.carry["goal_slot"]
+                    )
+            self.carry["release_step"] = rollout.steps
+            self.carry = None
 
     def _carry_commands(self, rollout, observations, primary, *, commands=None):
         if self.carry is None or self.explicit_placement_route.started_at is None:
@@ -332,6 +335,109 @@ class ExplicitSlotReroute(AssemblyReroute):
         }
 
 
+class FreshQYaw:
+    def __init__(self, counts, staged_probabilities, estimator):
+        self.counts = counts
+        self.staged_probabilities = staged_probabilities
+        self.estimator = estimator
+        self.route = PlacementRouting()
+        self.correction = None
+        self.events = []
+        self.used_counts = set()
+        self.checks = Counter()
+        self.first_by_status = {}
+
+    def _record(self, status, step, **evidence):
+        self.checks[status] += 1
+        self.first_by_status.setdefault(status, {"step": step, **evidence})
+
+    def consider(self, rollout, observation, primary_commands):
+        if self.correction is not None or self.used_counts.issuperset(self.counts):
+            return
+        jaw = float(observation["observation.state"][-1])
+        if not jaw <= ENTRY_PLAN_JAW_MAX_RAD:
+            return
+        q_plan = _q_slot_report(
+            primary_commands,
+            rollout.sim.limits,
+            rollout.limit - rollout.steps,
+            jaw,
+            float(rollout.last_command[-1]),
+            range(CUBE_COUNT),
+        )
+        if q_plan["status"] != "supported":
+            self._record(q_plan["status"], rollout.steps, q_plan=q_plan)
+            return
+        scores = self.staged_probabilities(observation)
+        staged = scores >= STAGED_PROBABILITY_MIN
+        count = int(staged.sum())
+        if not np.isfinite(scores).all() or not (scores[~staged] <= 0.25).all():
+            self._record("staging_uncertain", rollout.steps)
+            return
+        if count not in self.counts or count in self.used_counts:
+            return
+        heading, optical = self.estimator(observation)
+        self._record(optical["status"], rollout.steps, staged_count=count, optical=optical)
+        if heading is None:
+            return
+
+        from held_carried_goal_yaw import FrozenGoalYaw
+
+        slot = q_plan["q_slot"]
+        self.correction = FrozenGoalYaw(heading, slot)
+        self.route.started_at = rollout.steps
+        self.used_counts.add(count)
+        self.events.append(
+            {
+                "start_step": rollout.steps,
+                "goal_slot": slot,
+                "staged_count": count,
+                "staged_probabilities": scores.tolist(),
+                "q_plan": q_plan["q_plan"],
+                "optical": optical,
+            }
+        )
+
+    def finish(self, step, reason):
+        if self.correction is None:
+            return
+        if self.route.timed_out(step):
+            step = self.route.started_at + self.route.tick_limit
+            reason = "timeout"
+        self.route.finish(step, reason)
+        self.events[-1].update(
+            end_step=step, end_reason=reason, modified_commands=self.correction.modified_commands
+        )
+        self.correction = None
+
+    def check_release(self, rollout, observation, estimate):
+        if self.correction is None:
+            return
+        if self.route.timed_out(rollout.steps):
+            self.finish(rollout.steps, "timeout")
+            return
+        jaw = float(observation["observation.state"][-1])
+        if estimate is not None and jaw >= STAGED_RELEASE_MIN_JAW_RAD:
+            if self.route.released(estimate, rollout._read_pinch(), jaw):
+                self.finish(rollout.steps, "released")
+
+    def apply(self, prediction, limits, remaining, step):
+        # A command issued before the cap finishes with native controller timing.
+        if self.route.timed_out(step):
+            self.finish(step, "timeout")
+        if self.correction is None:
+            return prediction
+        return self.correction(prediction, limits, remaining)
+
+    def report(self):
+        return {
+            "staged_counts": self.counts,
+            "checks": dict(self.checks),
+            "first_by_status": self.first_by_status,
+            "events": self.events,
+        }
+
+
 class FreshStageTwoReroute(ExplicitSlotReroute):
     def __init__(
         self,
@@ -347,6 +453,8 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         guard_plan=False,
         try_alternates=False,
         keep_stage_zero_q_slot=False,
+        q_yaw_counts=(),
+        q_yaw_estimator=None,
     ):
         super().__init__(
             factory,
@@ -362,6 +470,11 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.guard_plan = guard_plan
         self.try_alternates = try_alternates
         self.keep_stage_zero_q_slot = keep_stage_zero_q_slot
+        self.q_yaw = (
+            FreshQYaw(q_yaw_counts, self.adjust.staged_probabilities, q_yaw_estimator)
+            if q_yaw_counts
+            else None
+        )
         self.primary_selected = False
         self.checks = Counter()
         self.first_by_status = {}
@@ -381,6 +494,12 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.primary_selected = False
         self._check_carry_end(rollout, observations, primary)
         return None
+
+    def apply(self, prediction, joints, observe, limits, remaining, step):
+        adjusted = super().apply(prediction, joints, observe, limits, remaining, step)
+        if self.q_yaw is not None:
+            return self.q_yaw.apply(adjusted, limits, remaining, step)
+        return adjusted
 
     def _preview_plan(self, rollout, observation, primary, slot):
         _validate_staged_policy(primary[0], self.actor[0], label="explicit slot")
@@ -428,8 +547,15 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
         self.first_q_goal_checks.setdefault(status, {"step": rollout.steps, **report})
         return report
 
-    def select_fresh_primary(self, rollout, observations, primary, *, primary_commands=None):
+    def select_fresh_primary(
+        self, rollout, observations, primary, *, primary_commands=None, primary_estimate=None
+    ):
         self.primary_selected = True
+        if self.q_yaw is not None and self.carry is None:
+            self.q_yaw.check_release(rollout, observations[0], primary_estimate)
+            self.q_yaw.consider(rollout, observations[0], primary_commands)
+            if self.q_yaw.correction is not None:
+                return None
         planned_chunk = None
         remaining = tuple(
             count for count in self.staged_counts if count not in self.eligible_by_count
@@ -499,9 +625,17 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
     def after_route(self, rollout):
         if self.explicit_placement_route.started_at is not None and not self.primary_selected:
             self._finish(rollout, "preempted")
+        if self.q_yaw is not None and not self.primary_selected:
+            self.q_yaw.finish(rollout.steps, "preempted")
+
+    def finish_episode(self, rollout):
+        super().finish_episode(rollout)
+        if self.q_yaw is not None:
+            self.q_yaw.finish(rollout.steps, "episode_end")
 
     def report(self):
         return super().report() | {
+            **({"fresh_q_yaw": self.q_yaw.report()} if self.q_yaw is not None else {}),
             "fresh_stage_two": {
                 "shadow": self.shadow,
                 "checks": dict(self.checks),
@@ -529,7 +663,7 @@ class FreshStageTwoReroute(ExplicitSlotReroute):
                     if self.keep_stage_zero_q_slot
                     else {}
                 ),
-            }
+            },
         }
 
 
@@ -605,6 +739,17 @@ def _reroute_counts(episodes):
                     for counts in q_goals
                 ),
             )
+    q_yaw = [row["fresh_q_yaw"] for row in rerouting if "fresh_q_yaw" in row]
+    if q_yaw:
+        events = [event for row in q_yaw for event in row["events"]]
+        actor_report.update(
+            fresh_q_yaw_activations=len(events),
+            fresh_q_yaw_activated_episodes=sum(bool(row["events"]) for row in q_yaw),
+            fresh_q_yaw_modified_commands=sum(event["modified_commands"] for event in events),
+            fresh_q_yaw_releases=sum(event["end_reason"] == "released" for event in events),
+            fresh_q_yaw_timeouts=sum(event["end_reason"] == "timeout" for event in events),
+            fresh_q_yaw_preemptions=sum(event["end_reason"] == "preempted" for event in events),
+        )
     return {
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
         "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
@@ -760,6 +905,7 @@ def evaluate(args):
     guard_plan = getattr(args, "fresh_plan_guard", False)
     try_alternates = getattr(args, "fresh_plan_try_alternates", False)
     keep_stage_zero_q_slot = getattr(args, "fresh_stage_zero_keep_q_slot", False)
+    q_yaw_counts = tuple(sorted(set(getattr(args, "fresh_q_yaw_staged_counts", None) or ())))
     fresh_height = getattr(args, "fresh_stage_two_min_height_m", 0.055)
     fresh_feasibility = getattr(args, "fresh_stage_two_min_feasibility", 0.75)
     yaw_path = getattr(args, "explicit_yaw_checkpoint", None)
@@ -771,6 +917,10 @@ def evaluate(args):
         raise ValueError("Trying alternate slots requires --fresh-plan-guard")
     if keep_stage_zero_q_slot and (not (fresh and guard_plan) or 0 not in staged_counts):
         raise ValueError("Keeping the first Q slot requires active guarded stage zero")
+    if q_yaw_counts and fresh and set(q_yaw_counts) & set(staged_counts):
+        raise ValueError("Q yaw and fresh explicit ACT must use disjoint staged counts")
+    if q_yaw_counts and explicit_path is not None and not (fresh or shadow):
+        raise ValueError("Q yaw can coexist with fresh explicit ACT on other staged counts")
     if requested_staged_counts is not None and not (fresh or shadow):
         raise ValueError("Fresh staged counts require fresh active or shadow mode")
     if stage_three_unique_empty and (not (fresh or shadow) or 3 not in staged_counts):
@@ -831,14 +981,22 @@ def evaluate(args):
         trace_staging=explicit_actor is not None and not fresh,
         stage_two_height_m=fresh_height if fresh or shadow else None,
         stage_two_feasibility=fresh_feasibility,
+        inspect_staged_count=bool(q_yaw_counts),
     )
     yaw_estimator = None
-    if yaw_path is not None:
+    q_yaw_estimator = None
+    if yaw_path is not None or q_yaw_counts:
         from held_carried_goal_yaw import load_estimator
 
-        yaw_estimator = load_estimator(yaw_path, args.device)
+        if q_yaw_counts:
+            q_yaw_estimator = load_estimator(args.carried_yaw_checkpoint, args.device)
+        if yaw_path is not None:
+            if q_yaw_counts and yaw_path.resolve() == args.carried_yaw_checkpoint.resolve():
+                yaw_estimator = q_yaw_estimator
+            else:
+                yaw_estimator = load_estimator(yaw_path, args.device)
     explicit_settings = {}
-    if fresh or shadow:
+    if fresh or shadow or q_yaw_counts:
         adjustment_factory = partial(
             FreshStageTwoReroute,
             factory,
@@ -846,20 +1004,23 @@ def evaluate(args):
             shadow=shadow,
             refresh_after_redirect=refresh,
             yaw_estimator=yaw_estimator,
-            staged_counts=staged_counts,
+            staged_counts=staged_counts if fresh or shadow else (),
             stage_three_unique_empty=stage_three_unique_empty,
             audit_placement=audit_placement,
             guard_plan=guard_plan,
             try_alternates=try_alternates,
             keep_stage_zero_q_slot=keep_stage_zero_q_slot,
+            q_yaw_counts=q_yaw_counts,
+            q_yaw_estimator=q_yaw_estimator,
         )
-        explicit_settings.update(
-            fresh_stage_two_mode="shadow" if shadow else "active",
-            fresh_stage_two_min_height_m=fresh_height,
-            fresh_stage_two_min_feasibility=fresh_feasibility,
-            fresh_stage_two_min_empty_probability=0.75,
-            fresh_stage_two_min_blue_up=0.70,
-        )
+        if fresh or shadow:
+            explicit_settings.update(
+                fresh_stage_two_mode="shadow" if shadow else "active",
+                fresh_stage_two_min_height_m=fresh_height,
+                fresh_stage_two_min_feasibility=fresh_feasibility,
+                fresh_stage_two_min_empty_probability=0.75,
+                fresh_stage_two_min_blue_up=0.70,
+            )
         if requested_staged_counts is not None:
             explicit_settings["fresh_staged_counts"] = staged_counts
         if stage_three_unique_empty:
@@ -870,6 +1031,12 @@ def evaluate(args):
             explicit_settings["fresh_plan_try_alternates"] = True
         if keep_stage_zero_q_slot:
             explicit_settings["fresh_stage_zero_keep_q_slot"] = True
+        if q_yaw_counts:
+            explicit_settings.update(
+                fresh_q_yaw_staged_counts=q_yaw_counts,
+                fresh_q_yaw_timeout_ticks=PlacementRouting.tick_limit,
+                fresh_q_yaw_timeout_mode="no_new_correction_at_limit",
+            )
     elif explicit_actor is not None:
         adjustment_factory = partial(
             ExplicitSlotReroute,
@@ -1007,6 +1174,13 @@ def main() -> None:
         "--fresh-stage-zero-keep-q-slot",
         action="store_true",
         help="At guarded count zero, require the first ACT carry to keep Q's supported target",
+    )
+    parser.add_argument(
+        "--fresh-q-yaw-staged-counts",
+        type=int,
+        nargs="+",
+        choices=(0, 3),
+        help="Apply frozen optical yaw to one native Q carry at each selected staged count",
     )
     parser.add_argument(
         "--fresh-stage-two-min-height-m",

@@ -107,6 +107,7 @@ def load_adjustment(
     trace_staging=False,
     stage_two_height_m=None,
     stage_two_feasibility=0.75,
+    inspect_staged_count=False,
 ):
     from safetensors import safe_open
 
@@ -151,6 +152,7 @@ def load_adjustment(
         trace_staging=trace_staging,
         stage_two_height_m=stage_two_height_m,
         stage_two_feasibility=stage_two_feasibility,
+        inspect_staged_count=inspect_staged_count,
     ), metadata
 
 
@@ -165,6 +167,7 @@ def _new_adjustment(
     trace_staging=False,
     stage_two_height_m=None,
     stage_two_feasibility=0.75,
+    inspect_staged_count=False,
 ):
     import torch
 
@@ -293,6 +296,16 @@ def _new_adjustment(
             minimum_height_m=stage_two_height_m,
             minimum_feasibility=stage_two_feasibility,
         )
+    if inspect_staged_count:
+
+        @torch.inference_mode()
+        def staged_probabilities(observation):
+            views = np.stack([observation[key] for key in CAMERA_KEYS])
+            rgb = torch.from_numpy(views).permute(0, 3, 1, 2)[None].to(device)
+            joints = torch.as_tensor(observation[STATE], device=device)[None]
+            return staged(rgb, joints).softmax(-1)[0, :, 2].cpu().numpy()
+
+        adjust.staged_probabilities = staged_probabilities
     return adjust
 
 
