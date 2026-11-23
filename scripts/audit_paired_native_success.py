@@ -360,7 +360,7 @@ def _worker(args, root):
     )
 
 
-def _gate(roots):
+def _read_gate_reports(roots):
     reports = {}
     for root in roots:
         report = json.loads((root / "report.json").read_text())
@@ -395,6 +395,10 @@ def _gate(roots):
         raise ValueError(
             "The domain pair used different actors, observer settings or seed exclusions"
         )
+    return reports
+
+
+def _gate_status(reports):
     per_domain = {
         domain: sum(row["admitted"] for row in report["rows"]) for domain, report in reports.items()
     }
@@ -406,19 +410,19 @@ def _gate(roots):
         and under >= THRESHOLDS["under_staged"]
         and min(per_domain.values()) >= THRESHOLDS["per_domain"]
     )
-    print(
-        json.dumps(
-            dict(
-                ready=ready,
-                cases=sum(per_domain.values()),
-                per_domain=per_domain,
-                under_staged=under,
-                thresholds=THRESHOLDS,
-                counts={domain: report["counts"] for domain, report in reports.items()},
-                official_score_eligible=False,
-            )
-        )
+    return dict(
+        ready=ready,
+        cases=sum(per_domain.values()),
+        per_domain=per_domain,
+        under_staged=under,
+        thresholds=THRESHOLDS,
+        counts={domain: report["counts"] for domain, report in reports.items()},
+        official_score_eligible=False,
     )
+
+
+def _gate(roots):
+    print(json.dumps(_gate_status(_read_gate_reports(roots))))
 
 
 def main():
