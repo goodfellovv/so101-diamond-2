@@ -1,4 +1,4 @@
-"""Teach one strict additional slot from exact native clear frames after stage two or three."""
+"""Teach one strict additional slot from exact native clear frames after one to three seats."""
 
 import argparse
 from collections import Counter
@@ -53,13 +53,14 @@ def _new_seat(sample, physical):
     )
 
 
-def _parents(sim, sources, refusals):
+def _parents(sim, sources, refusals, *, include_stage_one=False):
+    prior_counts = (0, 1, 2) if include_stage_one else (1, 2)
     admitted = {}
     for cohort, (manifest, _, rows) in enumerate(sources):
         frames = list(_frames(rows, refuse=_new_seat, unique_per_seed=False))
         for event, row, sample, physical in reversed(frames):
             stage = event["prior_staged_count"]
-            if stage not in (1, 2):
+            if stage not in prior_counts:
                 continue
             if refusal := event.get("admission"):
                 refusals[refusal] += 1
@@ -96,14 +97,17 @@ def _ordered_parents(parents, args):
     ]
 
 
-def _choices(sim, occupied, variant_index):
+def _choices(sim, occupied, variant_index, seed=0):
     vacant = [slot for slot in range(CUBE_COUNT) if slot not in occupied]
     loose = sorted(set(range(CUBE_COUNT)).difference(occupied.values()))
     if len(vacant) == 1:
         return [(loose[0], vacant[0])]
     # Start in the original expert's pick order and cover the other vacant goal on alternate passes.
     cube_order = sorted(loose, key=lambda cube: sim.cube_positions[cube, :2] @ PICK_ORDER_DIRECTION)
-    if variant_index % 2:
+    if len(vacant) == 3:
+        first = (seed + variant_index) % len(vacant)
+        vacant = vacant[first:] + vacant[:first]
+    elif variant_index % 2:
         vacant.reverse()
     return [(cube, slot) for slot in vacant for cube in cube_order]
 
@@ -144,7 +148,8 @@ def _finish(sim, teacher, cube, slot, occupied, hold):
 def _plan(sim, parent, index, args, rejected):
     original, occupied = parent.context, parent.occupied
     _restore(sim, original)
-    choices = _choices(sim, occupied, index)
+    seed = parent.origin["seed"] if len(occupied) == 1 else 0
+    choices = _choices(sim, occupied, index, seed)
     notes = []
     for cube, slot in choices:
         _restore(sim, original)
@@ -212,7 +217,7 @@ def collect(root, args):
     refusals, rejected = Counter(), Counter()
     dataset = None
     with DiamondSim() as sim:
-        parents = _parents(sim, sources, refusals)
+        parents = _parents(sim, sources, refusals, include_stage_one=1 in args.staged_count)
         chosen = _ordered_parents(parents, args)
         try:
             for index in range(args.variants_per_origin + 1):
@@ -342,7 +347,7 @@ def main():
         required=True,
         metavar=("TRAIN_CAPTURE_ROOT", "SCORED_JSON"),
     )
-    parser.add_argument("--staged-count", type=int, nargs="+", choices=(2, 3), default=(3, 2))
+    parser.add_argument("--staged-count", type=int, nargs="+", choices=(1, 2, 3), default=(3, 2))
     parser.add_argument("--episodes", type=int, default=600)
     parser.add_argument("--variants-per-origin", type=int, default=16)
     parser.add_argument("--parent-shard-count", type=int, default=1)
