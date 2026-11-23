@@ -177,6 +177,8 @@ def _baseline_slice(path, split, domain, expected, primary, b1):
 def evaluate(args):
     bundle = args.bundle.resolve()
     primary = str(bundle / "q")
+    primary_override = getattr(args, "primary_checkpoint", None)
+    candidate_primary = primary if primary_override is None else primary_override
     refresh = getattr(args, "refresh_after_redirect", False)
     b1 = {
         "batch_size": 1,
@@ -228,7 +230,7 @@ def evaluate(args):
                 primary, args.device, "mixed", requested, 3600, domain=domain, **b1
             )
         candidate = evaluate_macro(
-            primary,
+            candidate_primary,
             args.device,
             "mixed",
             requested,
@@ -248,6 +250,7 @@ def evaluate(args):
         "seed_offsets": {domain: offsets[domain] for domain in domains},
         "settings": {
             "primary": primary,
+            **({"candidate_primary": candidate_primary} if primary_override is not None else {}),
             "group": "mixed",
             "max_steps": 3600,
             **b1,
@@ -267,6 +270,7 @@ def evaluate(args):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path, help="directory containing the four fixed B1 actors")
+    parser.add_argument("--primary-checkpoint", help="replace Q in the rerouting candidate only")
     parser.add_argument("--carried-yaw-checkpoint", type=Path, required=True)
     parser.add_argument("--slot-feasibility-checkpoint", type=Path, required=True)
     parser.add_argument("--staged-slots-checkpoint", type=Path, required=True)
