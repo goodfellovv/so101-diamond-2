@@ -25,7 +25,7 @@ from collect_native_causal_recovery import FAULT_MAX_AGE, WITNESS_STEPS
 from native_held_release import _read_start, write_json
 
 from so101_diamond import macro_rollout
-from so101_diamond.expert import Expert
+from so101_diamond.expert import STAGING_XY_TOLERANCE, STAGING_Z_TOLERANCE, Expert
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.held_placement_eval import _cube_contacts
 from so101_diamond.joint_history import HISTORY_AGES
@@ -40,7 +40,7 @@ from so101_diamond.placement_routing import (
 )
 from so101_diamond.recovery import _integration, _restore, _snapshot, _write_snapshot
 from so101_diamond.scene import HALF_CUBE
-from so101_diamond.sim import HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
+from so101_diamond.sim import ANGLE_TOLERANCE, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
 
 OBJECTIVE = "native_post_place_observation_audit"
 CLEAR_HEIGHT_M = 0.055
@@ -51,6 +51,13 @@ EARLIER_TICKS = WITNESS_STEPS // 2
 CHECKPOINT_STRIDE = max(HISTORY_AGES)
 JAW_TOLERANCE_RAD = 1e-5
 CONTACT_TICKS = macro_rollout.LIFT_HOLD_STEPS
+SEATING_DELAY = 12
+SEATING_PRESTATES = (
+    "prior_supported",
+    "prior_slots_uncertain",
+    "outside_stage_one_two",
+    "opening_target_already_staged",
+)
 
 
 def _slots(evidence):
@@ -77,6 +84,15 @@ def _before(evidence, slot, age):
     return "prior_supported"
 
 
+def _clear(evidence):
+    return not (
+        evidence["held"] is None
+        or evidence["held"] > EMPTY_MAX
+        or evidence["jaw"] < native.JAW_RELEASE_RAD
+        or evidence["pinch_z"] < CLEAR_HEIGHT_M
+    )
+
+
 def _after(case, evidence, poses):
     slot = case["target"]["slot"]
     if slot is None or poses is None or not np.isfinite(poses).all():
@@ -99,11 +115,7 @@ def _after(case, evidence, poses):
     now = _slots(evidence)
     if case["before_status"] != "prior_supported":
         status = "prior_ineligible"
-    elif (
-        evidence["held"] is None
-        or evidence["held"] > EMPTY_MAX
-        or (evidence["jaw"] < native.JAW_RELEASE_RAD or evidence["pinch_z"] < CLEAR_HEIGHT_M)
-    ):
+    elif not _clear(evidence):
         status = "clearance_unconfirmed"
     elif now is None:
         status = "post_slots_uncertain"
@@ -118,6 +130,7 @@ def _after(case, evidence, poses):
 
 class _Audit(macro_rollout._MacroRollout):
     earlier_contact = False
+    seating_shadow = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -167,6 +180,10 @@ class _Audit(macro_rollout._MacroRollout):
     def _evidence(self):
         return self.classify(self.observation) | {"jaw": float(self.observation[STATE][-1])}
 
+    def _seating_sample(self, kind, observation, poses=None):
+        features = {key: observation[key] for key in (*CAMERA_KEYS, STATE)}
+        self.latest["_seating"].append((kind, self.steps, features, poses))
+
     def audit_query(self, poses):
         case = self.latest
         if (
@@ -178,6 +195,18 @@ class _Audit(macro_rollout._MacroRollout):
         evidence = self._evidence()
         sample = _after(case, evidence, poses) | {"tick": self.steps, "evidence": evidence}
         case["post_observations"].append(sample)
+        if (
+            self.seating_shadow
+            and case["before_status"] in SEATING_PRESTATES
+            and not case["_seating"]
+            and _clear(evidence)
+            and case["opening_tick"] <= self.steps
+        ):
+            if self.observation_tick != self.steps:
+                raise RuntimeError("Seating audit requires the current primary RGB frame")
+            self._seating_sample(
+                "primary", self.observation, None if poses is None else poses.copy()
+            )
         if sample["status"] == "positional_nomination" and case["nomination_tick"] is None:
             case["nomination_tick"] = self.steps
             case["_nomination"] = self._window(
@@ -228,6 +257,8 @@ class _Audit(macro_rollout._MacroRollout):
             }
             if self.earlier_contact:
                 self.latest["_earlier"] = self._pre_opening_tape()
+            if self.seating_shadow:
+                self.latest["_seating"] = []
             self.cases.append(self.latest)
         return super()._send(command)
 
@@ -246,6 +277,13 @@ class _Audit(macro_rollout._MacroRollout):
                 and jaw <= CLOSED_JAW_MAX
             ):
                 case["next_measured_close_tick"] = self.steps
+            if (
+                self.seating_shadow
+                and len(case["_seating"]) == 1
+                and case["next_issued_close_tick"] is None
+                and self.steps == case["_seating"][0][1] + SEATING_DELAY
+            ):
+                self._seating_sample("delayed", self.primary_observe())
         for window in self.tapes[:]:
             window.actions.append(self.last_command.copy())
             if success or len(window.actions) == WITNESS_STEPS:
@@ -264,11 +302,65 @@ class _Audit(macro_rollout._MacroRollout):
         return result
 
 
+def _excluded_cohorts(requested, references):
+    cohorts = []
+    for reference in references:
+        manifest = (reference / "generation.json" if reference.is_dir() else reference).resolve()
+        old = json.loads(manifest.read_text())
+        start, stop = old.get("seed_start"), old.get("seed_stop")
+        if not isinstance(start, int) or not isinstance(stop, int) or not 0 <= start < stop:
+            raise ValueError(f"Missing seed range in {manifest}")
+        if max(requested.start, start) < min(requested.stop, stop):
+            raise ValueError(f"Seating audit seeds overlap {manifest}")
+        cohorts.append({"source": str(manifest), "seed_start": start, "seed_stop": stop})
+    return cohorts
+
+
+def _write_seating(root, index, case, primary, classify):
+    import torch
+
+    rows = []
+    for kind, tick, observation, poses in case.pop("_seating"):
+        close = case["next_issued_close_tick"]
+        if close is not None and tick >= close:
+            raise RuntimeError("Seating observation reached the next issued close")
+        if kind == "delayed":
+            policy, preprocess = primary
+            with torch.inference_mode():
+                inputs = macro_rollout._macro_inputs(preprocess, [observation])
+                poses = macro_rollout._pose_estimates(policy._estimate_poses(inputs), 1)[0]
+        evidence = classify(observation, with_distribution=True) | {
+            "jaw": float(observation[STATE][-1])
+        }
+        features = f"seating/opening-{index:06d}-{kind}.npz"
+        _save(
+            root / features,
+            {
+                "rgb": np.stack([observation[key] for key in CAMERA_KEYS]),
+                "q": observation[STATE],
+                "q_poses": poses if poses is not None else np.empty((0, 0), dtype=np.float32),
+            },
+        )
+        rows.append(
+            _after(case, evidence, poses)
+            | {
+                "kind": kind,
+                "tick": tick,
+                "features": features,
+                "clear": _clear(evidence),
+                "ticks_to_next_issued_close": None if close is None else close - tick,
+                "evidence": evidence,
+            }
+        )
+    return rows
+
+
 def _collect(args, root):
     requested = seeds(args.split, args.seed_offset, args.seeds)
+    exclusions = _excluded_cohorts(requested, args.exclude_seeds_from)
     original_load = native.load_adjustment
     original_primary = macro_rollout._primary_chunk
-    classifier = None
+    classifier = primary_actor = None
 
     def load(*pos, **named):
         nonlocal classifier
@@ -278,13 +370,16 @@ def _collect(args, root):
 
     class Watch(_Audit):
         earlier_contact = args.earlier_contact_witness
+        seating_shadow = args.seating_shadow
 
         def classify(self, observation):
             return classifier(observation)
 
     def inspect(rollout, primary, commands, estimate, count, *, compressing=False):
+        nonlocal primary_actor
         if not compressing:
             rollout.audit_query(estimate)
+            primary_actor = primary
         return original_primary(
             rollout, primary, commands, estimate, count, compressing=compressing
         )
@@ -344,6 +439,10 @@ def _collect(args, root):
                         "features": features,
                     }
                     index += 1
+                if args.seating_shadow:
+                    case["seating_samples"] = _write_seating(
+                        root, len(rows), case, primary_actor, classifier
+                    )
                 rows.append(
                     case | {key: trial[key] for key in ("seed", "domain", "group", "arm_profile")}
                 )
@@ -358,6 +457,18 @@ def _collect(args, root):
             "seed_start": requested.start,
             "seed_stop": requested.stop,
             "bundle": str(args.bundle.resolve()),
+            **(
+                {
+                    "seating_shadow": {
+                        "delay_ticks": SEATING_DELAY,
+                        "qualified_before_statuses": SEATING_PRESTATES,
+                        "camera_keys": CAMERA_KEYS,
+                        "excluded_cohorts": exclusions,
+                    }
+                }
+                if args.seating_shadow
+                else {}
+            ),
             **(
                 {
                     "earlier_contact_witness": {
@@ -498,10 +609,85 @@ def _resolve_identity(at_snapshot, earlier):
     return (earlier, "earlier_contact") if earlier is not None else (None, "unknown")
 
 
+def _score_seating(sim, manifest, sample, cube, slot, before, staged):
+    path = (manifest.parent / sample["features"]).resolve()
+    if not path.is_relative_to(manifest.parent):
+        raise ValueError("Seating features escape their fixture directory")
+    with np.load(path, allow_pickle=False) as file:
+        if not np.array_equal(file["q"], sim.state):
+            raise ValueError("Seating observation joints differ from exact replay")
+    row = {
+        "tick": sample["tick"],
+        "kind": sample["kind"],
+        "prior_staging_retained": before.items() <= staged.items(),
+        "q_pose_identity": _identity(sim, sample, cube),
+        "released_cube": cube,
+    }
+    if cube is None:
+        return row | {"status": "unknown_released_cube"}
+    body = sim.cubes[cube]
+    supported, touched = _cube_contacts(sim)
+    position, rotation = sim.cube_positions[cube], sim.cube_rotations[cube]
+    dof = int(sim.cube_joints[cube].dofadr[0])
+    velocity = sim.data.qvel[dof : dof + 6]
+    relative = sim.goal_rotations[slot].inv() * rotation
+    frame = relative.as_matrix()
+    xy = np.linalg.norm(position[:2] - STAGING_CENTERS[slot])
+    height = abs(position[2] - HALF_CUBE)
+    angle = relative.magnitude()
+    blue_up = rotation.as_matrix()[2, 2]
+    speed, angular_speed = np.linalg.norm(velocity[:3]), np.linalg.norm(velocity[3:])
+    resting = (
+        body in supported
+        and body not in touched
+        and height <= STAGED_HEIGHT_TOLERANCE_M
+        and speed <= 0.01
+        and angular_speed <= 0.25
+    )
+    status = (
+        "prior_staging_lost"
+        if not row["prior_staging_retained"]
+        else "not_free_and_resting"
+        if not resting
+        else "correct_slot"
+        if staged.get(slot) == cube
+        else "off_slot"
+        if xy > NEAR_SLOT_M
+        else "near_slot_misseated"
+    )
+    return row | {
+        "status": status,
+        "table_supported": body in supported,
+        "non_table_contact": body in touched,
+        "free_and_resting": bool(resting),
+        "xy_error_m": float(xy),
+        "height_error_m": float(height),
+        "blue_up_dot": float(blue_up),
+        "signed_yaw_error_deg": (
+            float(np.rad2deg(np.arctan2(frame[1, 0], frame[0, 0])))
+            if np.linalg.norm(frame[:2, 0]) > 1e-6
+            else None
+        ),
+        "rotation_error_deg": float(np.rad2deg(angle)),
+        "outside_staging_xy": bool(xy > STAGING_XY_TOLERANCE),
+        "outside_staging_height": bool(height > STAGING_Z_TOLERANCE),
+        "outside_staging_rotation": bool(angle > 1.5 * ANGLE_TOLERANCE),
+        "linear_speed_m_s": float(speed),
+        "angular_speed_rad_s": float(angular_speed),
+    }
+
+
 def _score_case(sim, manifest, case):
     archive = case["opening_archive"]
+    seating = {sample["tick"]: sample for sample in case.get("seating_samples", ())}
     if archive is None:
-        return {"status": "no_exact_tape"}
+        result = {"status": "no_exact_tape"}
+        if "seating_samples" in case:
+            result["seating_observations"] = [
+                {"kind": row["kind"], "tick": tick, "status": "no_exact_tape"}
+                for tick, row in seating.items()
+            ]
+        return result
     start = _read_start(sim, manifest, archive)
     _restore(sim, start)
     if not np.array_equal(_integration(sim), start.integration):
@@ -527,6 +713,7 @@ def _score_case(sim, manifest, case):
         _restore(sim, start)
     queries = {sample["tick"]: sample for sample in case["post_observations"]}
     samples, previous, same = [], None, 0
+    seating_truth = []
     first_settled = None
     cube_dof = int(sim.cube_joints[cube].dofadr[0]) if cube is not None else None
     for i, action in enumerate(actions, start=1):
@@ -564,8 +751,9 @@ def _score_case(sim, manifest, case):
                     first_settled = {"status": outcome, "tick": step}
             else:
                 previous, same = None, 0
-        if step in queries:
+        if step in queries or step in seating:
             staged = staged_assignments(probe)
+        if step in queries:
             samples.append(
                 {
                     "tick": step,
@@ -576,14 +764,23 @@ def _score_case(sim, manifest, case):
                     ),
                 }
             )
+        if step in seating:
+            if not before_next_grasp or slot is None:
+                raise ValueError("Seating sample is outside the executed pre-close tape")
+            seating_truth.append(
+                _score_seating(sim, manifest, seating[step], cube, slot, before, staged)
+            )
     if not np.array_equal(_integration(sim), terminal) or sim._hold != hold:
         raise ValueError("Post-PLACE replay did not reproduce its terminal state")
+    if len(seating_truth) != len(seating):
+        raise ValueError("Seating sample does not have an exact witness tick")
     return {
         "status": "scored",
         "held_cube_before_open": at_snapshot,
         "staged_before_open": before,
         "first_settled_before_close": first_settled,
         "observations": samples,
+        **({"seating_observations": seating_truth} if "seating_samples" in case else {}),
         **(
             {
                 "earlier_contact": earlier,
@@ -627,6 +824,18 @@ def _score(args):
                 ),
             }
         }
+    seating = {}
+    if "seating_shadow" in report:
+        seating = {
+            "seating_shadow_diagnostic": {
+                "criteria": report["seating_shadow"],
+                "domain": report["domain"],
+                "seed_start": report["seed_start"],
+                "seed_stop": report["seed_stop"],
+                "all": _seating_totals(rows),
+                "physical_stage_one_two": _seating_totals(stage12),
+            }
+        }
     write_json(
         args.report,
         {
@@ -635,6 +844,7 @@ def _score(args):
             "official_score_eligible": False,
             "source": str(manifest),
             **identity,
+            **seating,
             "openings": len(rows),
             "before_status": dict(Counter(case["before_status"] for case in rows)),
             "post_status": dict(
@@ -699,6 +909,23 @@ def _earlier_totals(cases):
     }
 
 
+def _seating_totals(cases):
+    return {
+        "paired_openings": sum(len(case["seating_samples"]) == 2 for case in cases),
+        "by_kind": {
+            kind: dict(
+                Counter(
+                    sample["status"]
+                    for case in cases
+                    for sample in case["truth"]["seating_observations"]
+                    if sample["kind"] == kind
+                )
+            )
+            for kind in ("primary", "delayed")
+        },
+    }
+
+
 def _verify_controls(original_root, rerun_root):
     a, b = (
         json.loads((directory / "generation.json").read_text())
@@ -709,24 +936,27 @@ def _verify_controls(original_root, rerun_root):
         raise ValueError("Baseline cohort, nomination criteria, or stock outcomes differ")
     windows = 0
     for first, second in zip(a["cases"], b["cases"], strict=True):
-        added = {"earlier_contact_archive", "opening_archive", "nomination_archive"}
+        archive_fields = ("opening_archive", "nomination_archive")
+        if "earlier_contact_archive" in first and "earlier_contact_archive" in second:
+            archive_fields += ("earlier_contact_archive",)
+        added = {"earlier_contact_archive", "seating_samples", *archive_fields}
         if {k: v for k, v in first.items() if k not in added} != (
             {k: v for k, v in second.items() if k not in added}
         ):
             raise ValueError(f"Stock observations or opening timeline differ at {first['seed']}")
-        for field in ("opening_archive", "nomination_archive"):
+        for field in archive_fields:
             old, new = first[field], second[field]
             if (old is None) != (new is None):
                 raise ValueError(f"Archive coverage differs at {first['seed']}")
             if old is None:
                 continue
             for name in ("prefix_steps", "witness_steps", "native_executed_ticks"):
-                if old[name] != new[name]:
+                if old.get(name) != new.get(name):
                     raise ValueError(f"Archive timing differs at {first['seed']}")
             for name in ("snapshot", "witness", "features"):
-                if (old[name] is None) != (new[name] is None):
+                if (old.get(name) is None) != (new.get(name) is None):
                     raise ValueError(f"Archive feature coverage differs at {first['seed']}")
-                if old[name] is None:
+                if old.get(name) is None:
                     continue
                 with (
                     np.load(original_root / old[name], allow_pickle=False) as x,
@@ -736,7 +966,7 @@ def _verify_controls(original_root, rerun_root):
                         x[k].dtype != y[k].dtype or not np.array_equal(x[k], y[k]) for k in x.files
                     ):
                         raise ValueError(f"Native {name} arrays differ at {first['seed']}")
-            windows += 1
+            windows += field != "earlier_contact_archive"
     print(f"Exact parity across {len(a['cases'])} openings and {windows} native windows")
 
 
@@ -752,6 +982,8 @@ def main():
     collect.add_argument("--seeds", type=int, default=4)
     collect.add_argument("--device", default="cuda")
     collect.add_argument("--earlier-contact-witness", action="store_true")
+    collect.add_argument("--seating-shadow", action="store_true")
+    collect.add_argument("--exclude-seeds-from", type=Path, action="append", default=[])
     for name in ("carried-yaw", "slot-feasibility", "staged-slots"):
         collect.add_argument(f"--{name}-checkpoint", type=Path, required=True)
     score = modes.add_parser("score")
@@ -768,6 +1000,10 @@ def main():
             parser.error("Choose an unused report path")
         _score(args)
     else:
+        if args.seating_shadow and not (args.earlier_contact_witness and args.exclude_seeds_from):
+            parser.error(
+                "--seating-shadow requires --earlier-contact-witness and --exclude-seeds-from"
+            )
         target = args.root.absolute()
         if target.exists():
             parser.error("Choose an unused capture directory")

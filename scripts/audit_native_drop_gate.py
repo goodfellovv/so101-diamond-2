@@ -847,19 +847,27 @@ def _observer(args, *, factory=None):
     carried, _, _, _, staged = factory.args
 
     @torch.inference_mode()
-    def classify(observation, *, with_slots=True):
+    def classify(observation, *, with_slots=True, with_distribution=False):
         views = np.stack([observation[key] for key in CAMERA_KEYS])
         rgb = torch.from_numpy(views).permute(0, 3, 1, 2)[None].to(args.device)
         joints = torch.from_numpy(observation[STATE])[None].to(args.device)
         pinch, frame = carried.pinch(joints)
         held, _, classes = carried.heads(carried.crop(rgb, pinch), joints)
-        scores = staged(rgb, joints).softmax(-1)[0, :, 2].cpu().numpy() if with_slots else None
+        slot_probabilities = staged(rgb, joints).softmax(-1)[0] if with_slots else None
+        scores = slot_probabilities[:, 2].cpu().numpy() if with_slots else None
         probability = held[0].sigmoid().item()
         evidence = {
             "held": probability if np.isfinite(probability) else None,
             "staged": scores.tolist() if scores is not None and np.isfinite(scores).all() else None,
             "pinch_z": float(pinch[0, 2]),
         }
+        if with_distribution:
+            distribution = slot_probabilities.cpu().numpy() if with_slots else None
+            evidence["slot_probabilities"] = (
+                distribution.tolist()
+                if distribution is not None and np.isfinite(distribution).all()
+                else None
+            )
         if args.audit_turn_follow_through:
             directions = (carried.orientations[:, :, 2] * frame[0, 2]).sum(dim=-1)
             classes = classes.float().softmax(-1)[0]
