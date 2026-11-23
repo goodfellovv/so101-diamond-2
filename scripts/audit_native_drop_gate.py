@@ -356,8 +356,8 @@ class _ShadowWatch(_FailureWatch):
             jaw = float(observation[STATE][-1])
             if TurnRouting.side_release_clearance(pinch, jaw):
                 turn = TurnRouting()
-                evidence["turn_side_released"] = turn.side_released(q_poses, pinch, jaw)
-                evidence["turn_blue_up_released"] = turn.released(q_poses, pinch, jaw)
+                evidence["turn_side_released"] = bool(turn.side_released(q_poses, pinch, jaw))
+                evidence["turn_blue_up_released"] = bool(turn.released(q_poses, pinch, jaw))
         self._sample(self.detector, self.trace, self.activations, observation, evidence, "query")
         if self.periodic_detector is not None:
             self._sample(
