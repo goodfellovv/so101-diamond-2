@@ -112,11 +112,12 @@ def _replay(sim, states, actions, phases, contexts, macros, start, stop, staged_
                 ctrl = np.clip(actions[frame - 1], sim.limits[:, 0], sim.limits[:, 1])
                 if not np.array_equal(sim.data.ctrl[sim.actions], ctrl):
                     raise ValueError(f"Previous issued control differs at frame {frame}")
+                occupied = {int(slot): int(body) for slot, body in occupied.items()}
                 slot, distance = _vacant_target(probe, cube, occupied)
                 snapshot = _snapshot(
                     sim,
                     previous,
-                    frame - start,
+                    frame - int(start),
                     EVENT,
                     staged_count,
                     occupied_slots=tuple(sorted(occupied)),
