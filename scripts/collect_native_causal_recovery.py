@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
@@ -461,9 +462,14 @@ def main():
     if args.command == "collect":
         if not 0 < args.episodes <= args.max_attempts or args.per_stratum_cap < 1:
             parser.error("Require valid fixture caps and attempt count")
-        collect(args)
-    else:
-        render(args)
+    target = args.root.absolute()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{target.name}-", dir=target.parent) as scratch:
+        args.root = Path(scratch) / "result"
+        (collect if args.command == "collect" else render)(args)
+        if target.exists():
+            raise FileExistsError(target)
+        args.root.rename(target)
 
 
 if __name__ == "__main__":
