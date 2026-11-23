@@ -21,7 +21,7 @@ from probe_held_query import (
 )
 from probe_native_seating_repair import _cohort, _frames, _repair_context, _replay_frame
 
-from so101_diamond.expert import Expert
+from so101_diamond.expert import STAGING_XY_TOLERANCE, STAGING_Z_TOLERANCE, Expert
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.held_placement_eval import _cube_contacts, _PlacementScore, _staging_disturbed
 from so101_diamond.joint_history import JOINT_HISTORY, JointHistory
@@ -45,7 +45,7 @@ from so101_diamond.repair_pickup_cue import (
     pickup_selected,
 )
 from so101_diamond.scene import CUBE_COUNT
-from so101_diamond.sim import HOLD_STEPS, DiamondSim
+from so101_diamond.sim import ANGLE_TOLERANCE, HOLD_STEPS, DiamondSim
 
 LIMIT = 320
 NEXT_SLOT_LIMIT = 480
@@ -427,10 +427,19 @@ def _native_held_pair(
         "held_cube": capture.held_cube,
         "held_receipt": capture.receipt,
         "q": resume("q", None),
-        "explicit_goals": {str(vacancy): resume("explicit", vacancy) for vacancy in vacancies},
     }
-    if audit_first_query:
-        result["first_query_goal_sensitivity"] = _goal_sensitivity(result["explicit_goals"])
+    if "candidate" in actors:
+        result["candidate"] = resume("candidate", None)
+        result["goal_free_score"] = {
+            role: _goal_free_score(result[role], capture.held_cube, vacancies)
+            for role in ("q", "candidate")
+        }
+    else:
+        result["explicit_goals"] = {
+            str(vacancy): resume("explicit", vacancy) for vacancy in vacancies
+        }
+        if audit_first_query:
+            result["first_query_goal_sensitivity"] = _goal_sensitivity(result["explicit_goals"])
     return result
 
 
@@ -604,10 +613,10 @@ def assay(
         yield result
 
 
-def _paired_counts(pairs):
+def _paired_counts(pairs, candidate_role="explicit"):
     return {
         "q": sum(a for a, _ in pairs),
-        "explicit": sum(b for _, b in pairs),
+        candidate_role: sum(b for _, b in pairs),
         "gains": sum(b and not a for a, b in pairs),
         "losses": sum(a and not b for a, b in pairs),
     }
@@ -735,6 +744,61 @@ def summarize_held_vacancies(rows, *, staged_count):
     return report
 
 
+def _goal_free_score(result, cube, vacancies):
+    tick = result["first_new_slot_hold_tick"]
+    disturbance = result["prior_staging_disturbed_tick"]
+    seats = result["first_new_seats"]
+    slot = seats[0]["slot"] if seats else None
+    committed = tick is not None
+    if (
+        committed != bool(seats)
+        or len(seats) > 1
+        or any(seat["body"] != cube or seat["slot"] not in vacancies for seat in seats)
+    ):
+        raise ValueError("Held seat receipt differs from the tracked cube or initial vacancies")
+    if (
+        committed != result["next_slot_succeeded"]
+        or tick != result["first_strict_intended_slot_hold_tick"]
+        or (committed and not HOLD_STEPS <= tick <= result["ticks"])
+    ):
+        raise ValueError("Held seat receipt disagrees with the stable placement scorer")
+    retained_at_commitment = committed and (disturbance is None or disturbance > tick)
+    reached_horizon = result["termination"] == "horizon" and result["ticks"] == HELD_PLACEMENT_LIMIT
+    retained_to_horizon = reached_horizon and disturbance is None
+    return {
+        "first_seat_tick": tick,
+        "first_seat_slot": slot,
+        "same_cube_strict_vacant_seat": committed,
+        "same_cube_seat_retaining_prior_at_commitment": retained_at_commitment,
+        "reached_horizon": reached_horizon,
+        "prior_staging_retained_to_horizon": retained_to_horizon,
+        "same_cube_seat_and_prior_retained_to_horizon": committed and retained_to_horizon,
+    }
+
+
+def summarize_goal_free_held(rows):
+    scores = [row["goal_free_score"] for row in rows if row["held_admission"] == "admitted"]
+    metrics = (
+        "same_cube_strict_vacant_seat",
+        "same_cube_seat_retaining_prior_at_commitment",
+        "reached_horizon",
+        "prior_staging_retained_to_horizon",
+        "same_cube_seat_and_prior_retained_to_horizon",
+    )
+    return {
+        "eligible_native_clear_starts": len(rows),
+        "held_admission": dict(Counter(row["held_admission"] for row in rows)),
+        "paired_continuation_scenes": len(scores),
+        **{
+            metric: _paired_counts(
+                [(pair["q"][metric], pair["candidate"][metric]) for pair in scores],
+                candidate_role="candidate",
+            )
+            for metric in metrics
+        },
+    }
+
+
 def main():
     import torch
 
@@ -748,7 +812,13 @@ def main():
         metavar=("CAPTURE", "SCORED"),
     )
     parser.add_argument("--q", type=Path, required=True)
-    parser.add_argument("--explicit", type=Path, required=True)
+    comparison = parser.add_mutually_exclusive_group(required=True)
+    comparison.add_argument("--explicit", type=Path)
+    comparison.add_argument(
+        "--goal-free-candidate",
+        type=Path,
+        help="Compare a raw ACT from the same held query without a desired vacancy input",
+    )
     parser.add_argument("--task", choices=("repair", *STAGED_COUNTS), default="repair")
     parser.add_argument(
         "--held-continuation",
@@ -782,6 +852,9 @@ def main():
         parser.error("Held continuation requires --task stage-one or stage-two")
     if args.first_query_goal_sweep and not args.held_continuation:
         parser.error("The goal sweep requires --held-continuation")
+    goal_free = args.goal_free_candidate is not None
+    if goal_free and (not args.held_continuation or args.first_query_goal_sweep):
+        parser.error("A goal-free candidate requires held continuation and no explicit goal sweep")
     limit = NEXT_SLOT_LIMIT if advancing else LIMIT
     if args.held_continuation:
         limit = HELD_SEARCH_LIMIT
@@ -793,12 +866,13 @@ def main():
         parser.error(f"The held search servo cap must be at most {HELD_SEARCH_LIMIT}")
     if advancing and (args.q_condition_slot or args.pickup_observer is not None):
         parser.error("Advancement compares raw Q against ACT with a vacant slot as its only cue")
-    cadence = {"q": args.q_cadence, "explicit": args.explicit_cadence}
-    if advancing and cadence["q"] != cadence["explicit"]:
+    candidate_role = "candidate" if goal_free else "explicit"
+    cadence = {"q": args.q_cadence, candidate_role: args.explicit_cadence}
+    if advancing and cadence["q"] != cadence[candidate_role]:
         parser.error("Advancement roles require matched cadence")
     if args.held_continuation and cadence["q"] != CADENCE["primary"]:
         parser.error("Held continuation requires the stock primary cadence")
-    checkpoints = {"q": args.q, "explicit": args.explicit}
+    checkpoints = {"q": args.q, candidate_role: args.goal_free_candidate or args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
     for role, (policy, _) in actors.items():
         try:
@@ -809,7 +883,7 @@ def main():
             role == "explicit" or args.q_condition_slot
         ):
             parser.error(f"{role} checkpoint has incompatible desired-slot conditioning")
-    _validate_staged_policy(actors["q"][0], actors["explicit"][0], label="explicit")
+    _validate_staged_policy(actors["q"][0], actors[candidate_role][0], label=candidate_role)
     observer = None
     if args.pickup_observer is not None:
         if not getattr(actors["explicit"][0].config, "use_repair_pickup_cue", False):
@@ -838,7 +912,9 @@ def main():
     eligible = "eligible_native_clear" if args.held_continuation else "paired_trial"
     evaluated = [row for row in rows if row["admission"] == eligible]
     summarize_trials = summarize
-    if args.held_continuation:
+    if goal_free:
+        summarize_trials = summarize_goal_free_held
+    elif args.held_continuation:
         summarize_trials = partial(summarize_held_vacancies, staged_count=staged_count)
     elif staged_count in (1, 2):
         summarize_trials = partial(summarize_vacancies, staged_count=staged_count)
@@ -858,6 +934,18 @@ def main():
             "q_search_servo_cap": limit,
             "blue_up_normal_min": BLUE_UP_MIN,
             "control_receipt_encoding": CONTROL_RECEIPT_ENCODING,
+        }
+    if goal_free:
+        objective = f"native_{args.task.replace('-', '_')}_goal_free_held_continuation_pair"
+        goal_source = None
+        scope["goal_free_held_scoring"] = {
+            "candidate_continuations_per_capture": 1,
+            "seat": "captured_cube_table_supported_untouched_stable_in_an_initial_vacancy",
+            "prior_staging": "original_slots_undisturbed_continuously_from_held_query",
+            "staging_xy_tolerance_m": STAGING_XY_TOLERANCE,
+            "staging_z_tolerance_m": STAGING_Z_TOLERANCE,
+            "staging_angle_tolerance_rad": float(1.5 * ANGLE_TOLERANCE),
+            "horizon_requires_all_servo_ticks": True,
         }
     if args.first_query_goal_sweep:
         scope["first_query_goal_sweep"] = {
