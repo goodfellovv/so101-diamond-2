@@ -51,6 +51,10 @@ def _digest(array):
     return sha256(array.tobytes()).hexdigest()
 
 
+def _contact_anatomy(partners):
+    return [{"kind": kind, "body": body, "geom": geom} for kind, body, geom in sorted(partners)]
+
+
 def _pad_centers(position, frame, jaw):
     moving = NOMINAL_PAD_DISTANCE - FIXED_PAD_OFFSET + PAD_DISTANCE_PER_RADIAN * (jaw - 0.20)
     return position + np.array([-FIXED_PAD_OFFSET, moving])[:, None] * frame[:, 0]
@@ -94,7 +98,7 @@ class _PhysicalTrace:
         self.frames = [self._frame()]
         self.commands = []
 
-    def _partner(self, geom, body):
+    def _partner_kind(self, geom, body):
         if body in self.index:
             return "protected_cube"
         if body in self.sim.cubes:
@@ -102,6 +106,13 @@ class _PhysicalTrace:
         if body == 0:
             return "world_non_table"
         return self.pads.get(geom, "other_robot_geom")
+
+    def _partner(self, geom, body):
+        return (
+            self._partner_kind(geom, body),
+            self.sim.model.body(int(body)).name or f"body-{body}",
+            self.sim.model.geom(int(geom)).name or f"geom-{geom}",
+        )
 
     def _frame(self):
         sim = self.sim
@@ -157,9 +168,11 @@ class _PhysicalTrace:
         for step in range(tick + 1, final + 1):
             reasons, contacts = self.frames[step]
             if first_contact is None and any(contacts):
+                partners = set().union(*contacts)
                 first_contact = {
                     "lead_ticks": step - tick,
-                    "partners": sorted(set().union(*contacts)),
+                    "partners": sorted({kind for kind, _, _ in partners}),
+                    "anatomy": _contact_anatomy(partners),
                 }
             streak = (streak + 1) * reasons.any(axis=1)
             if (streak >= LOSS_TICKS).any():
@@ -172,7 +185,10 @@ class _PhysicalTrace:
                     "onset_lead_ticks": onset - tick,
                     "confirmed_lead_ticks": step - tick,
                     "onset_reasons": np.asarray(LOSS_REASONS)[failure[index]].tolist(),
-                    "onset_contact_partners": sorted(onset_contacts[index]),
+                    "onset_contact_partners": sorted(
+                        {kind for kind, _, _ in onset_contacts[index]}
+                    ),
+                    "onset_contact_anatomy": _contact_anatomy(onset_contacts[index]),
                     "first_contact": first_contact,
                 }
         return receipt | {
@@ -195,7 +211,8 @@ def _score_queries(queries, limits, model, device):
                 continue
             decoded, margin = _open_clearance(query.commands, limits, position, frame, query.q[-1])
             occupied = score >= SLOT_THRESHOLD
-            risk = occupied & (margin <= 0)
+            risk = np.flatnonzero(occupied & (margin <= 0)).tolist()
+            eligible = 0 < int(occupied.sum()) < CUBE_COUNT
             yield (
                 query.tick,
                 {
@@ -212,7 +229,9 @@ def _score_queries(queries, limits, model, device):
                         round(1000 * x, 3) if np.isfinite(x) else None for x in margin
                     ],
                     "decoded_open_waypoints": decoded,
-                    "risk_slots": np.flatnonzero(risk).tolist(),
+                    "risk_slots": risk,
+                    "eligible_before_visually_full": eligible,
+                    "eligible_risk_slots": risk if eligible else [],
                 },
             )
 
@@ -270,8 +289,7 @@ def _evaluate(sim, row, start, rgb, staged, cubes, _vacancies, *, actor, model, 
     }
 
 
-def _summary(rows):
-    samples = [query for row in rows for query in row.get("queries", ())]
+def _query_summary(samples):
     strict = [q for q in samples if q["label"]["status"] in ("persistent_loss", "clean")]
     counts = Counter(
         (q["label"]["status"] == "persistent_loss", bool(q["risk_slots"])) for q in strict
@@ -282,7 +300,6 @@ def _summary(rows):
         if q["label"]["status"] == "persistent_loss" and q["label"]["slot"] in q["risk_slots"]
     )
     return {
-        "measured_open_queries": sum(row.get("measured_open_queries", 0) for row in rows),
         "eligible_clear_open_queries": len(samples),
         "label_status": dict(Counter(q["label"]["status"] for q in samples)),
         "query_confusion": {
@@ -300,6 +317,18 @@ def _summary(rows):
             for q in strict
         ),
         "matched_lost_slot_lead_ticks": leads,
+    }
+
+
+def _summary(rows):
+    samples = [query for row in rows for query in row.get("queries", ())]
+    early = [query for query in samples if query["eligible_before_visually_full"]]
+    return _query_summary(samples) | {
+        "measured_open_queries": sum(row.get("measured_open_queries", 0) for row in rows),
+        "visually_staged_counts": dict(
+            Counter(len(q["predicted_occupied_slots"]) for q in samples)
+        ),
+        "before_visually_full": _query_summary(early),
         "seed_families_with_scored_queries": len(
             {
                 row["seed"]
@@ -335,6 +364,7 @@ def main():
         "--cohort", nargs=2, type=Path, action="append", metavar=("CAPTURE", "SCORE")
     )
     sources.add_argument("--train-sources", nargs="+", type=Path)
+    sources.add_argument("--prepared-train-sources", nargs="+", type=Path)
     parser.add_argument("--q", required=True, type=Path)
     parser.add_argument("--staged-slots-checkpoint", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
@@ -378,13 +408,26 @@ def main():
                         )
                     )
         else:
-            groups, receipts = _sources(args.train_sources)
-            for manifest, row, trial in _select(
-                groups, args.train_per_stratum, args.selection_seed
-            ):
-                start, occupied, rgb = _origin(sim, manifest, row, trial)
+            if args.prepared_train_sources:
+                from prepared_q_held_source import prepared_sources, restore_prepared
+
+                selected, receipts = prepared_sources(
+                    args.prepared_train_sources, args.train_per_stratum, args.selection_seed
+                )
+                restore = restore_prepared
+            else:
+                groups, receipts = _sources(args.train_sources)
+                selected = _select(groups, args.train_per_stratum, args.selection_seed)
+                restore = _origin
+            for manifest, row, trial in selected:
+                start, occupied, rgb = restore(sim, manifest, row, trial)
                 bodies = tuple(sorted(set(range(CUBE_COUNT)) - set(occupied.values())))
                 seen.add(row["seed"])
+                stratum = (
+                    {"source_vacancy": row["desired_slot"], "source_face": row["target_face"]}
+                    if args.prepared_train_sources
+                    else {}
+                )
                 rows.append(
                     {
                         "seed": row["seed"],
@@ -393,6 +436,7 @@ def main():
                         "protected_staged": occupied,
                         "source_manifest": str(manifest),
                     }
+                    | stratum
                     | evaluate(row, start, rgb, occupied, bodies, ())
                 )
     write_json(
@@ -408,8 +452,9 @@ def main():
                 "per_stratum": args.train_per_stratum,
                 "selection_seed": args.selection_seed,
             }
-            if args.train_sources
+            if not args.cohort
             else None,
+            "prepared_train_sources": bool(args.prepared_train_sources),
             "requested_seed_families": len(seen),
             "cadence": CADENCE,
             "q_servo_cap": MAX_STEPS,
