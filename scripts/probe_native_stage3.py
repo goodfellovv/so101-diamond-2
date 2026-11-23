@@ -1,4 +1,4 @@
-"""Compare full strict ACT assembly continuations from exact native three-staged holds."""
+"""Compare full strict ACT assembly continuations from exact native held snapshots."""
 
 import argparse
 from collections import defaultdict
@@ -23,32 +23,52 @@ from so101_diamond.recovery import _integration, _restore
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import HOLD_STEPS, MAX_SEAM, DiamondSim
 
+FINAL_RELEASE_STEP = "verified_final_release_before_compression_step"
+FINAL_DISTURBANCE_STEP = "initial_staging_disturbance_before_release_or_compression_step"
+INITIAL_TRANSFER_STEP = "verified_initial_held_transfer_before_compression_step"
+INITIAL_DISTURBANCE_STEP = "initial_staging_disturbance_before_transfer_or_compression_step"
 
-class _StageThreeRollout(_MacroRollout):
-    verified_release_step = None
+
+class _HeldContinuationRollout(_MacroRollout):
+    transfer_step = None
+    transfer_slot = None
     disturbance_step = None
 
     def _step_success(self, assembly_succeeded):
         if (
             self.staged_cadence_step is None
-            and self.verified_release_step is None
+            and self.transfer_step is None
             and self.disturbance_step is None
         ):
             if self.placement_score.observe():
-                self.verified_release_step = self.steps
+                self.transfer_step = self.steps
+                self.transfer_slot = self.placement_score.slot
             elif self.placement_score.disturbed:
                 self.disturbance_step = self.steps
         return super()._step_success(assembly_succeeded)
 
+    def transfer_report(self, final_hold_only):
+        if final_hold_only:
+            return {
+                FINAL_RELEASE_STEP: self.transfer_step,
+                FINAL_DISTURBANCE_STEP: self.disturbance_step,
+            }
+        return {
+            INITIAL_TRANSFER_STEP: self.transfer_step,
+            "verified_initial_held_transfer_slot": self.transfer_slot,
+            INITIAL_DISTURBANCE_STEP: self.disturbance_step,
+            "initial_staging_retained_during_transfer_window": self.disturbance_step is None,
+        }
 
-def _run(sim, fixture, probe, row, actors, limit):
+
+def _run(sim, fixture, probe, row, actors, limit, *, final_hold_only=True):
     start = fixture.start
     _restore(sim, start)
     if not np.array_equal(_integration(sim), start.integration):
         raise RuntimeError(f"Inexact continuation restore on seed {row['seed']}")
     primary = actors["primary"]
     config = primary[0].config
-    rollout = _StageThreeRollout(
+    rollout = _HeldContinuationRollout(
         sim,
         row["seed"],
         row["group"],
@@ -103,28 +123,33 @@ def _run(sim, fixture, probe, row, actors, limit):
                 "first_late_state_sha256": first_late_state,
                 "staged_cadence_step": rollout.staged_cadence_step,
                 "staged_handoff": rollout.staged_handoff,
-                "verified_final_release_before_compression_step": rollout.verified_release_step,
-                "initial_staging_disturbance_before_release_or_compression_step": (
-                    rollout.disturbance_step
-                ),
+                **rollout.transfer_report(final_hold_only),
             }
 
 
-def _summarize(episodes):
+def _summarize(episodes, *, final_hold_only=True):
     scores = _scores(episodes)
+    transfer_key = FINAL_RELEASE_STEP if final_hold_only else INITIAL_TRANSFER_STEP
+    disturbance_key = FINAL_DISTURBANCE_STEP if final_hold_only else INITIAL_DISTURBANCE_STEP
+    transfer_count = (
+        "verified_final_releases_before_compression"
+        if final_hold_only
+        else "verified_initial_held_transfers_before_compression"
+    )
     for role, score in scores.items():
         rows = [episode[role] for episode in episodes]
         score.update(
             episodes_with_late_handoff=sum(row["late_assembly_handoffs"] > 0 for row in rows),
             episodes_with_compression=sum(row["staged_cadence_step"] is not None for row in rows),
-            verified_final_releases_before_compression=sum(
-                row["verified_final_release_before_compression_step"] is not None for row in rows
-            ),
-            initial_staging_disturbances=sum(
-                row["initial_staging_disturbance_before_release_or_compression_step"] is not None
-                for row in rows
-            ),
         )
+        score[transfer_count] = sum(row[transfer_key] is not None for row in rows)
+        score["initial_staging_disturbances"] = sum(
+            row[disturbance_key] is not None for row in rows
+        )
+        if not final_hold_only:
+            score["episodes_retaining_initial_staging_during_transfer_window"] = sum(
+                row["initial_staging_retained_during_transfer_window"] for row in rows
+            )
     return scores | dict(
         gains=sum(
             row["candidate"]["success"] and not row["baseline"]["success"] for row in episodes
@@ -144,6 +169,14 @@ def main():
     replacement = parser.add_mutually_exclusive_group(required=True)
     replacement.add_argument("--candidate-late", help="replace only B1 final-correction")
     replacement.add_argument("--candidate-primary", help="replace only Q on these held starts")
+    parser.add_argument(
+        "--staged-counts",
+        type=int,
+        nargs="+",
+        choices=range(1, CUBE_COUNT),
+        default=(CUBE_COUNT - 1,),
+        help="allowed counts of initially staged cubes (default: 3)",
+    )
     parser.add_argument("--split", choices=("validation", "train"), default="validation")
     parser.add_argument("--allow-incomplete-fixtures", action="store_true")
     parser.add_argument("--max-steps", type=int, default=PREFIX_STEPS)
@@ -161,8 +194,13 @@ def main():
             split=args.split,
         )
     )
-    if not cases or any(row["staged_cubes"] != CUBE_COUNT - 1 for _, row in cases):
-        parser.error("Supply native first-held fixtures with exactly three staged cubes")
+    staged_counts = tuple(sorted(set(args.staged_counts)))
+    final_hold_only = staged_counts == (CUBE_COUNT - 1,)
+    if not cases or any(
+        type(row.get("staged_cubes")) is not int or row["staged_cubes"] not in staged_counts
+        for _, row in cases
+    ):
+        parser.error(f"Each native first-held fixture must have a staged count in {staged_counts}")
 
     import torch
 
@@ -174,7 +212,8 @@ def main():
     _check_policy(policy, CADENCE[changed])
     _validate_staged_policy(actors["primary"][0], policy, label=f"candidate {changed}")
     candidate = actors | {changed: (policy, preprocess)}
-    rows, domains, cohorts = [], defaultdict(list), defaultdict(list)
+    rows = []
+    domains, cohorts, by_count = defaultdict(list), defaultdict(list), defaultdict(list)
     with DiamondSim() as sim, torch.inference_mode():
         for manifest, row in cases:
             fixture, probe = _restore_fixture(sim, manifest, row)
@@ -185,8 +224,12 @@ def main():
                 fixture=row,
                 manifest=str(manifest),
                 continuation_limit=limit,
-                baseline=_run(sim, fixture, probe, row, actors, limit),
-                candidate=_run(sim, fixture, probe, row, candidate, limit),
+                baseline=_run(
+                    sim, fixture, probe, row, actors, limit, final_hold_only=final_hold_only
+                ),
+                candidate=_run(
+                    sim, fixture, probe, row, candidate, limit, final_hold_only=final_hold_only
+                ),
             )
             if changed == "late" and (
                 episode["baseline"]["first_late_state_sha256"]
@@ -196,6 +239,7 @@ def main():
             rows.append(episode)
             domains[row["domain"]].append(episode)
             cohorts[row.get("release_regression", {}).get("outcome", "unfiltered")].append(episode)
+            by_count[row["staged_cubes"]].append(episode)
             print(
                 row["domain"],
                 row["seed"],
@@ -206,7 +250,11 @@ def main():
     write_json(
         args.report,
         dict(
-            objective="assembly_from_native_stage_three_hold",
+            objective=(
+                "assembly_from_native_stage_three_hold"
+                if final_hold_only
+                else "assembly_from_native_held_start"
+            ),
             official_score_eligible=False,
             split=args.split,
             baseline_bundle=str(bundle),
@@ -219,9 +267,35 @@ def main():
             max_goal_seam_m=MAX_SEAM,
             goal_hold_ticks=HOLD_STEPS,
             query_and_routing_restart_at_snapshot=True,
-            overall=_summarize(rows),
-            by_domain={key: _summarize(cases) for key, cases in domains.items()},
-            by_regression={key: _summarize(cases) for key, cases in cohorts.items()},
+            overall=_summarize(rows, final_hold_only=final_hold_only),
+            by_domain={
+                key: _summarize(items, final_hold_only=final_hold_only)
+                for key, items in domains.items()
+            },
+            by_regression={
+                key: _summarize(items, final_hold_only=final_hold_only)
+                for key, items in cohorts.items()
+            },
+            **(
+                {
+                    "staged_counts": staged_counts,
+                    "initial_transfer_window": {
+                        "stable_transfer_ticks": HOLD_STEPS,
+                        "ends_at_first": [
+                            "stable_transfer",
+                            "initial_staging_disturbance",
+                            "compression",
+                            "episode_end",
+                        ],
+                    },
+                    "by_initial_staged_count": {
+                        key: _summarize(items, final_hold_only=False)
+                        for key, items in by_count.items()
+                    },
+                }
+                if not final_hold_only
+                else {}
+            ),
             episodes=rows,
         ),
     )
