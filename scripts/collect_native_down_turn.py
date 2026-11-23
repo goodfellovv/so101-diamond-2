@@ -182,7 +182,7 @@ class _TurnWatch(macro_rollout._MacroRollout):
         return result
 
 
-def _native_prefixes(args, candidates):
+def _native_prefixes(args, candidates, *, watch=_TurnWatch, group="blue_down"):
     bundle = args.bundle.resolve()
     factory, _ = load_adjustment(
         args.carried_yaw_checkpoint,
@@ -194,7 +194,7 @@ def _native_prefixes(args, candidates):
     )
     pending = {}
 
-    class Watch(_TurnWatch):
+    class Watch(watch):
         witness_steps = args.witness_steps
         min_pinch_m = args.min_pinch_height_mm / 1000
         candidates = pending
@@ -203,7 +203,7 @@ def _native_prefixes(args, candidates):
         result = macro_rollout.evaluate_macro(
             str(bundle / "q"),
             args.device,
-            "blue_down",
+            group,
             candidates,
             3600,
             domain=args.domain,
