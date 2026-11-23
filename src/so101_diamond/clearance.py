@@ -34,6 +34,8 @@ def observable_features(
     motion_history: Tensor,
     proposal: Tensor,
     role: Tensor,
+    *,
+    probabilities: Tensor | None = None,
 ) -> Tensor:
     """Encode occupancy and command geometry from images and robot measurements."""
     origin = q.new_tensor(POSITION_ORIGIN_M)
@@ -46,7 +48,8 @@ def observable_features(
     fraction = ((offset * segment[:, None, :2]).sum(-1) / denominator).clamp(0, 1)
     distance = (offset - fraction[..., None] * segment[:, None, :2]).norm(dim=-1)
     height = pinch[:, 2:3] + fraction * segment[:, 2:3]
-    probabilities = observer(rgb, q).softmax(-1)
+    if probabilities is None:
+        probabilities = observer(rgb, q).softmax(-1)
     slot_features = torch.stack(
         (probabilities[..., 1:].sum(-1), probabilities[..., 2], distance / 0.040,
          (height - 2 * HALF_CUBE) / 0.030),

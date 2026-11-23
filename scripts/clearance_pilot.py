@@ -25,7 +25,9 @@ from so101_diamond.sim import FPS
 
 OPEN_JAW = 0.28
 LOW_HEIGHT_M = 0.055
+RELEASE_SETTLE_TICKS = 15
 RECENT_TICKS = 99
+STABLE_SLOT_CONFIDENCE = 0.75
 ROLES = {"q": 0, "late_assembly": 1}
 
 
@@ -71,7 +73,11 @@ def load_rollout(args):
             states = (rgb, q, self.history.observation(), self.motion_history.observe(),
                       proposal, np.asarray(role, dtype=np.float32))
             image, *inputs = [torch.as_tensor(value, device=args.device)[None] for value in states]
-            values = observable_features(observer, image.permute(0, 1, 4, 2, 3), *inputs)
+            image = image.permute(0, 1, 4, 2, 3)
+            probabilities = observer(image, inputs[0]).softmax(-1)
+            if (probabilities[0, :, 2] >= STABLE_SLOT_CONFIDENCE).sum().item() < 2:
+                return None
+            values = observable_features(observer, image, *inputs, probabilities=probabilities)
             logit, motion = head(values)
             return float(logit.sigmoid().item()), decode_action(motion)[0].cpu().numpy(), _digest(rgb)
 
@@ -79,7 +85,8 @@ def load_rollout(args):
             selected = self.tape[-1]["selected"]
             if (
                 self.clearance_event is not None or self.last_open_tick is None
-                or self.steps - self.last_open_tick > RECENT_TICKS or selected not in ROLES
+                or not RELEASE_SETTLE_TICKS <= self.steps - self.last_open_tick <= RECENT_TICKS
+                or selected not in ROLES
                 or self.history is None or self.motion_history is None
             ):
                 return super()._execute(prediction)
@@ -101,7 +108,11 @@ def load_rollout(args):
             ):
                 return super()._execute(prediction)
             self.clearance_counts["eligible"] += 1
-            risk, parameters, rgb_sha = self._score_clearance(prediction, q, ROLES[selected])
+            scored = self._score_clearance(prediction, q, ROLES[selected])
+            if scored is None:
+                self.clearance_counts["fewer_than_two_rgb_staged_slots"] += 1
+                return super()._execute(prediction)
+            risk, parameters, rgb_sha = scored
             if risk < RISK_THRESHOLD:
                 return super()._execute(prediction)
             height, speed, settle = parameters.tolist()
@@ -125,6 +136,7 @@ def load_rollout(args):
                 role=selected,
                 tick=self.steps,
                 macro=self.macros,
+                open_age_ticks=self.steps - self.last_open_tick,
                 risk=risk,
                 target_m=target.tolist(),
                 speed_m_s=speed,
@@ -166,6 +178,8 @@ def load_rollout(args):
     return ClearanceRollout, dict(
         mode=args.clearance_mode, checkpoint_sha256=_sha(args.clearance_checkpoint),
         staged_slots_sha256=metadata["staged_slots_sha256"], risk_threshold=RISK_THRESHOLD,
+        minimum_release_ticks=RELEASE_SETTLE_TICKS,
+        minimum_staged_slot_probability=STABLE_SLOT_CONFIDENCE,
     )
 
 
