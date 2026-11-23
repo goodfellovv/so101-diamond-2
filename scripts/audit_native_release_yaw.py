@@ -498,7 +498,7 @@ def _replay(sim, folder, row):
     return audit.report()
 
 
-def _rerun(args, rows, actor_receipts, *, rollout_class=AuditedQ):
+def _native_factory(args, actor_receipts):
     native = {
         role: args.bundle / role for role in ("q", "compression", "recovery", "final-correction")
     }
@@ -519,6 +519,10 @@ def _rerun(args, rows, actor_receipts, *, rollout_class=AuditedQ):
         staged_path=args.staged_slots_checkpoint,
         reroute_only=True,
     )
+    return factory
+
+
+def _native_wave(args, rows, factory, rollout_class):
     cohort = {row["seed"]: row for row in rows}
 
     class Watch(rollout_class):
@@ -530,30 +534,39 @@ def _rerun(args, rows, actor_receipts, *, rollout_class=AuditedQ):
             continue
         report = _run_b1(args, factory, None, None, rollout_class=Watch, probe_seeds=families)
         for actual in report["episodes"]:
-            row = cohort[actual["seed"]]
-            expected = row["q"]
-            pilot = actual["repair_pilot"]
-            audit = actual["release_yaw"]
-            keys = (
-                "success",
-                "steps",
-                "cubes_lifted",
-                "peak_cubes_in_staging_tolerance",
-                "peak_cubes_in_goal_tolerance",
-                "cubes_within_pose_tolerance",
-                "staged_cadence_step",
-            )
-            if (
-                _identity(row) != _identity(actual)
-                or audit["reset_sha256"] != expected["reset_integration_sha256"]
-                or pilot["queries"][0]["observation"] != expected["reset_observation_sha256"]
-                or pilot["actuator_sha256"] != expected["actuator_sha256"]
-                or any(actual.get(key) != expected[key] for key in keys)
-            ):
-                raise ValueError(f"Exact stock-Q receipt differs for {row['seed']}")
-            audit["actuator_sha256"] = pilot["actuator_sha256"]
-            audit["reset_observation_sha256"] = pilot["queries"][0]["observation"]
-            yield row, audit
+            yield cohort[actual["seed"]], actual
+
+
+NATIVE_METRICS = (
+    "success", "steps", "cubes_lifted", "peak_cubes_in_staging_tolerance",
+    "peak_cubes_in_goal_tolerance", "cubes_within_pose_tolerance", "staged_cadence_step",
+)
+
+
+def _verify_native(row, actual, reset_sha, *, exact_terminal=True):
+    expected = row["q"]
+    pilot = actual["repair_pilot"]
+    if (
+        _identity(row) != _identity(actual)
+        or reset_sha != expected["reset_integration_sha256"]
+        or pilot["queries"][0]["observation"] != expected["reset_observation_sha256"]
+        or (exact_terminal and (
+            pilot["actuator_sha256"] != expected["actuator_sha256"]
+            or any(actual.get(key) != expected[key] for key in NATIVE_METRICS)
+        ))
+    ):
+        raise ValueError(f"Exact stock-Q receipt differs for {row['seed']}")
+    return pilot
+
+
+def _rerun(args, rows, actor_receipts, *, rollout_class=AuditedQ):
+    factory = _native_factory(args, actor_receipts)
+    for row, actual in _native_wave(args, rows, factory, rollout_class):
+        audit = actual["release_yaw"]
+        pilot = _verify_native(row, actual, audit["reset_sha256"])
+        audit["actuator_sha256"] = pilot["actuator_sha256"]
+        audit["reset_observation_sha256"] = pilot["queries"][0]["observation"]
+        yield row, audit
 
 
 def _write(args, scored, source_report):
