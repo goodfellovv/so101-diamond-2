@@ -61,8 +61,12 @@ def _finish_recovery(rollout, certificate, reference, interval):
 
 
 def _compare(case, reference):
-    if case["boundary"] != reference["boundary"] or case["stock"] != reference["stock"]:
-        raise RuntimeError("The original exact learned B1 trajectory differs")
+    for field in ("boundary", "stock"):
+        # Progress uses tuples in memory and arrays in the archived JSON.
+        current = json.dumps(case[field], sort_keys=True)
+        archived = json.dumps(reference[field], sort_keys=True)
+        if current != archived:
+            raise RuntimeError(f"The original exact learned B1 {field} differs")
     original = reference["certificate"]["first_native_query"]
     newer = case["certificate"]["first_native_query"]
     for key in ("tick", "actuators_before", "observation"):
