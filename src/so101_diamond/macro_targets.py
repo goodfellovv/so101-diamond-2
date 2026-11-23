@@ -1,5 +1,6 @@
 """Index recorded actuator motions by their originating LeRobot frames."""
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,7 @@ from .waypoint_labels import TaskPhase
 MACRO_TARGET = "diamond.motion_macros"
 MACRO_COMMAND_MULTIPLIER = "diamond.motion_command_multiplier"
 MACRO_JOINT_TARGET = "diamond.motion_joint_target"
+MACRO_STAGING_APPROACH = "diamond.staging_approach"
 _ROLE_FOR_PHASE = {
     TaskPhase.IDLE: 0,
     TaskPhase.STAGE: 0,
@@ -33,6 +35,40 @@ _ROLE_FOR_PHASE = {
 }
 MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
+
+
+def _held_placement_starts(kind, episode, roles, targets, steps):
+    """Locate complete, confirmed held-placement motion sequences."""
+    starts = []
+    pattern = (0, 0, 1, 0, 1, 1)  # Carry, refine, descend, open, escape, retract.
+    if len(kind) < len(pattern):
+        return starts
+    windows = np.lib.stride_tricks.sliding_window_view(kind, len(pattern))
+    for first in np.flatnonzero((windows == pattern).all(axis=1)):
+        last = first + len(pattern) - 1
+        phase = roles[first : last + 1]
+        jaw = targets[first : first + 4, 2]
+        height_m = targets[first : first + 3, 10] * POSITION_SCALE_M
+        if (
+            episode[first] == episode[last]
+            and phase[0, 0] >= 0
+            and np.all(phase == (phase[0, 0], TaskPhase.PLACE))
+            and min(steps[first : first + 2]) >= 2
+            and abs(jaw[0] - jaw[1]) < 0.001
+            and jaw[3] >= 0.28
+            and jaw[3] - jaw[1] >= 0.06
+            and np.all(np.diff(height_m) < -0.005)
+        ):
+            starts.append(first)
+    return starts
+
+
+def _held_replan_boundaries(kind, episode, roles, targets, steps):
+    """Identify the teacher's closed-jaw refinements, descent, and opening."""
+    boundaries = np.zeros(len(kind), dtype=np.bool_)
+    for first in _held_placement_starts(kind, episode, roles, targets, steps):
+        boundaries[first + 1 : first + 4] = True
+    return boundaries
 
 
 class MacroTargets:
@@ -52,6 +88,8 @@ class MacroTargets:
         joint_fallback: bool = False,
         recovery_weight: float = 1.0,
         motion_phase_weights: list[float] | None = None,
+        held_replan_boundary_weight: float = 1.0,
+        track_goal_approaches: bool = False,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -134,6 +172,10 @@ class MacroTargets:
             raise ValueError("Placement yaw requires aligned active phase labels")
         if motion_phase_weights is not None and active_phases is None:
             raise ValueError("Motion phase weights require aligned active phase labels")
+        if held_replan_boundary_weight != 1 and (active_phases is None or not spatial):
+            raise ValueError("Held replan weighting requires aligned spatial PLACE labels")
+        if track_goal_approaches and (active_phases is None or not spatial):
+            raise ValueError("Goal anchor supervision requires aligned spatial PLACE labels")
         if active_phases is not None:
             if active_phases.shape != (len(self), 2):
                 raise ValueError("Motion supervision requires one active cube/phase pair per frame")
@@ -151,6 +193,26 @@ class MacroTargets:
             self.command_multipliers = np.asarray(motion_phase_weights, dtype=np.float32)[
                 roles[:, 1]
             ]
+        self.replan_boundaries = None
+        self.replan_weight = held_replan_boundary_weight
+        if held_replan_boundary_weight != 1:
+            self.replan_boundaries = _held_replan_boundaries(
+                kind, self.episode, roles, self.targets, steps
+            )
+            total = int(self.replan_boundaries.sum())
+            if not total:
+                raise ValueError("No traced held placement replan boundaries found")
+            logging.getLogger(__name__).info(
+                "Weighted %d exact held placement boundaries out of %d frames", total, len(self)
+            )
+        self.goal_approaches = None
+        if track_goal_approaches:
+            starts = _held_placement_starts(kind, self.episode, roles, self.targets, steps)
+            if not starts:
+                raise ValueError("No complete held-placement approaches found for goal anchors")
+            self.goal_approaches = np.zeros(n, dtype=np.bool_)
+            for first in starts:
+                self.goal_approaches[first : first + 2] = True
         if self.learned_query_boundaries:
             boundaries = np.ones(n, dtype=np.float32)
             boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (
@@ -176,10 +238,7 @@ class MacroTargets:
         target, _, _ = self.supervision(indices)
         return target
 
-    def supervision(
-        self, indices: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        frames = indices.numpy()
+    def _motion_rows(self, frames: np.ndarray):
         if np.any(frames < 0) or np.any(frames >= len(self)):
             raise ValueError("Motion supervision received an out-of-range frame index")
         current = np.searchsorted(self.stop, frames, side="right")
@@ -188,6 +247,17 @@ class MacroTargets:
         valid = (next_motion < len(self.targets)) & (
             self.episode[rows] == self.episode[current, None]
         )
+        return current, rows, valid
+
+    def goal_approach_targets(self, indices: torch.Tensor) -> torch.Tensor:
+        _, rows, valid = self._motion_rows(indices.numpy())
+        return torch.from_numpy(self.goal_approaches[rows] & valid)
+
+    def supervision(
+        self, indices: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        frames = indices.numpy()
+        current, rows, valid = self._motion_rows(frames)
         target = self.targets[rows]
         elapsed = frames - self.start[current]
         target[:, 0, 17] = np.log1p(np.maximum(0, self.steps[current] - elapsed))
@@ -199,7 +269,14 @@ class MacroTargets:
         weight = valid * self.discount * emphasis[:, None]
         multiplier = None
         if self.command_multipliers is not None:
-            multiplier = torch.from_numpy(np.where(valid, self.command_multipliers[rows], 0))
+            multiplier = np.where(valid, self.command_multipliers[rows], 0)
+        if self.replan_boundaries is not None:
+            if multiplier is None:
+                multiplier = valid.astype(np.float32)
+            exact_query = (elapsed == 0) & self.replan_boundaries[current]
+            multiplier[exact_query, 0] *= self.replan_weight
+        if multiplier is not None:
+            multiplier = torch.from_numpy(multiplier)
         joints = None
         if self.joint_targets is not None:
             joints = torch.from_numpy(np.where(valid[..., None], self.joint_targets[rows], 0))
