@@ -15,6 +15,7 @@ from so101_diamond.macro_rollout import (
 )
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
+from so101_diamond.stage_three import DEFAULT_TIMEOUT_TICKS
 
 
 class AssemblyReroute:
@@ -180,6 +181,22 @@ def evaluate(args):
     primary_override = getattr(args, "primary_checkpoint", None)
     candidate_primary = primary if primary_override is None else primary_override
     refresh = getattr(args, "refresh_after_redirect", False)
+    stage_three = {
+        key: getattr(args, key, None)
+        for key in (
+            "stage_three_checkpoint",
+            "stage_three_slots_checkpoint",
+            "stage_three_carried_checkpoint",
+        )
+    }
+    if any(path is not None for path in stage_three.values()):
+        cadence = getattr(args, "stage_three_motions_per_query", 3)
+        timeout = getattr(args, "stage_three_timeout_ticks", DEFAULT_TIMEOUT_TICKS)
+        if not all(stage_three.values()) or cadence < 1 or timeout < 1:
+            raise ValueError("Stage three requires all three checkpoints and positive limits")
+        stage_three.update(stage_three_motions_per_query=cadence, stage_three_timeout_ticks=timeout)
+    else:
+        stage_three = {}
     b1 = {
         "batch_size": 1,
         "objective": "assembly",
@@ -240,8 +257,11 @@ def evaluate(args):
                 factory, refresh_after_redirect=refresh
             ),
             **b1,
+            **stage_three,
         )
         counts[domain] = paired_counts(baseline, candidate, domain, requested)
+        if stage_three:
+            counts[domain]["stage_three_activations"] = candidate["stage_three"]["activation_count"]
         reports[domain] = {"baseline": baseline, "candidate": candidate}
     overall = {key: sum(counts[domain][key] for domain in domains) for key in counts[domains[0]]}
     return {
@@ -260,6 +280,7 @@ def evaluate(args):
             "refresh_after_redirect": refresh,
             "reroute_reset_jaw_rad": STAGED_RELEASE_MIN_JAW_RAD,
             **metadata,
+            **stage_three,
         },
         "domains": counts,
         "overall": overall,
@@ -271,6 +292,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path, help="directory containing the four fixed B1 actors")
     parser.add_argument("--primary-checkpoint", help="replace Q in the rerouting candidate only")
+    parser.add_argument("--stage-three-checkpoint", help="last held cube ACT for the candidate")
+    parser.add_argument("--stage-three-slots-checkpoint", help="stage-three RGB slot weights")
+    parser.add_argument("--stage-three-carried-checkpoint", help="stage-three RGB carried weights")
+    parser.add_argument("--stage-three-motions-per-query", type=int, default=3)
+    parser.add_argument("--stage-three-timeout-ticks", type=int, default=DEFAULT_TIMEOUT_TICKS)
     parser.add_argument("--carried-yaw-checkpoint", type=Path, required=True)
     parser.add_argument("--slot-feasibility-checkpoint", type=Path, required=True)
     parser.add_argument("--staged-slots-checkpoint", type=Path, required=True)

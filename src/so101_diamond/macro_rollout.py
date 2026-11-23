@@ -50,6 +50,7 @@ from .placement_routing import (
 from .placement_routing import estimated_cubes_staged as _estimated_cubes_staged
 from .scene import CUBE_COUNT, HALF_CUBE
 from .sim import ANGLE_TOLERANCE, FACE_NAMES, FPS, HOME, PLACEMENT_DOMAINS, DiamondSim
+from .stage_three import DEFAULT_TIMEOUT_TICKS, StageThreeRouting, load_stage_three_gate
 from .waypoint_labels import TaskPhase
 
 OBJECTIVE_STEP_LIMITS = {"assembly": 2400, "first-lift": 600, "compression": 900}
@@ -114,6 +115,10 @@ class _SpecialistTimeout(_SpecialistRefresh):
     """Refresh the observation at an assembly specialist's last servo tick."""
 
 
+class _StageThreeRefresh(_SpecialistRefresh):
+    """Return to B1 from the actually issued prefix of a last-cube command."""
+
+
 _PlacementTimeout = _SpecialistTimeout
 
 
@@ -157,6 +162,7 @@ class _MacroRollout(_Rollout):
     midpoint_staging_scores: dict[int, dict[str, int]] | None = None
     primary_adjustment = None
     adjust_primary = False
+    stage_three_routing: StageThreeRouting | None = None
 
     def __init__(
         self,
@@ -305,6 +311,13 @@ class _MacroRollout(_Rollout):
                 raise _SpecialistTimeout
             if lift.refresh_on_ascent(self._read_pinch()[2], self.sim.state[-1]):
                 raise _SpecialistRefresh
+        stage_three = self.stage_three_routing
+        if (
+            stage_three is not None
+            and stage_three.active
+            and stage_three.advance(self.steps, float(self.sim.state[-1]))
+        ):
+            raise _StageThreeRefresh
 
     def _step_success(self, assembly_succeeded: bool) -> bool:
         lifted = self.lift_score.observe(self.sim)
@@ -447,8 +460,8 @@ class _MacroRollout(_Rollout):
         before = self.steps
         try:
             self.controller.execute(recovery)
-        except _SpecialistRefresh:
-            if self.motion_history is not None:
+        except _SpecialistRefresh as refresh:
+            if self.motion_history is not None and not isinstance(refresh, _StageThreeRefresh):
                 elapsed = self.steps - before
                 actual = self.controller.forward_pose(self.last_command)
                 self.motion_history.append(
@@ -541,6 +554,7 @@ class _MacroRollout(_Rollout):
 
     def run_motion(self, prediction: np.ndarray) -> dict | None:
         self.macros += 1
+        before = self.steps
         try:
             try:
                 self._execute(prediction)
@@ -548,6 +562,27 @@ class _MacroRollout(_Rollout):
                 self.controller_failures += 1
                 self._record_recovery_motion(rejected=True)
                 self._send(self.last_command)
+            except _StageThreeRefresh:
+                self.controller.target = self.last_command.astype(float)
+                if self.motion_history is not None:
+                    # The next query sees only the prefix actually issued during this motion.
+                    elapsed = self.steps - before
+                    motion = decode_motion(
+                        prediction[:MOTION_OUTPUT_SIZE],
+                        self.sim.limits,
+                        self.limit - before,
+                        spatial=self.spatial,
+                    )
+                    if isinstance(motion, JointMove):
+                        actual = JointMove(self.last_command, elapsed, 0)
+                    else:
+                        position, frame, jaw = self.controller.forward_pose(self.last_command)
+                        if isinstance(motion, CartesianLine):
+                            actual = CartesianLine(position, frame, motion.speed, 0)
+                        else:
+                            actual = PoseMove(position, frame, jaw, elapsed, 0)
+                    self.motion_history.append(actual)
+                raise
             else:
                 self._record_recovery_motion(rejected=False)
         except _EpisodeDone as done:
@@ -783,6 +818,11 @@ def _predict_specialist(
     *,
     commands: np.ndarray | None = None,
 ) -> np.ndarray:
+    if getattr(rollout, "primary_adjustment", None) is not None:
+        rollout.adjust_primary = False
+    stage_three = rollout.stage_three_routing
+    if stage_three is not None and stage_three.actor is not specialist:
+        stage_three.finish(rollout.steps, "preempted")
     policy, preprocess = specialist
     rollout.staged_grasp_poses = None
     rollout.learned_query_boundaries = getattr(policy.config, "use_learned_query_boundaries", False)
@@ -811,6 +851,8 @@ def _predict_handoff(
 
 
 def _primary_chunk(rollout, primary, commands, estimate, count, *, compressing=False):
+    if rollout.stage_three_routing is not None:
+        rollout.stage_three_routing.finish(rollout.steps, "preempted")
     rollout.learned_query_boundaries = getattr(
         primary[0].config, "use_learned_query_boundaries", False
     )
@@ -1062,6 +1104,15 @@ def _predict_assembly_handoff(
                 rollout, observations, assembly_recovery, assembly_recovery_motions_per_query
             )
 
+    stage_three = rollout.stage_three_routing
+    if (
+        stage_three is not None
+        and not compression_ready
+        and stage_three.select(rollout.steps, observations[0])
+    ):
+        return _predict_specialist(
+            rollout, observations, stage_three.actor, stage_three.motions_per_query
+        )
     return _primary_chunk(
         rollout, primary, commands, estimate, motions_per_query, compressing=compression_ready
     )
@@ -1100,6 +1151,11 @@ def evaluate_macro(
     lift_calibrated_handoff: bool = False,
     late_assembly_checkpoint: str | None = None,
     late_assembly_motions_per_query: int = 3,
+    stage_three_checkpoint: str | None = None,
+    stage_three_slots_checkpoint: str | None = None,
+    stage_three_carried_checkpoint: str | None = None,
+    stage_three_motions_per_query: int = 3,
+    stage_three_timeout_ticks: int = DEFAULT_TIMEOUT_TICKS,
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
     assembly_recovery_before_first_stage: bool = False,
@@ -1132,6 +1188,19 @@ def evaluate_macro(
         objective != "assembly" or batch_size != 1 or assembly_recovery_checkpoint is None
     ):
         raise ValueError("Primary adjustment requires batch-one assembly with recovery routing")
+    stage_three_paths = (
+        stage_three_checkpoint, stage_three_slots_checkpoint, stage_three_carried_checkpoint
+    )
+    if any(path is not None for path in stage_three_paths) and (
+        not all(stage_three_paths)
+        or objective != "assembly"
+        or batch_size != 1
+        or stage_three_motions_per_query < 1
+        or stage_three_timeout_ticks < 1
+    ):
+        raise ValueError(
+            "Stage three requires all three checkpoints, assembly, batch size 1 and positive limits"
+        )
     staged_grasp_diagnostics = protect_staged_grasps or audit_staged_grasps
     if staged_grasp_diagnostics and objective != "assembly":
         raise ValueError("Staged grasp protection and audit require assembly")
@@ -1240,9 +1309,11 @@ def evaluate_macro(
     policy, preprocess, _ = _load_act(checkpoint, device)
     if not callable(getattr(policy, "predict_motion_chunk", None)):
         raise ValueError("Expected an ACT checkpoint with a motion head")
-    if (staged_motions_per_query is not None or staged_grasp_diagnostics) and not callable(
-        getattr(policy, "predict_motion_chunk_with_poses", None)
-    ):
+    if (
+        staged_motions_per_query is not None
+        or staged_grasp_diagnostics
+        or stage_three_checkpoint is not None
+    ) and not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
         raise ValueError("Staging options require RGB pose estimates from the motion policy")
     if getattr(policy.config, "use_pose_memory", False):
         raise ValueError("Variable-length motions require disabling fixed-cadence RGB pose memory")
@@ -1319,6 +1390,17 @@ def evaluate_macro(
         if late_assembly_motions_per_query > late_policy.config.chunk_size:
             raise ValueError("Late assembly cadence exceeds the checkpoint's chunk length")
         late_assembly = late_policy, late_preprocess
+    stage_three = None
+    stage_three_gate = None
+    if stage_three_checkpoint is not None:
+        stage_three_policy, stage_three_preprocess, _ = _load_act(stage_three_checkpoint, device)
+        _validate_staged_policy(policy, stage_three_policy, label="stage-three assembly")
+        if stage_three_motions_per_query > stage_three_policy.config.chunk_size:
+            raise ValueError("Stage-three assembly cadence exceeds the checkpoint's chunk length")
+        stage_three = stage_three_policy, stage_three_preprocess
+        stage_three_gate = load_stage_three_gate(
+            stage_three_slots_checkpoint, stage_three_carried_checkpoint, device
+        )
     assembly_recovery = None
     if assembly_recovery_checkpoint is not None:
         if not callable(getattr(policy, "predict_motion_chunk_with_poses", None)):
@@ -1358,6 +1440,7 @@ def evaluate_macro(
             second_turn,
             lift_recovery,
             late_assembly,
+            stage_three,
             assembly_recovery,
             midpoint_recovery,
         )
@@ -1402,6 +1485,13 @@ def evaluate_macro(
             )
         if late_assembly is not None:
             rollout.late_assembly_routing = LateAssemblyRouting()
+        if stage_three is not None:
+            rollout.stage_three_routing = StageThreeRouting(
+                stage_three,
+                stage_three_gate,
+                stage_three_motions_per_query,
+                stage_three_timeout_ticks,
+            )
         if assembly_recovery is not None:
             rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
                 stall_before_first_stage=assembly_recovery_before_first_stage
@@ -1430,6 +1520,7 @@ def evaluate_macro(
             turn,
             lift_recovery,
             late_assembly,
+            stage_three,
             assembly_recovery,
             midpoint_recovery,
         )
@@ -1522,6 +1613,8 @@ def evaluate_macro(
                     result["first_physics_lift_step"] = rollout.first_physics_lift_step
                 if rollout.late_assembly_routing is not None:
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
+                if rollout.stage_three_routing is not None:
+                    result["stage_three"] = rollout.stage_three_routing.report(rollout.steps)
                 if rollout.assembly_recovery_routing is not None:
                     result.update(rollout.assembly_recovery_routing.report(rollout.steps))
                 if rollout.midpoint_recovery_routing is not None:
@@ -1539,6 +1632,22 @@ def evaluate_macro(
             active = updated
 
     episodes = [by_seed[seed] for seed in candidates]
+    stage_three_report = {}
+    if stage_three is not None:
+        activations = [
+            {"seed": episode["seed"], "step": start["step"]}
+            for episode in episodes
+            if (start := episode["stage_three"]["first_activation"]) is not None
+        ]
+        stage_three_report["stage_three"] = {
+            "checkpoint": stage_three_checkpoint,
+            "slots_checkpoint": stage_three_slots_checkpoint,
+            "carried_checkpoint": stage_three_carried_checkpoint,
+            "motions_per_query": stage_three_motions_per_query,
+            "timeout_ticks": stage_three_timeout_ticks,
+            "activation_count": len(activations),
+            "activation_steps": activations,
+        }
     grasp_report = {}
     if staged_grasp_diagnostics:
         counts = {
@@ -1668,6 +1777,7 @@ def evaluate_macro(
         ),
         "recover_gripper": recover_gripper,
         **grasp_report,
+        **stage_three_report,
         **({"recover_upward_line": True} if recover_upward_line else {}),
         **(
             {
@@ -1758,6 +1868,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--late-assembly-checkpoint", help="ACT checkpoint for correcting the final staged cube"
     )
     parser.add_argument("--late-assembly-motions-per-query", type=int, default=3)
+    parser.add_argument("--stage-three-checkpoint", help="ACT specialist for the last held cube")
+    parser.add_argument("--stage-three-slots-checkpoint", help="RGB/q slot-state weights")
+    parser.add_argument("--stage-three-carried-checkpoint", help="RGB/q carried-cube weights")
+    parser.add_argument("--stage-three-motions-per-query", type=int, default=3)
+    parser.add_argument("--stage-three-timeout-ticks", type=int, default=DEFAULT_TIMEOUT_TICKS)
     parser.add_argument(
         "--assembly-recovery-checkpoint", help="ACT checkpoint for stalled or rejected assembly"
     )
@@ -1855,6 +1970,11 @@ def run_cli(args: argparse.Namespace) -> None:
         lift_calibrated_handoff=args.lift_calibrated_handoff,
         late_assembly_checkpoint=args.late_assembly_checkpoint,
         late_assembly_motions_per_query=args.late_assembly_motions_per_query,
+        stage_three_checkpoint=args.stage_three_checkpoint,
+        stage_three_slots_checkpoint=args.stage_three_slots_checkpoint,
+        stage_three_carried_checkpoint=args.stage_three_carried_checkpoint,
+        stage_three_motions_per_query=args.stage_three_motions_per_query,
+        stage_three_timeout_ticks=args.stage_three_timeout_ticks,
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
         assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
         assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
