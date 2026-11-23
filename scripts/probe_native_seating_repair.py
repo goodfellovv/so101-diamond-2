@@ -34,7 +34,7 @@ class _TrialStop(RuntimeError):
     pass
 
 
-class _RepairExpert(TracedExpert):
+class _GuardedRepair:
     def __init__(self, sim, cube, slot, occupied):
         super().__init__(sim)
         self.target = sim.data.ctrl[sim.actions].copy()
@@ -72,6 +72,10 @@ class _RepairExpert(TracedExpert):
             "stable_ticks": self.score.hold,
             "prior_staging_retained": not self.score.disturbed,
         }
+
+
+class _RepairExpert(_GuardedRepair, TracedExpert):
+    pass
 
 
 def _refusal(sample, physical):
