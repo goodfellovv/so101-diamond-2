@@ -17,6 +17,7 @@ from so101_diamond.expert import Expert, ExpertFailure
 from so101_diamond.held_placement_eval import _cube_contacts, _staging_disturbed
 from so101_diamond.learning import SPLIT_SIZE, SPLIT_START, _create_dataset, seeds
 from so101_diamond.macro_labels import _save
+from so101_diamond.motion import CartesianLine, JointMove, PoseMove
 from so101_diamond.motion_trace import MotionTracing
 from so101_diamond.partial_demo import PartialAssemblyExpert, staged_assignments
 from so101_diamond.placement_routing import STAGING_CENTERS
@@ -44,6 +45,7 @@ FAULT_MAX_AGE = 120
 PLACEMENT_RADIUS_M = 0.030
 OUTCOME = "spatial_dagger_recovery"
 VARIANT = "native_causal_loose_failure"
+FAULT_LABEL_VERSION = "executed_jaw_target_v1"
 
 
 @dataclass
@@ -98,8 +100,11 @@ class _FailureWatch(macro_rollout._MacroRollout):
         if len(detached) != 1:
             return
         cube = detached[0]
-        if self.last_command[-1] < JAW_RELEASE_RAD:
+        intent = self._detachment_intent()
+        if intent == "closed":
             self.fault = dict(kind="drop", step=self.steps, cube=cube)
+            return
+        if intent == "unknown":
             return
         vacant = [slot for slot in range(CUBE_COUNT) if slot not in dict(self.stable)]
         if vacant:
@@ -115,6 +120,10 @@ class _FailureWatch(macro_rollout._MacroRollout):
                     near_slot=vacant[nearest],
                     slot_distance_m=float(distances[nearest]),
                 )
+
+    def _detachment_intent(self):
+        # Legacy replay audits still use the archived per-tick label definition.
+        return "closed" if self.last_command[-1] < JAW_RELEASE_RAD else "open"
 
     def _step_success(self, assembly_succeeded):
         success = super()._step_success(assembly_succeeded)
@@ -208,6 +217,52 @@ class _FailureWatch(macro_rollout._MacroRollout):
         return result
 
 
+class _IntentAwareFailureWatch(_FailureWatch):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.requested_jaw = None
+        self.opening_ramp_exclusions = 0
+        self.unknown_target_exclusions = 0
+        self._execute_motion = self.controller.execute
+        self.controller.execute = self._track_executed_target
+
+    def _track_executed_target(self, motion, **options):
+        previous = self.requested_jaw
+        if isinstance(motion, JointMove):
+            self.requested_jaw = motion.target[-1]
+        elif isinstance(motion, PoseMove):
+            self.requested_jaw = motion.gripper
+        elif isinstance(motion, CartesianLine):
+            # A Cartesian line holds the jaw at its issued value.
+            self.requested_jaw = self.last_command[-1]
+        else:
+            self.requested_jaw = None
+        try:
+            return self._execute_motion(motion, **options)
+        finally:
+            self.requested_jaw = previous
+
+    def _detachment_intent(self):
+        if super()._detachment_intent() == "open":
+            return "open"
+        if self.requested_jaw is None:
+            self.unknown_target_exclusions += 1
+            return "unknown"
+        if self.requested_jaw >= JAW_RELEASE_RAD:
+            self.opening_ramp_exclusions += 1
+            return "open"
+        return "closed"
+
+    def run_predictions(self, predictions):
+        result = super().run_predictions(predictions)
+        if result is not None:
+            result["causal_recovery"].update(
+                opening_ramp_exclusions=self.opening_ramp_exclusions,
+                unknown_target_exclusions=self.unknown_target_exclusions,
+            )
+        return result
+
+
 class _PreserveStaging(MotionTracing, WaypointTracing):
     """Use the issued control and guard original placements until compression."""
 
@@ -257,7 +312,9 @@ def collect(args):
     offset = offsets[args.domain] if args.seed_offset is None else args.seed_offset
     candidates = seeds(args.split, offset, args.max_attempts)
     started = perf_counter()
-    pending, trials = _native_prefixes(args, candidates, watch=_FailureWatch, group="mixed")
+    pending, trials = _native_prefixes(
+        args, candidates, watch=_IntentAwareFailureWatch, group="mixed"
+    )
     native_seconds = perf_counter() - started
     episodes, quotas, available, attempted, rejected = (
         [],
@@ -355,6 +412,11 @@ def collect(args):
         {
             "outcome": OUTCOME,
             "variant": VARIANT,
+            "fault_label_version": FAULT_LABEL_VERSION,
+            "drop_exclusions_before_witness": {
+                key: sum(trial["causal_recovery"][key] for trial in trials)
+                for key in ("opening_ramp_exclusions", "unknown_target_exclusions")
+            },
             "split": args.split,
             "domain": args.domain,
             "fixtures_only": True,
