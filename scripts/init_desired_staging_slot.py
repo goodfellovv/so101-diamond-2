@@ -1,0 +1,52 @@
+"""Copy a spatial ACT checkpoint and add a zero-initialized goal-slot embedding."""
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+from so101_diamond.scene import CUBE_COUNT
+
+SLOT_EMBEDDING = "desired_staging_slot_embedding.weight"
+GEOMETRY_PROJECTION = "model.encoder_env_state_input_proj.weight"
+
+
+def initialize(source: Path, target: Path) -> None:
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    source, target = source.resolve(), target.resolve()
+    if target.is_relative_to(source):
+        raise ValueError("The warm checkpoint must be outside its source")
+    config = json.loads((source / "config.json").read_text())
+    if (
+        config.get("type") != "diamond_act"
+        or not config.get("use_spatial_motions")
+        or config.get("use_desired_staging_slot")
+    ):
+        raise ValueError("Expected a spatial Diamond ACT without desired-slot conditioning")
+    weights = source / "model.safetensors"
+    with safe_open(weights, framework="pt", device="cpu") as model:
+        metadata = model.metadata()
+        tensors = {key: model.get_tensor(key) for key in model.keys()}
+
+    projection = tensors[GEOMETRY_PROJECTION]
+    if SLOT_EMBEDDING in tensors or projection.ndim != 2 or projection.shape[1] < 1:
+        raise ValueError("Unexpected spatial ACT geometry projection")
+    tensors[SLOT_EMBEDDING] = projection.new_zeros((CUBE_COUNT, projection.shape[1]))
+    config["use_desired_staging_slot"] = True
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(weights.name))
+    (target / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+    save_file(tensors, target / weights.name, metadata=metadata)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("target", type=Path)
+    args = parser.parse_args()
+    initialize(args.source, args.target)
+
+
+if __name__ == "__main__":
+    main()

@@ -34,12 +34,15 @@ class DiamondACTConfig(ACTConfig):
     use_motion_macros: bool = False
     use_motion_history: bool = False
     use_spatial_motions: bool = False
+    use_desired_staging_slot: bool = False
+    desired_staging_slot_path: str | None = None
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
     use_held_placement_anchors: bool = False
     use_held_placement_yaw_anchor: bool = False
     held_placement_yaw_from_endpoint: bool = False
+    use_world_cardinal_placement_yaw: bool = False
     use_learned_query_boundaries: bool = False
     use_grasp_frame_anchor: bool = False
     use_turn_frame_anchor: bool = False
@@ -48,6 +51,7 @@ class DiamondACTConfig(ACTConfig):
     motion_labels_path: str | None = None
     recovery_macro_weight: float = 1.0
     motion_phase_weights: list[float] | None = None
+    held_replan_boundary_weight: float = 1.0
     use_pose_memory: bool = False
     pose_memory_path: str | None = None
 
@@ -107,6 +111,12 @@ class DiamondACTConfig(ACTConfig):
 
         if self.use_spatial_motions and not self.use_motion_macros:
             raise ValueError("Spatial motions require a motion chunk policy")
+        if self.use_desired_staging_slot and not self.use_spatial_motions:
+            raise ValueError("A desired staging slot requires spatial motions")
+        if self.desired_staging_slot_path and (
+            not self.use_desired_staging_slot or not self.motion_labels_path
+        ):
+            raise ValueError("Desired slot labels require slot conditioning and motion labels")
         if self.use_joint_target_head and not self.use_spatial_motions:
             raise ValueError("Joint target fallback requires spatial motions")
         if self.use_goal_geometry and not self.use_spatial_motions:
@@ -119,6 +129,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Placement yaw requires held placement anchors")
         if self.held_placement_yaw_from_endpoint and not self.use_held_placement_yaw_anchor:
             raise ValueError("Endpoint placement yaw requires a held placement yaw anchor")
+        if self.use_world_cardinal_placement_yaw and (
+            not self.use_spatial_motions or self.use_held_placement_yaw_anchor
+        ):
+            raise ValueError("World cardinal yaw needs spatial motions without held-relative yaw")
         if self.use_learned_query_boundaries and not self.use_spatial_motions:
             raise ValueError("Learned query boundaries require spatial motions")
         if self.use_grasp_frame_anchor and not self.use_spatial_motions:
@@ -135,6 +149,10 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("motion_labels_path requires use_motion_macros")
         if not 0 < self.recovery_macro_weight < math.inf:
             raise ValueError("Recovery motion weight must be positive and finite")
+        if not 1 <= self.held_replan_boundary_weight < math.inf:
+            raise ValueError("Held replan boundary weight must be finite and at least one")
+        if self.held_replan_boundary_weight != 1 and not self.use_spatial_motions:
+            raise ValueError("Held replan boundary weighting requires spatial motions")
         if self.motion_phase_weights is not None:
             if not self.use_motion_macros:
                 raise ValueError("motion_phase_weights requires use_motion_macros")
