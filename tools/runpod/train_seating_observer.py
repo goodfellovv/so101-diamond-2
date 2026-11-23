@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from record_training import write_json
 from safetensors import safe_open
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 from so101_diamond.scene import CUBE_COUNT, JOINTS
@@ -242,16 +242,27 @@ def run_epoch(model, loader, device, optimizer=None):
 
 def train(args):
     (train_rows, valid_rows), seeds, visibility_trained = datasets(args.samples, training=True)
-    args.out.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(args.seed)
     model = SeatingObserver().to(args.device)
+    warm_seeds = set()
+    if args.warm is not None:
+        with safe_open(args.warm, framework="pt", device="cpu") as checkpoint:
+            warm_metadata = checkpoint.metadata() or {}
+        if warm_metadata.get("format") != FORMAT:
+            raise ValueError("Unsupported warm seating observer checkpoint")
+        warm_seeds = set(json.loads(warm_metadata["train_seeds"]))
+        if warm_seeds.intersection(seeds[1]):
+            raise ValueError("Validation overlaps with scenes used by the warm model")
+        model.load_state_dict(load_file(args.warm), strict=True)
+        visibility_trained |= json.loads(warm_metadata["visibility_trained"])
+    args.out.mkdir(parents=True, exist_ok=False)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     generator = torch.Generator().manual_seed(args.seed)
     training = DataLoader(train_rows, batch_size=args.batch_size, shuffle=True, generator=generator)
     validation = DataLoader(valid_rows, batch_size=args.batch_size)
     metadata = {
         "format": FORMAT,
-        "train_seeds": json.dumps(seeds[0]),
+        "train_seeds": json.dumps(sorted(warm_seeds.union(seeds[0]))),
         "validation_seeds": json.dumps(seeds[1]),
         "visibility_trained": json.dumps(visibility_trained),
     }
@@ -259,6 +270,7 @@ def train(args):
         "train_seeds": seeds[0],
         "validation_seeds": seeds[1],
         "samples": [str(path.resolve()) for path in args.samples],
+        "warm_checkpoint": str(args.warm.resolve()) if args.warm else None,
     }
     train_log, val_log, best = [], [], math.inf
     for epoch in range(1, args.epochs + 1):
@@ -335,6 +347,7 @@ def main():
     fit.add_argument("--epochs", type=int, default=12)
     fit.add_argument("--seed", type=int, default=2026)
     fit.add_argument("--lr", type=float, default=3e-4)
+    fit.add_argument("--warm", type=Path)
     score.add_argument("--checkpoint", type=Path, required=True)
     score.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
