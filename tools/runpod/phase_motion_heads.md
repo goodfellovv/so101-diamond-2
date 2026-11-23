@@ -6,7 +6,7 @@ Use the existing 435-episode corpus to test the readout with the exact corpus al
 
 ## Preflight and fit
 
-Run from the existing `/workspace/so101-diamond` worker. `src` must point to an isolated tree based on `0f1ad3a` with the two new Python files. Use the existing budget watchdog and serial training lock. The commands assume an unused run directory and LeRobot 0.7.0.
+Run from the existing `/workspace/so101-diamond` worker. `src` must point to an isolated tree based on `0f1ad3a` with the phase-motion initializer, trainer and updated `record_training.py`. Use the existing budget watchdog and serial training lock. The commands assume an unused run directory and LeRobot 0.7.0.
 
 ```bash
 set -euo pipefail
@@ -90,9 +90,9 @@ flock "$root/transport/.serial-act-train.lock" "$py" \
     2>&1 | tee "$run/train.log"
 ```
 
-The initializer checks every copied row and FP32 affine equivalence. It also runs both loaded policies on the same first video frame, saved joint history and exact executed-motion prehistory. Compare commands including joint targets, inferred poses and phase logits at `rtol=1e-5`, `atol=2e-6` before fitting. The report `phase-motion-checkpoints.json` verifies frozen Q tensors, frozen auxiliary rows, and the native optimizer state on both saves. Only train on the `warm` checkpoint with a fresh optimizer. Each `deployment_model` uses the exact original Q processors and config with the phase-readout flag enabled. Saved `pretrained_model` and `training_state` provide native resume.
+The initializer checks every copied row and FP32 affine equivalence. It also runs both loaded policies on the same first video frame, saved joint history and exact executed-motion prehistory. Compare commands including joint targets, inferred poses and phase logits at `rtol=1e-5`, `atol=2e-6` before fitting. The report `phase-motion-checkpoints.json` verifies frozen Q tensors, frozen auxiliary rows, and the native optimizer state on both saves. The shared recorder writes `loss.json` at the configured 100-step interval and lists verified saves in `checkpoints.json`. Only train on the `warm` checkpoint with a fresh optimizer. Each `deployment_model` uses the exact original Q processors and config with the phase-readout flag enabled. Saved `pretrained_model` and `training_state` provide native resume.
 
-To continue an interrupted 12k run from its verified 6k save, reuse the same source, data hashes and environment. Use the native training checkpoint path and the same wrapped optimizer.
+To continue an interrupted 12k run from its verified 6k save, reuse the same source, data hashes and environment. Use the native training checkpoint path and the same wrapped optimizer. The recorder keeps the existing records through the verified checkpoint and records subsequent steps again as they are executed.
 
 ```bash
 flock "$root/transport/.serial-act-train.lock" "$py" \

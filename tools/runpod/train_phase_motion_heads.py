@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from init_phase_motion_heads import HEAD_KEYS, WEIGHTS, expand_rows, publish_model, row_layout
+from record_training import main as record_training
 from record_training import write_json
 
 
@@ -202,7 +203,7 @@ def train(run, reference, flags, resume):
         patch.object(lerobot_train, "make_optimizer_and_scheduler", optimizer),
         patch.object(lerobot_train, "update_last_checkpoint", checkpoint_ready),
     ):
-        lerobot_train.main()
+        record_training(run, resume_from=resume)
     if not report["checkpoints"]:
         raise RuntimeError("Training ended without a verified phase-head checkpoint")
 
