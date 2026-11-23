@@ -174,6 +174,7 @@ class _PilotRollout(macro._MacroRollout):
         self.compression_pending = None
         self.held_arm = None
         self.hold_checks = []
+        self.first_staged_grasp = None
         self.partial_macros = self.repair_rejections = self.dry_queries = 0
         self.repeated_controls = 0
         if self.gate is not None:
@@ -491,6 +492,18 @@ class _PilotRollout(macro._MacroRollout):
             return super()._record_recovery_motion(rejected=rejected)
         self.repair_rejections += int(rejected)
 
+    def _staged_grasp_veto(self, motion):
+        veto = super()._staged_grasp_veto(motion)
+        if self.first_staged_grasp is None and self.first_staged_grasp_candidate is not None:
+            self.first_staged_grasp = {
+                "tick": self.steps,
+                "actuators_before": self.controls.hexdigest(),
+                "query_index": len(self.tape) - 1,
+                "query": self.tape[-1],
+                "veto": veto,
+            }
+        return veto
+
     def run_predictions(self, predictions):
         result = super().run_predictions(predictions)
         if result is not None:
@@ -510,6 +523,8 @@ class _PilotRollout(macro._MacroRollout):
                 "hold_checks": self.hold_checks,
                 "hold_counts": dict(Counter(row["status"] for row in self.hold_checks)),
             }
+            if self.first_staged_grasp is not None:
+                result["repair_pilot"]["first_staged_grasp"] = self.first_staged_grasp
         return result
 
 
@@ -673,7 +688,8 @@ def _run_b1(args, factory, gate, repair):
             assembly_recovery_before_first_stage=True,
             late_assembly_checkpoint=str(bundle / "final-correction"),
             late_assembly_motions_per_query=3,
-            audit_staged_grasps=args.audit_staged_grasps,
+            protect_staged_grasps=args.protect_staged_grasps,
+            audit_staged_grasps=args.audit_staged_grasps or args.protect_staged_grasps,
             primary_adjustment_factory=lambda: AssemblyReroute(
                 factory, refresh_after_redirect=True
             ),
@@ -749,6 +765,47 @@ def _verify_prefix(stock, tested, marker, dispatch, actor, seed):
         raise ValueError(f"Intervention changed the native prefix at seed {seed}")
 
 
+def _verify_staged_grasp_prefix(original, branch):
+    stock, tested = (episode["repair_pilot"] for episode in (original, branch))
+    receipt = tested["first_staged_grasp"]
+    index = receipt["query_index"]
+    query = receipt["query"]
+    if (
+        not receipt["veto"]
+        or not 0 <= index < min(len(stock["queries"]), len(tested["queries"]))
+        or query != tested["queries"][index]
+        or query["selected"] != "q"
+        or query["tick"] > receipt["tick"]
+        or receipt["tick"] != branch["first_staged_grasp_candidate_step"]
+        or receipt["tick"] != original["first_staged_grasp_candidate_step"]
+        or stock["queries"][: index + 1] != tested["queries"][: index + 1]
+    ):
+        raise ValueError(
+            f"Staged-grasp veto changed the native query prefix at seed {original['seed']}"
+        )
+    shadow = stock.get("first_staged_grasp")
+    if shadow is not None:
+        matches = shadow == dict(receipt, veto=False)
+    else:
+        # The original shadow receipts hashed controls only at ACT query boundaries.
+        digest = next(
+            (
+                row["actuators_before"]
+                for row in stock["queries"][index:]
+                if row["tick"] == receipt["tick"]
+            ),
+            None,
+        )
+        if digest is None:
+            return "query_boundary_only"
+        matches = digest == receipt["actuators_before"]
+    if not matches:
+        raise ValueError(
+            f"Staged-grasp veto changed the native actuator prefix at seed {original['seed']}"
+        )
+    return "exact_pre_veto"
+
+
 def _verify(reference, candidate):
     before, after = (json.loads(path.read_text()) for path in (reference, candidate))
     config = (
@@ -790,10 +847,22 @@ def _verify(reference, candidate):
     gained = lost = activated = baseline_successes = successes = 0
     compressed = shadow = arms = 0
     grasp_audit = after.get("staged_grasps")
+    grasp_protection = grasp_audit is not None and grasp_audit["protection"]
     if grasp_audit is not None and (
-        not grasp_audit["audit"] or grasp_audit["protection"] or grasp_audit["vetoes"]
+        not grasp_audit["audit"] or (grasp_audit["vetoes"] and not grasp_protection)
     ):
-        raise ValueError("Expected observational staged-grasp counts without vetoes")
+        raise ValueError("Expected staged-grasp audit counts for the selected mode")
+    if grasp_protection:
+        reference_audit = before.get("staged_grasps") or {}
+        if (
+            after["mode"] != "off"
+            or after.get("stock_compression", "off") != "off"
+            or not reference_audit.get("audit")
+            or reference_audit["protection"]
+            or reference_audit["vetoes"]
+        ):
+            raise ValueError("Staged-grasp protection requires a matched shadow-only reference")
+    grasp_prefixes = Counter()
     diagnostic_keys = {"repair_pilot", "staged_grasps", "first_staged_grasp_candidate_step"}
     hold_checks = Counter()
     coverage = {
@@ -843,7 +912,19 @@ def _verify(reference, candidate):
             if after["mode"] != "active" or not 0 <= entry["repair_ticks"] <= limit:
                 raise ValueError(f"Illegal repair at seed {original['seed']}")
             activated += 1
-        if not compression_pair and entry is not None:
+        vetoes = branch.get("staged_grasps", {}).get("vetoes", 0)
+        if grasp_protection and (
+            vetoes != branch["staged_grasps"]["rgb_candidates"]
+            or bool(vetoes) != bool(original["staged_grasps"]["rgb_candidates"])
+        ):
+            raise ValueError(
+                f"Staged-grasp protection differs at the first candidate at seed {original['seed']}"
+            )
+        if vetoes:
+            if not grasp_protection or entry is not None or latch is not None:
+                raise ValueError(f"Unexpected staged-grasp veto at seed {original['seed']}")
+            grasp_prefixes[_verify_staged_grasp_prefix(original, branch)] += 1
+        elif not compression_pair and entry is not None:
             _verify_prefix(stock, tested, entry, "repair", "repair", original["seed"])
         elif latch is not None:
             _verify_prefix(stock, tested, latch, "observed_compression", "staged", original["seed"])
@@ -871,6 +952,7 @@ def _verify(reference, candidate):
                 "gains": gained,
                 "losses": lost,
                 **({"staged_grasps": grasp_audit} if grasp_audit is not None else {}),
+                **({"staged_grasp_prefixes": dict(grasp_prefixes)} if grasp_protection else {}),
                 **({"stage_three_coverage": coverage} if stage_three else {}),
                 **(
                     {"held_arms": arms, "hold_counts": dict(hold_checks)}
@@ -894,6 +976,7 @@ def main():
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--audit-staged-grasps", action="store_true")
+    evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -925,6 +1008,8 @@ def main():
             args.mode != "off" or args.seating_checkpoint is None
         ):
             parser.error("Stock compression requires --mode off and the fixed seating observer")
+        if args.protect_staged_grasps and (args.mode != "off" or args.stock_compression != "off"):
+            parser.error("Staged-grasp protection requires --mode off and --stock-compression off")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
