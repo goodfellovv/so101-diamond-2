@@ -362,7 +362,7 @@ class LiftRecoveryRouting(_TimedRouting):
 @dataclass
 class AssemblyRecoveryRouting(_TimedRouting):
     name = "assembly_recovery"
-    tick_limit = ASSEMBLY_RECOVERY_TICK_LIMIT
+    tick_limit: int = field(default=ASSEMBLY_RECOVERY_TICK_LIMIT, kw_only=True)
     peak_staged: int = 0
     last_progress_at: int = 0
     rejection_streak: int = 0

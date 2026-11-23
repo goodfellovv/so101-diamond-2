@@ -34,6 +34,7 @@ from .motion_context import (
 )
 from .placement_routing import (
     ASSEMBLY_RECOVERY_STALL_TICKS,
+    ASSEMBLY_RECOVERY_TICK_LIMIT,
     MIDPOINT_CONFIRM_MAX_GAP_TICKS,
     MIDPOINT_RECOVERY_TICK_LIMIT,
     STAGED_YAW_TOLERANCE_DEG,
@@ -1139,6 +1140,7 @@ def evaluate_macro(
     assembly_recovery_checkpoint: str | None = None,
     assembly_recovery_motions_per_query: int = 3,
     assembly_recovery_before_first_stage: bool = False,
+    assembly_recovery_ticks: int | None = None,
     midpoint_recovery_checkpoint: str | None = None,
     midpoint_recovery_motions_per_query: int = 1,
     midpoint_confirm_gap_ticks: int = 0,
@@ -1231,6 +1233,10 @@ def evaluate_macro(
         raise ValueError("Calibrated lift handoff requires a held classifier")
     if assembly_recovery_before_first_stage and assembly_recovery_checkpoint is None:
         raise ValueError("Early stall recovery requires an assembly-recovery checkpoint")
+    if assembly_recovery_ticks is not None and (
+        assembly_recovery_checkpoint is None or assembly_recovery_ticks < 1
+    ):
+        raise ValueError("Assembly recovery tick limit must be positive and requires a checkpoint")
     if assembly_recovery_checkpoint is not None and (
         objective != "assembly" or batch_size != 1 or assembly_recovery_motions_per_query < 1
     ):
@@ -1440,7 +1446,8 @@ def evaluate_macro(
             rollout.late_assembly_routing = LateAssemblyRouting()
         if assembly_recovery is not None:
             rollout.assembly_recovery_routing = AssemblyRecoveryRouting(
-                stall_before_first_stage=assembly_recovery_before_first_stage
+                stall_before_first_stage=assembly_recovery_before_first_stage,
+                tick_limit=assembly_recovery_ticks or ASSEMBLY_RECOVERY_TICK_LIMIT,
             )
         if midpoint_recovery is not None:
             rollout.midpoint_recovery_routing = MidpointRecoveryRouting(
@@ -1568,7 +1575,17 @@ def evaluate_macro(
                 if rollout.late_assembly_routing is not None:
                     result.update(rollout.late_assembly_routing.report(rollout.steps))
                 if rollout.assembly_recovery_routing is not None:
-                    result.update(rollout.assembly_recovery_routing.report(rollout.steps))
+                    recovery_report = rollout.assembly_recovery_routing.report(rollout.steps)
+                    if (
+                        assembly_recovery_ticks is not None
+                        or assembly_recovery_motions_per_query != 3
+                    ):
+                        tick_limit = rollout.assembly_recovery_routing.tick_limit
+                        for interval in recovery_report["assembly_recovery_intervals"]:
+                            duration = interval["end_step"] - interval["start_step"]
+                            interval["duration_ticks"] = duration
+                            interval["timeout_overshoot_ticks"] = max(0, duration - tick_limit)
+                    result.update(recovery_report)
                 if rollout.midpoint_recovery_routing is not None:
                     result.update(rollout.midpoint_recovery_report())
                 if rollout.primary_adjustment is not None:
@@ -1683,6 +1700,11 @@ def evaluate_macro(
                 "assembly_recovery_motions_per_query": assembly_recovery_motions_per_query,
             }
             if assembly_recovery_checkpoint is not None
+            else {}
+        ),
+        **(
+            {"assembly_recovery_ticks": assembly_recovery_ticks}
+            if assembly_recovery_ticks is not None
             else {}
         ),
         **(
@@ -1810,6 +1832,11 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--assembly-recovery-motions-per-query", type=int, default=3)
     parser.add_argument(
+        "--assembly-recovery-ticks",
+        type=int,
+        help="maximum servo ticks per assembly-recovery intervention (default: 800)",
+    )
+    parser.add_argument(
         "--midpoint-recovery-checkpoint",
         help="ACT checkpoint for a stalled assembly with one or two released cubes",
     )
@@ -1905,6 +1932,7 @@ def run_cli(args: argparse.Namespace) -> None:
         assembly_recovery_checkpoint=args.assembly_recovery_checkpoint,
         assembly_recovery_motions_per_query=args.assembly_recovery_motions_per_query,
         assembly_recovery_before_first_stage=args.assembly_recovery_before_first_stage,
+        assembly_recovery_ticks=args.assembly_recovery_ticks,
         midpoint_recovery_checkpoint=args.midpoint_recovery_checkpoint,
         midpoint_recovery_motions_per_query=args.midpoint_recovery_motions_per_query,
         midpoint_confirm_gap_ticks=args.midpoint_confirm_gap_ticks,

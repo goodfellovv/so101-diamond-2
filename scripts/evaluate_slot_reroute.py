@@ -25,7 +25,14 @@ from so101_diamond.macro_rollout import (
 )
 from so101_diamond.motion import PoseMove
 from so101_diamond.motion_context import DESIRED_STAGING_SLOT, MOTION_OUTPUT_SIZE
-from so101_diamond.placement_routing import STAGING_CENTERS, PlacementRouting
+from so101_diamond.placement_routing import (
+    ASSEMBLY_RECOVERY_REJECTIONS,
+    ASSEMBLY_RECOVERY_STALL_TICKS,
+    ASSEMBLY_RECOVERY_TICK_LIMIT,
+    SPECIALIST_RETRY_DELAY,
+    STAGING_CENTERS,
+    PlacementRouting,
+)
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 
@@ -892,6 +899,10 @@ def evaluate(args):
     primary = str(bundle / "q")
     refresh = getattr(args, "refresh_after_redirect", False)
     candidate_only = getattr(args, "candidate_only", False)
+    recovery_cadence = getattr(args, "assembly_recovery_cadence", None)
+    recovery_ticks = getattr(args, "assembly_recovery_ticks", None)
+    if any(value is not None and value < 1 for value in (recovery_cadence, recovery_ticks)):
+        raise ValueError("Assembly recovery cadence and tick limit must be positive")
     if candidate_only and args.baseline_dir is not None:
         raise ValueError("Candidate-only and cached stock baseline reports are mutually exclusive")
     explicit_path = getattr(args, "explicit_slot_checkpoint", None)
@@ -948,11 +959,13 @@ def evaluate(args):
         "recover_gripper": True,
         "recover_upward_line": True,
         "assembly_recovery_checkpoint": str(bundle / "recovery"),
-        "assembly_recovery_motions_per_query": 3,
+        "assembly_recovery_motions_per_query": recovery_cadence or 3,
         "assembly_recovery_before_first_stage": True,
         "late_assembly_checkpoint": str(bundle / "final-correction"),
         "late_assembly_motions_per_query": 3,
     }
+    if recovery_ticks is not None:
+        b1["assembly_recovery_ticks"] = recovery_ticks
     offsets = {"grid": args.grid_offset, "continuous": args.continuous_offset}
     domains = PLACEMENT_DOMAINS if args.domain == "both" else (args.domain,)
     requests = {
@@ -996,6 +1009,16 @@ def evaluate(args):
             else:
                 yaw_estimator = load_estimator(yaw_path, args.device)
     explicit_settings = {}
+    if recovery_cadence is not None or recovery_ticks is not None:
+        explicit_settings["assembly_recovery_scope"] = {
+            "stall_scope": "before_first_rgb_staged_slot",
+            "stall_ticks": ASSEMBLY_RECOVERY_STALL_TICKS,
+            "rejection_scope": "until_compression_or_all_slots_estimated_staged",
+            "consecutive_controller_rejections": ASSEMBLY_RECOVERY_REJECTIONS,
+            "retry_delay_ticks": SPECIALIST_RETRY_DELAY,
+            "tick_limit": recovery_ticks or ASSEMBLY_RECOVERY_TICK_LIMIT,
+            "timeout_check": "each_servo_tick",
+        }
     if fresh or shadow or q_yaw_counts:
         adjustment_factory = partial(
             FreshStageTwoReroute,
@@ -1115,6 +1138,16 @@ def main() -> None:
     parser.add_argument("--carried-yaw-checkpoint", type=Path, required=True)
     parser.add_argument("--slot-feasibility-checkpoint", type=Path, required=True)
     parser.add_argument("--staged-slots-checkpoint", type=Path, required=True)
+    parser.add_argument(
+        "--assembly-recovery-cadence",
+        type=int,
+        help="motions per query of the assembly-recovery actor (default: 3)",
+    )
+    parser.add_argument(
+        "--assembly-recovery-ticks",
+        type=int,
+        help="maximum servo ticks per assembly-recovery intervention (default: 800)",
+    )
     parser.add_argument(
         "--explicit-slot-checkpoint",
         type=Path,
