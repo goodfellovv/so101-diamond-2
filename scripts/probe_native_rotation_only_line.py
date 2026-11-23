@@ -137,7 +137,7 @@ def _frames(controller, requested_motion, failed_point, initial):
     return sorted(candidates.values(), key=lambda item: item[0])
 
 
-def _certify(live, requested, marker):
+def _certify(live, requested, marker, *, frame_proposal=None):
     support = live.lift_score.pad_support(live.sim)
     touched = np.flatnonzero(support)
     held = None
@@ -183,7 +183,15 @@ def _certify(live, requested, marker):
         expected_jaw = np.clip(np.float32(target_jaw), *sim.limits[-1])
         screen = motion.MotionController(sim.model, initial=initial, nominal=HOME, frequency=FPS,
                                          read_pinch=pinch, send=lambda _: None)
-        frames = _frames(screen, requested, failed_point, initial)
+        if frame_proposal is None:
+            frames = _frames(screen, requested, failed_point, initial)
+        else:
+            frames, receipt = frame_proposal(live, requested, screen)
+            context["learned_proposal"] = receipt
+            if len(frames) > 1:
+                raise ValueError("Expected at most one learned orientation")
+            if not frames:
+                return dict(status="abstain", reason=receipt["status"], **context), None
         saw_velocity_failure = False
         for scale in ((1.0, 0.5) if is_line else (1.0,)):
             if scale != 1.0 and not saw_velocity_failure:
@@ -273,7 +281,7 @@ def _certify(live, requested, marker):
     ), None
 
 
-def _run(args, original, factory, markers, passive_cases):
+def _run(args, original, factory, markers, passive_cases, *, frame_proposal=None):
     plans, boundaries, certificates = {}, {}, {}
 
     class NoOp(_Trace):
@@ -294,7 +302,9 @@ def _run(args, original, factory, markers, passive_cases):
                 )
                 if self.adjust_primary or type(requested).__name__ != args.motion_kind:
                     raise RuntimeError(f"Archived unadjusted recovery macro differs at {self.seed}")
-                certificates[self.seed], plan = _certify(self, requested, marker)
+                certificates[self.seed], plan = _certify(
+                    self, requested, marker, frame_proposal=frame_proposal,
+                )
                 if plan is not None:
                     plans[self.seed] = plan
             return super().run_motion(prediction)
