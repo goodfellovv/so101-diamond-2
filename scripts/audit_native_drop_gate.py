@@ -80,12 +80,18 @@ class DropGate:
 
 
 class _ShadowWatch(_FailureWatch):
+    sample_every_ticks = 0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.detector = DropGate(self.min_pinch_m)
+        self.periodic_detector = DropGate(self.min_pinch_m) if self.sample_every_ticks else None
         self.actor = None
         self.last_issued_open = self.last_open_intent = -1
         self.trace, self.activations, self.drops = [], [], []
+        self.periodic_trace, self.periodic_activations = [], []
+        self.classify = None
+        self.last_closed_at = -FAULT_MAX_AGE
 
     def _capture(self):
         pass
@@ -94,14 +100,37 @@ class _ShadowWatch(_FailureWatch):
         success = super()._step_success(succeeded)
         if self.last_command[-1] >= JAW_RELEASE_RAD:
             self.last_issued_open = self.steps
+        if self.periodic_detector is not None:
+            self._audit_servo()
         if self.fault and self.fault["kind"] == "drop" and self.fault["step"] == self.steps:
             self.drops.append(
                 {**self.fault, "actor": self.actor, "physical_staged": len(self.stable)}
             )
         return success
 
+    def _audit_servo(self):
+        jaw = float(self.sim.state[-1])
+        if jaw < JAW_RELEASE_RAD or self.last_command[-1] < JAW_RELEASE_RAD:
+            self.last_closed_at = self.steps
+        if (
+            self.steps % self.sample_every_ticks == 0
+            and self.steps - self.last_closed_at <= FAULT_MAX_AGE
+            and self.classify is not None
+        ):
+            observation = self.primary_observe()
+            self._sample(
+                self.periodic_detector,
+                self.periodic_trace,
+                self.periodic_activations,
+                observation,
+                self.classify(observation, with_slots=jaw >= JAW_RELEASE_RAD),
+                "servo",
+            )
+
     def run_motion(self, prediction):
-        if self.actor == "q" and self.last_command[-1] < JAW_RELEASE_RAD:
+        if (self.actor == "q" or self.periodic_detector is not None) and self.last_command[
+            -1
+        ] < JAW_RELEASE_RAD:
             try:
                 motion = macro_rollout.decode_motion(
                     prediction[:MOTION_OUTPUT_SIZE],
@@ -123,6 +152,7 @@ class _ShadowWatch(_FailureWatch):
         return super().run_motion(prediction)
 
     def audit_query(self, observation, classify):
+        self.classify = classify
         if self.adjust_primary:
             self.actor = "q"
         elif self.staged_cadence_step is not None:
@@ -134,6 +164,18 @@ class _ShadowWatch(_FailureWatch):
         else:
             self.actor = "other"
         evidence = classify(observation) if self.actor == "q" else {"held": None}
+        self._sample(self.detector, self.trace, self.activations, observation, evidence, "query")
+        if self.periodic_detector is not None:
+            self._sample(
+                self.periodic_detector,
+                self.periodic_trace,
+                self.periodic_activations,
+                observation,
+                evidence,
+                "query",
+            )
+
+    def _sample(self, detector, trace, activations, observation, evidence, source):
         row = dict(
             step=self.steps,
             actor=self.actor,
@@ -141,35 +183,47 @@ class _ShadowWatch(_FailureWatch):
             issued_jaw=float(self.last_command[-1]),
             last_open_intent=self.last_open_intent,
             last_issued_open=self.last_issued_open,
+            source=source,
             **evidence,
         )
-        row["status"], event = self.detector.sample(row)
-        self.trace.append(row)
+        row["status"], event = detector.sample(row)
+        trace.append(row)
         if event is not None:
-            self.activations.append(event)
+            activations.append({**event, "source": source})
 
     def run_predictions(self, predictions):
         result = super().run_predictions(predictions)
         if result is not None:
             result.pop("causal_recovery")
-            result["drop_audit"] = _score(self.drops, self.activations, self.trace)
+            result["drop_audit"] = _score(
+                [drop.copy() for drop in self.drops], self.activations, self.trace
+            )
+            if self.periodic_detector is not None:
+                dense = _score(self.drops, self.periodic_activations, self.periodic_trace)
+                result["periodic_drop_audit"] = dense
+                _compare_coverage(result["drop_audit"], dense)
         return result
 
 
 def _score(drops, activations, trace):
     unmatched = {i for i, drop in enumerate(drops) if drop["actor"] == "q"}
+    matched = set()
     for event in activations:
+        nearby = {
+            i
+            for i in unmatched | matched
+            if event["held_at"] <= drops[i]["step"] <= event["lost_at"]
+        }
         match = next(
-            (
-                i
-                for i in sorted(unmatched, reverse=True)
-                if event["held_at"] <= drops[i]["step"] <= event["lost_at"]
-            ),
+            (i for i in sorted(nearby & unmatched, reverse=True)),
             None,
         )
         event["true_drop_step"] = None if match is None else drops[match]["step"]
+        if match is None and nearby & matched:
+            event["duplicate_drop_step"] = drops[max(nearby & matched)]["step"]
         if match is not None:
             unmatched.remove(match)
+            matched.add(match)
     for index, drop in enumerate(drops):
         if drop["actor"] != "q":
             drop["detector_status"] = "specialist_drop"
@@ -194,6 +248,103 @@ def _score(drops, activations, trace):
     return {"physical_drops": drops, "activations": activations, "queries": trace}
 
 
+def _drop_evidence(drop, trace):
+    step = drop["step"]
+    role = [
+        row
+        for row in trace
+        if row["actor"] == drop["actor"]
+        and row["held"] is not None
+        and row["issued_jaw"] < JAW_RELEASE_RAD
+        and abs(step - row["step"]) <= FAULT_MAX_AGE
+    ]
+    earlier = [row for row in role if row["step"] < step and row["jaw"] <= CLOSED_JAW_MAX]
+    later = [row for row in role if row["step"] >= step]
+    high = max(earlier, key=lambda row: row["held"], default=None)
+    low = min(later, key=lambda row: row["held"], default=None)
+    high_candidates = [row for row in earlier if row["held"] >= HELD_MIN]
+    last_high = max(high_candidates, key=lambda row: row["step"], default=None)
+    transition = last_high is not None and any(
+        row["held"] <= EMPTY_MAX
+        and row["step"] - last_high["step"] <= FAULT_MAX_AGE
+        and max(row["last_issued_open"], row["last_open_intent"]) < last_high["step"]
+        for row in later
+    )
+    return {
+        "max_held_before": high["held"] if high else None,
+        "max_held_before_step": high["step"] if high else None,
+        "min_held_after": low["held"] if low else None,
+        "min_held_after_step": low["step"] if low else None,
+        "closed_transition": transition,
+    }
+
+
+def _compare_coverage(queries, periodic):
+    for query, dense in zip(queries["physical_drops"], periodic["physical_drops"], strict=True):
+        query["held_evidence"] = _drop_evidence(query, queries["queries"])
+        dense["held_evidence"] = _drop_evidence(dense, periodic["queries"])
+        dense["new_closed_transition"] = (
+            dense["held_evidence"]["closed_transition"]
+            and not query["held_evidence"]["closed_transition"]
+        )
+        dense["new_activation"] = (
+            dense["detector_status"] == "activated" and query["detector_status"] != "activated"
+        )
+
+
+def _counts(audits):
+    events = [event for audit in audits for event in audit["activations"]]
+    return dict(
+        drop_status=Counter(
+            drop["detector_status"] for audit in audits for drop in audit["physical_drops"]
+        ),
+        true_activations=sum(event["true_drop_step"] is not None for event in events),
+        false_activations=sum(
+            event["true_drop_step"] is None and "duplicate_drop_step" not in event
+            for event in events
+        ),
+        duplicate_activations=sum("duplicate_drop_step" in event for event in events),
+        latency_ticks=[
+            event["step"] - event["true_drop_step"]
+            for event in events
+            if event["true_drop_step"] is not None
+        ],
+    )
+
+
+def _marginal(trials):
+    roles = {}
+    for trial in trials:
+        query, dense = trial["drop_audit"], trial["periodic_drop_audit"]
+        for before, after in zip(query["physical_drops"], dense["physical_drops"], strict=True):
+            counts = roles.setdefault(after["actor"], Counter())
+            counts["physical_drops"] += 1
+            for name, evidence in (("query", before), ("with_servo", after)):
+                counts[f"{name}_closed_transition"] += evidence["held_evidence"][
+                    "closed_transition"
+                ]
+                counts[f"{name}_activation"] += evidence["detector_status"] == "activated"
+            counts["new_closed_transitions"] += after["new_closed_transition"]
+            counts["new_activations"] += after["new_activation"]
+    return roles
+
+
+def _replay_matches(trial, reference):
+    def physical(row):
+        return [
+            (event["step"], event["cube"], event["actor"], event["physical_staged"])
+            for event in row["drop_audit"]["physical_drops"]
+        ]
+
+    return dict(
+        same_native_result=all(
+            trial[key] == reference[key]
+            for key in ("success", "steps", "macros", "controller_failures", "slot_reroute")
+        ),
+        same_drop_events=physical(trial) == physical(reference),
+    )
+
+
 def _observer(args):
     import torch
 
@@ -206,17 +357,17 @@ def _observer(args):
     carried, _, _, _, staged = factory.args
 
     @torch.inference_mode()
-    def classify(observation):
+    def classify(observation, *, with_slots=True):
         views = np.stack([observation[key] for key in CAMERA_KEYS])
         rgb = torch.from_numpy(views).permute(0, 3, 1, 2)[None].to(args.device)
         joints = torch.from_numpy(observation[STATE])[None].to(args.device)
         pinch, _ = carried.pinch(joints)
         held, _, _ = carried.heads(carried.crop(rgb, pinch), joints)
-        scores = staged(rgb, joints).softmax(-1)[0, :, 2].cpu().numpy()
+        scores = staged(rgb, joints).softmax(-1)[0, :, 2].cpu().numpy() if with_slots else None
         probability = held[0].sigmoid().item()
         return {
             "held": probability if np.isfinite(probability) else None,
-            "staged": scores.tolist() if np.isfinite(scores).all() else None,
+            "staged": scores.tolist() if scores is not None and np.isfinite(scores).all() else None,
             "pinch_z": float(pinch[0, 2]),
         }
 
@@ -233,12 +384,21 @@ def main():
     parser.add_argument("--seed-offset", type=int)
     parser.add_argument("--episodes", type=int, default=8)
     parser.add_argument("--repeat-fixture-manifest", type=Path)
+    parser.add_argument("--reference-audit", type=Path)
+    parser.add_argument(
+        "--sample-every-ticks",
+        type=int,
+        default=0,
+        help="sample RGB every N servo ticks during closure and the open tail (0: ACT queries)",
+    )
     parser.add_argument("--min-pinch-height-mm", type=float, default=55)
     parser.add_argument("--device", default="cuda")
     parser.set_defaults(witness_steps=0)
     args = parser.parse_args()
     if not 1 <= args.episodes <= 32 or not 40 <= args.min_pinch_height_mm <= 80:
         parser.error("Use 1–32 episodes and pinch clearance in 40–80 mm")
+    if not 0 <= args.sample_every_ticks <= FAULT_MAX_AGE // 2:
+        parser.error("Use 0–60 ticks between samples")
     original_trials = {}
     if args.repeat_fixture_manifest:
         if args.seed_offset is not None:
@@ -259,8 +419,19 @@ def main():
     else:
         offset = OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
         candidates = seeds("train", offset, args.episodes)
+    reference_trials = {}
+    if args.reference_audit is not None:
+        reference = json.loads(args.reference_audit.read_text())
+        reference_trials = {row["seed"]: row for row in reference["episodes"]}
+        if reference["domain"] != args.domain or any(
+            seed not in reference_trials for seed in candidates
+        ):
+            parser.error("The reference audit must cover the same domain and all selected seeds")
     classify = _observer(args)
     original = macro_rollout._predict_assembly_handoff
+
+    class Watch(_ShadowWatch):
+        sample_every_ticks = args.sample_every_ticks
 
     def audit_query(rollout, observations, *args, **kwargs):
         predictions = original(rollout, observations, *args, **kwargs)
@@ -268,7 +439,7 @@ def main():
         return predictions
 
     with patch.object(macro_rollout, "_predict_assembly_handoff", audit_query):
-        _, trials = _native_prefixes(args, candidates, watch=_ShadowWatch, group="mixed")
+        _, trials = _native_prefixes(args, candidates, watch=Watch, group="mixed")
     if original_trials:
         for trial in trials:
             prior = original_trials[trial["seed"]]
@@ -278,8 +449,16 @@ def main():
                 ),
                 "original_fault": prior["causal_recovery"].get("physical_fault"),
             }
+    if reference_trials:
+        for trial in trials:
+            trial["reference_audit_match"] = _replay_matches(trial, reference_trials[trial["seed"]])
     audits = [trial["drop_audit"] for trial in trials]
-    events = [event for audit in audits for event in audit["activations"]]
+    periodic = {}
+    if args.sample_every_ticks:
+        periodic = dict(
+            periodic_counts=_counts([trial["periodic_drop_audit"] for trial in trials]),
+            marginal_by_actor=_marginal(trials),
+        )
     write_json(
         args.report,
         {
@@ -287,6 +466,8 @@ def main():
             "split": "train",
             "seeds": list(candidates),
             "repeat_fixture_manifest": str(args.repeat_fixture_manifest or ""),
+            "reference_audit": str(args.reference_audit or ""),
+            "sample_every_ticks": args.sample_every_ticks,
             "bundle": str(args.bundle.resolve()),
             "carried_yaw_checkpoint": str(args.carried_yaw_checkpoint.resolve()),
             "slot_feasibility_checkpoint": str(args.slot_feasibility_checkpoint.resolve()),
@@ -302,17 +483,9 @@ def main():
             "episodes": trials,
             "counts": dict(
                 completed=sum(trial["success"] for trial in trials),
-                drop_status=Counter(
-                    drop["detector_status"] for audit in audits for drop in audit["physical_drops"]
-                ),
-                true_activations=sum(event["true_drop_step"] is not None for event in events),
-                false_activations=sum(event["true_drop_step"] is None for event in events),
-                latency_ticks=[
-                    event["step"] - event["true_drop_step"]
-                    for event in events
-                    if event["true_drop_step"] is not None
-                ],
+                **_counts(audits),
             ),
+            **periodic,
         },
     )
 
