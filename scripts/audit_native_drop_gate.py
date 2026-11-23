@@ -18,7 +18,7 @@ from so101_diamond.held_orientation import CAMERA_KEYS, STATE
 from so101_diamond.learning import seeds
 from so101_diamond.motion import JointMove, PoseMove
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
-from so101_diamond.sim import PLACEMENT_DOMAINS
+from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 
 OFFSETS = {"grid": 945_000, "continuous": 946_000}
 HELD_MIN = 0.90
@@ -339,10 +339,60 @@ def _replay_matches(trial, reference):
     return dict(
         same_native_result=all(
             trial[key] == reference[key]
-            for key in ("success", "steps", "macros", "controller_failures", "slot_reroute")
+            for key in (
+                "group",
+                "success",
+                "steps",
+                "macros",
+                "controller_failures",
+                "slot_reroute",
+            )
         ),
         same_drop_events=physical(trial) == physical(reference),
     )
+
+
+def _repeat_requests(original, accepted, count):
+    selected = set(list(dict.fromkeys([*accepted, *original]))[:count])
+    if not selected or not selected <= original.keys():
+        raise ValueError("The manifest has no matching native trial records")
+    groups = {}
+    ordered = [seed for seed in original if seed in selected]
+    for seed in ordered:
+        group = original[seed]["group"]
+        if group not in FACE_NAMES:
+            raise ValueError(f"Invalid source face group for seed {seed}: {group!r}")
+        groups.setdefault(group, []).append(seed)
+    return ordered, groups
+
+
+def _repeated_native(trial, prior, accepted):
+    fields = ("group", "arm_profile", "success", "steps")
+    different = {key: (prior[key], trial[key]) for key in fields if prior[key] != trial[key]}
+    if different:
+        raise RuntimeError(f"Native replay changed for seed {trial['seed']}: {different}")
+    fault = prior["causal_recovery"].get("physical_fault")
+    drop = None
+    if fault is not None and fault["kind"] == "drop":
+        drop = {}
+        for key in ("drop_audit", "periodic_drop_audit"):
+            if key in trial:
+                event = next(
+                    (
+                        row
+                        for row in trial[key]["physical_drops"]
+                        if row["step"] == fault["step"] and row["cube"] == fault["cube"]
+                    ),
+                    None,
+                )
+                drop[key] = event
+    return {
+        "same_result_and_step_count": True,
+        "same_recorded_group": True,
+        "accepted_fixture": accepted,
+        "original_fault": fault,
+        "original_drop_exact_matches": drop,
+    }
 
 
 def _observer(args):
@@ -399,7 +449,7 @@ def main():
         parser.error("Use 1–32 episodes and pinch clearance in 40–80 mm")
     if not 0 <= args.sample_every_ticks <= FAULT_MAX_AGE // 2:
         parser.error("Use 0–60 ticks between samples")
-    original_trials = {}
+    original_trials, accepted, groups = {}, [], {}
     if args.repeat_fixture_manifest:
         if args.seed_offset is not None:
             parser.error("Choose a seed offset or a repeated fixture manifest")
@@ -412,10 +462,10 @@ def main():
             parser.error("Use a native causal training manifest for this domain")
         original_trials = {row["seed"]: row for row in manifest["trials"]}
         accepted = [row["seed"] for row in manifest["episodes"]]
-        ordered = dict.fromkeys([*accepted, *original_trials])
-        candidates = list(ordered)[: args.episodes]
-        if not candidates or any(seed not in original_trials for seed in candidates):
-            parser.error("The manifest has no matching native trial records")
+        try:
+            candidates, groups = _repeat_requests(original_trials, accepted, args.episodes)
+        except ValueError as error:
+            parser.error(str(error))
     else:
         offset = OFFSETS[args.domain] if args.seed_offset is None else args.seed_offset
         candidates = seeds("train", offset, args.episodes)
@@ -423,10 +473,16 @@ def main():
     if args.reference_audit is not None:
         reference = json.loads(args.reference_audit.read_text())
         reference_trials = {row["seed"]: row for row in reference["episodes"]}
+        if groups and reference.get("repeat_groups") != "recorded":
+            parser.error("Repeat comparison requires a reference replayed with recorded groups")
         if reference["domain"] != args.domain or any(
             seed not in reference_trials for seed in candidates
         ):
             parser.error("The reference audit must cover the same domain and all selected seeds")
+        if groups and any(
+            reference_trials[seed]["group"] != original_trials[seed]["group"] for seed in candidates
+        ):
+            parser.error("The reference uses different native fixture groups")
     classify = _observer(args)
     original = macro_rollout._predict_assembly_handoff
 
@@ -439,16 +495,17 @@ def main():
         return predictions
 
     with patch.object(macro_rollout, "_predict_assembly_handoff", audit_query):
-        _, trials = _native_prefixes(args, candidates, watch=Watch, group="mixed")
+        by_seed = {}
+        for group, group_seeds in (groups or {"mixed": candidates}).items():
+            _, results = _native_prefixes(args, group_seeds, watch=Watch, group=group)
+            by_seed.update((trial["seed"], trial) for trial in results)
+        trials = [by_seed[seed] for seed in candidates]
     if original_trials:
         for trial in trials:
-            prior = original_trials[trial["seed"]]
-            trial["repeated_native"] = {
-                "same_result_and_step_count": all(
-                    trial[key] == prior[key] for key in ("success", "steps")
-                ),
-                "original_fault": prior["causal_recovery"].get("physical_fault"),
-            }
+            seed = trial["seed"]
+            trial["repeated_native"] = _repeated_native(
+                trial, original_trials[seed], seed in accepted
+            )
     if reference_trials:
         for trial in trials:
             trial["reference_audit_match"] = _replay_matches(trial, reference_trials[trial["seed"]])
@@ -466,6 +523,7 @@ def main():
             "split": "train",
             "seeds": list(candidates),
             "repeat_fixture_manifest": str(args.repeat_fixture_manifest or ""),
+            "repeat_groups": "recorded" if groups else None,
             "reference_audit": str(args.reference_audit or ""),
             "sample_every_ticks": args.sample_every_ticks,
             "bundle": str(args.bundle.resolve()),
