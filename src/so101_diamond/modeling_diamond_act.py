@@ -45,6 +45,7 @@ from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
 from .scene import CAMERAS, CUBE_COUNT
+from .slot_active_target import SlotActiveTargetBias
 from .turn_frame import (
     TURN_FRAME_CLASSES,
     TURN_FRAME_RESIDUAL_SIZE,
@@ -281,10 +282,24 @@ class DiamondACTPolicy(ACTPolicy):
         if config.use_desired_staging_slot:
             self.desired_staging_slot_embedding = nn.Embedding(CUBE_COUNT, geometry_size)
             nn.init.zeros_(self.desired_staging_slot_embedding.weight)
+        self.desired_slot_active_target = (
+            SlotActiveTargetBias() if config.use_desired_slot_active_target else None
+        )
         self.desired_staging_anchor_bias = None
         if config.desired_staging_anchor_loss_weight:
             self.desired_staging_anchor_bias = nn.Embedding(CUBE_COUNT, CUBE_COUNT)
             nn.init.zeros_(self.desired_staging_anchor_bias.weight)
+
+    def get_optim_params(self):
+        groups = super().get_optim_params()
+        if self.desired_slot_active_target is not None:
+            residual = [p for p in self.desired_slot_active_target.parameters() if p.requires_grad]
+            if residual:
+                residual_ids = {id(p) for p in residual}
+                for group in groups:
+                    group["params"] = [p for p in group["params"] if id(p) not in residual_ids]
+                groups.append({"params": residual, "lr": self.config.desired_slot_active_target_lr})
+        return groups
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -337,10 +352,27 @@ class DiamondACTPolicy(ACTPolicy):
                     values[..., PLACEMENT_YAW_GATE_INDEX - 2 : PLACEMENT_YAW_RESIDUAL_INDEX - 1] = 0
                 commands = torch.cat((commands[..., :2], values, commands[..., -1:]), dim=-1)
             geometry = torch.cat((geometry, commands.flatten(1)), dim=1)
+        slots = None
+        if getattr(self.config, "use_desired_staging_slot", False):
+            slots = batch.get(DESIRED_STAGING_SLOT)
+            if (
+                slots is None
+                or slots.shape != (len(geometry),)
+                or slots.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64)
+                or torch.any((slots < 0) | (slots >= CUBE_COUNT))
+            ):
+                raise ValueError("Expected one integer desired staging slot in [0, 3] per example")
+            slots = slots.long()
         target_logits = None
         if self.active_target is not None:
             logits = self.active_target(torch.cat((geometry, batch[OBS_STATE]), dim=1))
             cubes, phases = logits.split((CUBE_COUNT + 1, len(TaskPhase)), dim=1)
+            phase_posterior = phases.softmax(dim=1)
+            if getattr(self.config, "use_desired_slot_active_target", False):
+                residual = self.desired_slot_active_target(poses, slots, phase_posterior)
+                cubes = torch.cat(
+                    (cubes[:, :CUBE_COUNT] + residual.to(cubes.dtype), cubes[:, CUBE_COUNT:]), dim=1
+                )
             selection = cubes.softmax(dim=1)
             probability = self.config.active_target_teacher_probability
             if probability is not None:
@@ -352,21 +384,13 @@ class DiamondACTPolicy(ACTPolicy):
                 # Use a discrete context and pass action gradients through the soft selection.
                 selection = hard + (selection - selection.detach()) if self.training else hard
             target = (poses * selection[:, :CUBE_COUNT, None]).sum(dim=1)
-            geometry = torch.cat((geometry, target, selection, phases.softmax(dim=1)), dim=1)
+            geometry = torch.cat((geometry, target, selection, phase_posterior), dim=1)
             target_logits = cubes, phases
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
-        if self.desired_staging_slot_embedding is not None:
-            slots = batch.get(DESIRED_STAGING_SLOT)
-            if (
-                slots is None
-                or slots.shape != (len(geometry),)
-                or slots.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64)
-                or torch.any((slots < 0) | (slots >= CUBE_COUNT))
-            ):
-                raise ValueError("Expected one integer desired staging slot in [0, 3] per example")
-            embedding = self.desired_staging_slot_embedding(slots.long())
+        if slots is not None:
+            embedding = self.desired_staging_slot_embedding(slots)
             geometry = geometry + embedding.to(geometry.dtype)
         return geometry, target_logits
 

@@ -37,6 +37,8 @@ class DiamondACTConfig(ACTConfig):
     use_desired_staging_slot: bool = False
     desired_staging_slot_path: str | None = None
     desired_staging_anchor_loss_weight: float = 0.0
+    use_desired_slot_active_target: bool = False
+    desired_slot_active_target_lr: float = 2e-4
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -114,6 +116,17 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Spatial motions require a motion chunk policy")
         if self.use_desired_staging_slot and not self.use_spatial_motions:
             raise ValueError("A desired staging slot requires spatial motions")
+        if self.use_desired_slot_active_target and (
+            not self.use_desired_staging_slot or not self.active_target_loss_weight
+        ):
+            raise ValueError(
+                "Desired-slot target scoring requires slot inputs and active-target supervision"
+            )
+        if (
+            self.use_desired_slot_active_target
+            and not 0 < self.desired_slot_active_target_lr < math.inf
+        ):
+            raise ValueError("Desired-slot target scoring requires a finite positive learning rate")
         if not 0 <= self.desired_staging_anchor_loss_weight < math.inf:
             raise ValueError("Desired staging anchor loss weight must be finite and nonnegative")
         if self.desired_staging_anchor_loss_weight and not self.use_desired_staging_slot:
