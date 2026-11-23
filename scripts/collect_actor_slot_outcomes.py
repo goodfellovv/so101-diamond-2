@@ -1,4 +1,4 @@
-"""Label every vacant slot by replaying a fixed RGB+joint actor on train held starts."""
+"""Label every vacant slot by replaying a fixed RGB+joint actor on exact held starts."""
 
 import argparse
 import json
@@ -30,7 +30,7 @@ from so101_diamond.sim import HOLD_STEPS, IMAGE_SIZE, PLACEMENT_DOMAINS, Diamond
 MAX_FIXTURES = 64
 
 
-def _source_fixtures(corpus: Path, limit: int):
+def _source_fixtures(corpus: Path, limit: int, validation_fixtures=None):
     report = json.loads(corpus.read_text())
     if (
         report.get("split") != "train"
@@ -60,6 +60,22 @@ def _source_fixtures(corpus: Path, limit: int):
         or len({seed for _, seed in wanted}) != len(wanted)
     ):
         raise ValueError("The goal corpus must identify every distinct train fixture")
+    if validation_fixtures:
+        cases = list(
+            fixture_rows(
+                validation_fixtures, EVENT, seeds("validation", 0, SPLIT_SIZE), True
+            )
+        )
+        identities = [row["seed"] for _, row in cases]
+        if (
+            not cases
+            or len(set(identities)) != len(cases)
+            or any(row["domain"] not in PLACEMENT_DOMAINS for _, row in cases)
+            or set(identities).intersection(seed for _, seed in wanted)
+        ):
+            raise ValueError("Expected distinct validation fixtures disjoint from the train corpus")
+        return cases[:limit]
+
     origins = list(dict.fromkeys(manifest for manifest, _ in wanted.values()))
     originals = {
         (row["domain"], row["seed"]): (manifest, row)
@@ -73,7 +89,8 @@ def _source_fixtures(corpus: Path, limit: int):
 
 
 def collect(args):
-    cases = _source_fixtures(args.corpus, args.limit)
+    cases = _source_fixtures(args.corpus, args.limit, args.validation_fixtures)
+    split = "validation" if args.validation_fixtures else "train"
     settings = SimpleNamespace(
         max_steps=MAX_STEPS,
         motions_per_query=CADENCE["primary"],
@@ -144,7 +161,7 @@ def collect(args):
     _save(
         args.output,
         {
-            "split": np.asarray("train"),
+            "split": np.asarray(split),
             "rgb": rgb,
             "q": joints,
             "seed": np.asarray([row["seed"] for _, row in cases], dtype=np.int64),
@@ -159,10 +176,15 @@ def collect(args):
         args.output.with_suffix(".json"),
         {
             "objective": "actor_specific_held_slot_outcomes",
-            "split": "train",
+            "split": split,
             "official_score_eligible": False,
             "actor": str(args.actor.resolve()),
             "goal_corpus": str(args.corpus.resolve()),
+            **(
+                {"validation_sources": [str(path.resolve()) for path in args.validation_fixtures]}
+                if args.validation_fixtures
+                else {}
+            ),
             "carried_goal_yaw": {
                 "checkpoint": str(args.carried_goal_yaw_checkpoint.resolve()),
                 "held_confidence": HELD_CONFIDENCE,
@@ -184,10 +206,11 @@ def collect(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="new training NPZ path")
+    parser.add_argument("output", type=Path, help="new actor outcomes NPZ path")
     parser.add_argument("corpus", type=Path, help="native goal corpus generation.json")
     parser.add_argument("actor", type=Path, help="fixed goal-conditioned ACT checkpoint")
     parser.add_argument("--carried-goal-yaw-checkpoint", type=Path, required=True)
+    parser.add_argument("--validation-fixtures", type=Path, nargs="+")
     parser.add_argument("--limit", type=int, default=MAX_FIXTURES)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
