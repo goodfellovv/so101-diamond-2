@@ -39,6 +39,8 @@ from so101_diamond.sim import HOLD_STEPS, DiamondSim
 LIMIT = 320
 NEXT_SLOT_LIMIT = 480
 MAX_QUERIES_WITHOUT_TICKS = 32
+STAGED_COUNTS = {"stage-one": 1, "stage-two": 2, "next-slot": 3}
+SEAT_ORDINALS = {1: "first", 2: "second", 3: "third"}
 
 
 class _RepairRollout(_MacroRollout):
@@ -243,7 +245,7 @@ def run_trial(
     return result
 
 
-def _new_seat_refusal(sample, physical, *, stage_two=False):
+def _new_seat_refusal(sample, physical, *, staged_count):
     if not sample["clear"]:
         return "clearance_unconfirmed"
     if physical["status"] == "no_exact_tape":
@@ -256,7 +258,7 @@ def _new_seat_refusal(sample, physical, *, stage_two=False):
     if physical["target_prior_cube"] is not None:
         return "target_preoccupied"
     if physical["status"] != "correct_slot":
-        return "second_seat_not_correct" if stage_two else "third_seat_not_correct"
+        return f"{SEAT_ORDINALS[staged_count]}_seat_not_correct"
     if physical["target_staged_cube"] != cube or any(
         neighbor != cube for neighbor in physical["target_near_cubes"]
     ):
@@ -287,16 +289,17 @@ def assay(
     *,
     q_conditions=False,
     observer=None,
-    next_slot=False,
-    stage_two=False,
+    staged_count=None,
     limit=LIMIT,
 ):
-    staged_count = 3 if next_slot else None
-    if stage_two:
-        staged_count = 2
+    multiple_vacancies = staged_count in (1, 2)
     selected = set()
     frames = (
-        _frames(rows, refuse=partial(_new_seat_refusal, stage_two=stage_two), unique_per_seed=False)
+        _frames(
+            rows,
+            refuse=partial(_new_seat_refusal, staged_count=staged_count),
+            unique_per_seed=False,
+        )
         if staged_count is not None
         else _frames(rows)
     )
@@ -325,9 +328,10 @@ def assay(
                 yield item | {"admission": "unsafe_or_wrong_native_stage"}
                 continue
             bodies, vacancies = remaining
-            if stage_two:
+            release_key = f"{SEAT_ORDINALS[staged_count]}_release_slot"
+            if multiple_vacancies:
                 item = item | {
-                    "second_release_slot": item["intended_slot"],
+                    release_key: item["intended_slot"],
                     "intended_slot": None,
                     "loose_cubes": bodies,
                     "vacant_slots": vacancies,
@@ -336,7 +340,7 @@ def assay(
             else:
                 cube, slot = bodies[0], vacancies[0]
                 item = item | {
-                    "third_release_slot": item["intended_slot"],
+                    release_key: item["intended_slot"],
                     "intended_slot": slot,
                     "remaining_cube": cube,
                     "prior_staged_count": len(staged),
@@ -375,7 +379,7 @@ def assay(
                 "motion_prehistory_sha256": sha256(motions.tobytes()).hexdigest(),
             }
         )
-        if stage_two:
+        if multiple_vacancies:
             result["q"] = run_trial(
                 sim,
                 row,
@@ -423,7 +427,7 @@ def assay(
                 explicit=role == "explicit" or q_conditions,
                 observer=observer if role == "explicit" else None,
                 limit=limit,
-                target_name="remaining_cube" if next_slot else "released_cube",
+                target_name="remaining_cube" if staged_count == 3 else "released_cube",
             )
         yield result
 
@@ -464,11 +468,14 @@ def summarize(rows):
     }
 
 
-def summarize_stage_two(rows):
+def summarize_vacancies(rows, *, staged_count):
+    all_goals = "all" if staged_count == 1 else "both"
     per_slot = {}
     scene_outcomes = []
     retained_outcomes = []
     for row in rows:
+        q = row["q"]
+        q_slots = {str(seat["slot"]) for seat in q["first_new_seats"]}
         success, retained_success = [], []
         for slot, goal in row["explicit_goals"].items():
             counts = per_slot.setdefault(slot, Counter())
@@ -485,9 +492,15 @@ def summarize_stage_two(rows):
                     "requested_goal_first_and_retained": int(good and retained),
                 }
             )
+            if staged_count == 1:
+                counts.update(
+                    q_requested_slot_first=int(slot in q_slots),
+                    q_requested_slot_first_and_retained=int(
+                        slot in q_slots and q["prior_staging_retained_to_horizon"]
+                    ),
+                )
             success.append(good)
             retained_success.append(good and retained)
-        q = row["q"]
         scene_outcomes.append((q["next_slot_succeeded"], any(success), all(success)))
         retained_outcomes.append(
             (
@@ -508,12 +521,14 @@ def summarize_stage_two(rows):
             slot: dict(count) for slot, count in sorted(per_slot.items())
         },
         "q_vs_explicit_either": _paired_counts([(q, either) for q, either, _ in scene_outcomes]),
-        "q_vs_explicit_both": _paired_counts([(q, both) for q, _, both in scene_outcomes]),
+        f"q_vs_explicit_{all_goals}": _paired_counts(
+            [(q, every) for q, _, every in scene_outcomes]
+        ),
         "q_vs_explicit_either_retained_to_horizon": _paired_counts(
             [(q, either) for q, either, _ in retained_outcomes]
         ),
-        "q_vs_explicit_both_retained_to_horizon": _paired_counts(
-            [(q, both) for q, _, both in retained_outcomes]
+        f"q_vs_explicit_{all_goals}_retained_to_horizon": _paired_counts(
+            [(q, every) for q, _, every in retained_outcomes]
         ),
     }
 
@@ -532,7 +547,7 @@ def main():
     )
     parser.add_argument("--q", type=Path, required=True)
     parser.add_argument("--explicit", type=Path, required=True)
-    parser.add_argument("--task", choices=("repair", "next-slot", "stage-two"), default="repair")
+    parser.add_argument("--task", choices=("repair", *STAGED_COUNTS), default="repair")
     parser.add_argument(
         "--max-steps", type=int, help="Servo cap, 320 for repair or 480 for advancement"
     )
@@ -549,9 +564,8 @@ def main():
     args = parser.parse_args()
     if args.report.exists():
         parser.error("Choose an unused report path")
-    next_slot = args.task == "next-slot"
-    stage_two = args.task == "stage-two"
-    advancing = next_slot or stage_two
+    staged_count = STAGED_COUNTS.get(args.task)
+    advancing = staged_count is not None
     limit = NEXT_SLOT_LIMIT if advancing else LIMIT
     if args.max_steps is not None:
         limit = args.max_steps
@@ -592,14 +606,17 @@ def main():
                     cadence,
                     q_conditions=args.q_condition_slot,
                     observer=observer,
-                    next_slot=next_slot,
-                    stage_two=stage_two,
+                    staged_count=staged_count,
                     limit=limit,
                 )
             )
             sources.append({"capture": str(manifest), "score": str(score.resolve())})
     paired = [row for row in rows if row["admission"] == "paired_trial"]
-    summarize_trials = summarize_stage_two if stage_two else summarize
+    summarize_trials = (
+        partial(summarize_vacancies, staged_count=staged_count)
+        if staged_count in (1, 2)
+        else summarize
+    )
     objective, goal_source = {
         "repair": (
             "native_seating_repair_raw_act_pair",
@@ -607,6 +624,7 @@ def main():
         ),
         "next-slot": ("native_next_slot_raw_act_pair", "unique_vacancy_from_exact_native_snapshot"),
         "stage-two": ("native_stage_two_raw_act_pair", "each_vacancy_from_exact_native_snapshot"),
+        "stage-one": ("native_stage_one_raw_act_pair", "each_vacancy_from_exact_native_snapshot"),
     }[args.task]
     write_json(
         args.report,
