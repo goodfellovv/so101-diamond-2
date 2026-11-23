@@ -47,6 +47,7 @@ class _Replay(_MacroRollout):
             self.history.advance(joints)
         self.motion_history.records[:] = start.motion_prehistory
         self.primary_adjustment = AssemblyReroute(factory, refresh_after_redirect=True)
+        self.primary_observe = sim.observe
         self.adjust_primary = True
         self.score = _PlacementScore(Expert(sim), row["cube"], {int(k): v for k, v in row["protected"].items()})
         self.requested_slot = row["slot"]
