@@ -21,18 +21,20 @@ MIN_EMPTY = 0.75
 CUTOFFS = (0.55, 0.65, 0.75)
 
 
-def _training_rows(path, device, carried, staged):
+def _actor_rows(path, split, device, carried, staged):
     manifest = json.loads(path.with_suffix(".json").read_text())
     if (
         manifest.get("objective") != "actor_specific_held_slot_outcomes"
-        or manifest.get("split") != "train"
+        or manifest.get("split") != split
     ):
-        raise ValueError("Expected the actor collection's train manifest")
-    x, status, seeds, native, _ = load_data(path, "train", device, carried, staged, act_path=False)
+        raise ValueError(f"Expected the actor collection's {split} manifest")
+    x, status, seeds, native, _ = load_data(
+        path, split, device, carried, staged, act_path=False, require_positive=False
+    )
     with np.load(path, allow_pickle=False) as data:
         domains = data["domain"]
         observed = data["slot_observed"]
-    train_seeds = split_seeds("train", 0, SPLIT_SIZE)
+    expected_seeds = split_seeds(split, 0, SPLIT_SIZE)
     identities = [
         (row["fixture"]["domain"], row["fixture"]["seed"]) for row in manifest["episodes"]
     ]
@@ -40,13 +42,13 @@ def _training_rows(path, device, carried, staged):
         not native
         or domains.shape != seeds.shape
         or not np.isin(domains, PLACEMENT_DOMAINS).all()
-        or ((seeds < train_seeds.start) | (seeds >= train_seeds.stop)).any()
+        or ((seeds < expected_seeds.start) | (seeds >= expected_seeds.stop)).any()
         or observed.dtype != np.bool_
         or not np.array_equal(observed, status.numpy() >= 0)
         or not observed.any(axis=1).all()
         or list(zip(domains.tolist(), seeds.tolist(), strict=True)) != identities
     ):
-        raise ValueError("Actor rows require aligned train seeds, domains and vacancy masks")
+        raise ValueError(f"Actor rows require aligned {split} seeds, domains and vacancy masks")
     # The non-path feature layout ends in local empty/present/staged probabilities.
     occupancy = x[..., -3:]
     if (
@@ -88,7 +90,7 @@ def _scores(model, x, device):
     return values
 
 
-def _incumbent(path, width, device):
+def _load_ranker(path, width, device):
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
         meta = checkpoint.metadata() or {}
         if (
@@ -97,7 +99,7 @@ def _incumbent(path, width, device):
             or meta.get("staged") != "true"
             or meta.get("act_path", "false") != "false"
         ):
-            raise ValueError("Incumbent checkpoint must use the same non-path sensor features")
+            raise ValueError("Slot checkpoint must use the same non-path sensor features")
         model = SlotFeasibility(width)
         model.load_state_dict({key: checkpoint.get_tensor(key) for key in checkpoint.keys()})
     return model.to(device).eval()
@@ -182,8 +184,8 @@ def main():
     if carried.geometry is None:
         parser.error("Use the frozen projected geometry carried model")
     staged = load_staged(args.staged, args.device)
-    x, status, empty, seeds, domains, manifest = _training_rows(
-        args.train, args.device, carried, staged
+    x, status, empty, seeds, domains, manifest = _actor_rows(
+        args.train, "train", args.device, carried, staged
     )
     oof, fold_ids, losses = _fit_oof(x, status, seeds, args.device, args.epochs)
     model, final_loss = fit_scorer(
@@ -191,7 +193,7 @@ def main():
     )
     scores = {"actor_oof": oof, "final_fit_in_sample": _scores(model, x, args.device)}
     if args.incumbent:
-        incumbent = _incumbent(args.incumbent, x.shape[-1], args.device)
+        incumbent = _load_ranker(args.incumbent, x.shape[-1], args.device)
         scores["incumbent_frozen"] = _scores(incumbent, x, args.device)
     results = {name: _report(values, empty, status, domains) for name, values in scores.items()}
     report = {

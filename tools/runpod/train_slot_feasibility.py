@@ -47,7 +47,10 @@ def load_staged(path: Path, device: str):
 
 
 @torch.inference_mode()
-def load_data(path: Path, split: str, device: str, carried, staged, *, act_path: bool):
+def load_data(
+    path: Path, split: str, device: str, carried, staged, *,
+    act_path: bool, require_positive: bool = True,
+):
     with np.load(path, allow_pickle=False) as file:
         if file["split"].item() != split:
             raise ValueError(f"Unexpected split in {path}")
@@ -61,7 +64,12 @@ def load_data(path: Path, split: str, device: str, carried, staged, *, act_path:
             or seeds.dtype.kind not in "iu"
             or status.shape != (len(seeds), CUBE_COUNT)
             or not np.isin(status, (-1, 0, 1)).all()
-            or (not act_path and split == "validation" and not np.all((status == 1).any(axis=1)))
+            or (
+                require_positive
+                and not act_path
+                and split == "validation"
+                and not np.all((status == 1).any(axis=1))
+            )
             or joints.shape != (len(seeds), len(JOINTS))
             or joints.dtype != np.float32
             or not np.isfinite(joints).all()
