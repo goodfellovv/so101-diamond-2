@@ -35,12 +35,13 @@ _ROLE_FOR_PHASE = {
 }
 MOTION_ROLE_COUNT = len(set(_ROLE_FOR_PHASE.values()))
 TURN_MOTION_ROLE = _ROLE_FOR_PHASE[TaskPhase.TURN]
+_HELD_PLACEMENT_KINDS = (0, 0, 1, 0, 1, 1)  # Carry, refine, descend, open, escape, retract.
 
 
 def _held_placement_starts(kind, episode, roles, targets, steps):
     """Locate complete, confirmed held-placement motion sequences."""
     starts = []
-    pattern = (0, 0, 1, 0, 1, 1)  # Carry, refine, descend, open, escape, retract.
+    pattern = _HELD_PLACEMENT_KINDS
     if len(kind) < len(pattern):
         return starts
     windows = np.lib.stride_tricks.sliding_window_view(kind, len(pattern))
@@ -90,6 +91,7 @@ class MacroTargets:
         motion_phase_weights: list[float] | None = None,
         held_replan_boundary_weight: float = 1.0,
         track_goal_approaches: bool = False,
+        track_goal_yaw: bool = False,
     ) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.start = file["start"]
@@ -161,7 +163,7 @@ class MacroTargets:
         self.grasp_frame_anchor = grasp_frame_anchor
         self.phase_motion_heads = phase_motion_heads
         self.turn_frame_anchor = turn_frame_anchor
-        self.placement_yaw_anchor = placement_yaw_anchor
+        self.placement_yaw_anchor = placement_yaw_anchor or track_goal_yaw
         if grasp_frame_anchor and active_phases is None:
             raise ValueError("Grasp frame targets require aligned active phase labels")
         if phase_motion_heads and active_phases is None:
@@ -174,8 +176,10 @@ class MacroTargets:
             raise ValueError("Motion phase weights require aligned active phase labels")
         if held_replan_boundary_weight != 1 and (active_phases is None or not spatial):
             raise ValueError("Held replan weighting requires aligned spatial PLACE labels")
-        if track_goal_approaches and (active_phases is None or not spatial):
-            raise ValueError("Goal anchor supervision requires aligned spatial PLACE labels")
+        if (track_goal_approaches or track_goal_yaw) and (active_phases is None or not spatial):
+            raise ValueError("Goal motion supervision requires aligned spatial PLACE labels")
+        if placement_yaw_anchor and track_goal_yaw:
+            raise ValueError("Motion labels can supervise only one placement yaw head")
         if active_phases is not None:
             if active_phases.shape != (len(self), 2):
                 raise ValueError("Motion supervision requires one active cube/phase pair per frame")
@@ -206,13 +210,21 @@ class MacroTargets:
                 "Weighted %d exact held placement boundaries out of %d frames", total, len(self)
             )
         self.goal_approaches = None
-        if track_goal_approaches:
+        if track_goal_approaches or track_goal_yaw:
             starts = _held_placement_starts(kind, self.episode, roles, self.targets, steps)
             if not starts:
-                raise ValueError("No complete held-placement approaches found for goal anchors")
-            self.goal_approaches = np.zeros(n, dtype=np.bool_)
-            for first in starts:
-                self.goal_approaches[first : first + 2] = True
+                raise ValueError("No complete held-placement sequences found for desired slots")
+            if track_goal_approaches:
+                self.goal_approaches = np.zeros(n, dtype=np.bool_)
+                for first in starts:
+                    self.goal_approaches[first : first + 2] = True
+            if track_goal_yaw:
+                for first in starts:
+                    stop = first + len(_HELD_PLACEMENT_KINDS)
+                    self.targets[first:stop, PLACEMENT_YAW_GATE_INDEX] = 1
+                logging.getLogger(__name__).info(
+                    "Supervising desired staging yaw on %d complete held placements", len(starts)
+                )
         if self.learned_query_boundaries:
             boundaries = np.ones(n, dtype=np.float32)
             boundaries[:-1] = (self.episode[:-1] != self.episode[1:]) | (

@@ -37,6 +37,7 @@ class DiamondACTConfig(ACTConfig):
     use_desired_staging_slot: bool = False
     desired_staging_slot_path: str | None = None
     desired_staging_anchor_loss_weight: float = 0.0
+    desired_staging_yaw_loss_weight: float = 0.0
     use_joint_target_head: bool = False
     use_goal_geometry: bool = False
     use_compression_anchors: bool = False
@@ -118,6 +119,16 @@ class DiamondACTConfig(ACTConfig):
             raise ValueError("Desired staging anchor loss weight must be finite and nonnegative")
         if self.desired_staging_anchor_loss_weight and not self.use_desired_staging_slot:
             raise ValueError("Desired staging anchor supervision requires explicit slots")
+        if not 0 <= self.desired_staging_yaw_loss_weight < math.inf:
+            raise ValueError("Desired staging yaw loss weight must be finite and nonnegative")
+        if self.desired_staging_yaw_loss_weight and (
+            not self.use_desired_staging_slot
+            or self.use_held_placement_yaw_anchor
+            or self.use_world_cardinal_placement_yaw
+        ):
+            raise ValueError(
+                "Desired staging yaw requires explicit slots and no other placement yaw head"
+            )
         if self.desired_staging_slot_path and (
             not self.use_desired_staging_slot or not self.motion_labels_path
         ):

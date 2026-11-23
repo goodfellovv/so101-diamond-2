@@ -149,6 +149,7 @@ def _use_training_labels(preprocessor, config):
         raise ValueError("Held replan weighting requires motion and active phase label files")
     if config.motion_labels_path is not None:
         track_goal_approaches = bool(getattr(config, "desired_staging_anchor_loss_weight", 0))
+        track_goal_yaw = bool(getattr(config, "desired_staging_yaw_loss_weight", 0))
         query_boundaries = getattr(config, "use_learned_query_boundaries", False)
         grasp_frame_anchor = getattr(config, "use_grasp_frame_anchor", False)
         phase_motion_heads = getattr(config, "use_phase_motion_heads", False)
@@ -166,6 +167,7 @@ def _use_training_labels(preprocessor, config):
             or motion_phase_weights is not None
             or held_replan_weight != 1
             or track_goal_approaches
+            or track_goal_yaw
         ):
             if active_phases is None:
                 raise ValueError("Spatial motion gates require aligned active phase labels")
@@ -186,6 +188,7 @@ def _use_training_labels(preprocessor, config):
             motion_phase_weights=motion_phase_weights,
             held_replan_boundary_weight=held_replan_weight,
             track_goal_approaches=track_goal_approaches,
+            track_goal_yaw=track_goal_yaw,
         )
         if any(
             feature is not None and len(feature) != len(motion_targets)

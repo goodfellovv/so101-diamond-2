@@ -16,6 +16,7 @@ from .calibrated_pose import CalibratedCubePoseEncoder
 from .configuration_diamond_act import DiamondACTConfig
 from .cube_labels import CUBE_POSE, POSE_SIZE
 from .dense_pose import DenseCubePoseEncoder
+from .desired_staging_yaw import DesiredStagingYaw
 from .goal_geometry import GoalGeometry
 from .grasp_frame import GraspFrameAnchor
 from .joint_history import HISTORY_AGES, JOINT_HISTORY
@@ -285,6 +286,10 @@ class DiamondACTPolicy(ACTPolicy):
         if config.desired_staging_anchor_loss_weight:
             self.desired_staging_anchor_bias = nn.Embedding(CUBE_COUNT, CUBE_COUNT)
             nn.init.zeros_(self.desired_staging_anchor_bias.weight)
+        self.desired_staging_yaw = None
+        if config.desired_staging_yaw_loss_weight:
+            size = geometry_size + config.robot_state_feature.shape[0]
+            self.desired_staging_yaw = DesiredStagingYaw(size, config.chunk_size)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -357,6 +362,9 @@ class DiamondACTPolicy(ACTPolicy):
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
+        return geometry, target_logits
+
+    def _condition_staging_slot(self, batch: dict[str, Tensor], geometry: Tensor) -> Tensor:
         if self.desired_staging_slot_embedding is not None:
             slots = batch.get(DESIRED_STAGING_SLOT)
             if (
@@ -368,7 +376,7 @@ class DiamondACTPolicy(ACTPolicy):
                 raise ValueError("Expected one integer desired staging slot in [0, 3] per example")
             embedding = self.desired_staging_slot_embedding(slots.long())
             geometry = geometry + embedding.to(geometry.dtype)
-        return geometry, target_logits
+        return geometry
 
     @torch.no_grad()
     def _match_active_target(
@@ -477,7 +485,9 @@ class DiamondACTPolicy(ACTPolicy):
             stats["pinch_loss"] = pinch_loss.detach().item()
         return loss, stats
 
-    def _motion_loss(self, batch: dict[str, Tensor], poses: Tensor) -> tuple[Tensor, dict]:
+    def _motion_loss(
+        self, batch: dict[str, Tensor], poses: Tensor, geometry: Tensor
+    ) -> tuple[Tensor, dict]:
         if MACRO_TARGET not in batch:
             raise ValueError("Motion supervision requires aligned motion_labels_path")
         output, _ = self.model(
@@ -660,6 +670,17 @@ class DiamondACTPolicy(ACTPolicy):
             stats["motion_world_yaw_gate_loss"] = gate.detach().item()
             stats["motion_world_yaw_class_loss"] = yaw.detach().item()
             stats["motion_world_yaw_class_accuracy"] = accuracy.detach().item()
+        if self.desired_staging_yaw is not None:
+            output = self.desired_staging_yaw(torch.cat((geometry, batch[OBS_STATE]), dim=-1))
+            slots = batch[DESIRED_STAGING_SLOT].long()
+            gate, yaw, error, recall = self.desired_staging_yaw.losses(
+                output, slots, target, command_weight
+            )
+            loss = loss + self.config.desired_staging_yaw_loss_weight * (gate + yaw)
+            stats["desired_staging_yaw_gate_loss"] = gate.detach().item()
+            stats["desired_staging_yaw_direction_loss"] = yaw.detach().item()
+            stats["desired_staging_yaw_error_deg"] = error.detach().item()
+            stats["desired_staging_yaw_confident_recall"] = recall.detach().item()
         if self.config.use_learned_query_boundaries:
             query_errors = F.binary_cross_entropy_with_logits(
                 command[..., QUERY_BOUNDARY_INDEX],
@@ -708,7 +729,7 @@ class DiamondACTPolicy(ACTPolicy):
         output, _ = self.model(
             {
                 **batch,
-                OBS_ENV_STATE: geometry,
+                OBS_ENV_STATE: self._condition_staging_slot(batch, geometry),
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
@@ -741,6 +762,11 @@ class DiamondACTPolicy(ACTPolicy):
                 )
         if self.config.use_world_cardinal_placement_yaw:
             output, placement_active = apply_world_cardinal_yaw(output, world_yaw)
+        if self.desired_staging_yaw is not None:
+            yaw = self.desired_staging_yaw(torch.cat((geometry, batch[OBS_STATE]), dim=-1))
+            output, placement_active = self.desired_staging_yaw.apply_yaw(
+                output, yaw, batch[DESIRED_STAGING_SLOT].long()
+            )
         if self.grasp_frame is not None:
             output, _ = self.grasp_frame(output, poses, suppress=placement_active)
         if self.turn_frame is not None:
@@ -771,13 +797,13 @@ class DiamondACTPolicy(ACTPolicy):
         geometry, target_logits = self._geometry(
             batch, poses, active_query=target_labels[0] if target_labels is not None else None
         )
-        act_batch = {**batch, OBS_ENV_STATE: geometry}
+        act_batch = {**batch, OBS_ENV_STATE: self._condition_staging_slot(batch, geometry)}
         if self.residual_action_scale is not None:
             anchor = batch[OBS_STATE].unsqueeze(1)
             # All targets in the chunk are relative to the same observed joint state.
             act_batch[ACTION] = (batch[ACTION] - anchor) / self.residual_action_scale
         if self.config.use_motion_macros:
-            action_loss, stats = self._motion_loss(act_batch, poses)
+            action_loss, stats = self._motion_loss(act_batch, poses, geometry)
         elif self.config.waypoint_loss_weight:
             action_loss, stats = self._waypoint_loss(act_batch)
         elif self.config.action_modes > 1:
@@ -807,7 +833,8 @@ class DiamondACTPolicy(ACTPolicy):
             memory = self._pose_memory if pose_memory is None else pose_memory
             batch = {**batch, POSE_HISTORY: memory.update(poses, pose_slots)}
         geometry, _ = self._geometry(batch, poses)
-        actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: geometry})
+        conditioned = self._condition_staging_slot(batch, geometry)
+        actions = super().predict_action_chunk({**batch, OBS_ENV_STATE: conditioned})
         if self.config.waypoint_loss_weight:
             actions, _, _ = self._waypoint_chunk(actions)
         elif self.config.action_modes > 1:
