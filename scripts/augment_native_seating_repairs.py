@@ -141,6 +141,10 @@ def _variant(origin, index, seed, side_down):
     )
 
 
+def _parent_order(size, seed, shard_index, shard_count):
+    return np.random.default_rng(seed).permutation(size)[shard_index::shard_count]
+
+
 def _settle(sim, parent, occupied, cube, slot, variant):
     _restore(sim, parent)
     if not np.array_equal(_integration(sim), parent.integration) or not np.array_equal(
@@ -239,7 +243,12 @@ def collect(root, args):
     dataset = None
     with DiamondSim() as sim:
         origins = _origins(sim, inputs, parent_refusals)
-        order = np.random.default_rng(args.seed).permutation(len(origins))
+        order = _parent_order(
+            len(origins),
+            args.seed,
+            args.parent_shard_index,
+            args.parent_shard_count,
+        )
         try:
             for index in range(args.variant_offset, args.variant_offset + args.variants_per_origin):
                 # A complete pass gives every native parent a chance before its next variant.
@@ -358,9 +367,16 @@ def collect(root, args):
             "accepted_episodes": len(episodes),
             "shortfall": args.episodes - len(episodes),
             "requested_seeds": len(seeds),
-            "eligible_unique_parents": len(origins),
+            "eligible_unique_parents": len(order),
+            "parent_shard": {
+                "index": args.parent_shard_index,
+                "count": args.parent_shard_count,
+                "order_seed": args.seed,
+                "global_eligible_parents": len(origins),
+                "selected_parent_seeds": [origins[int(index)][2]["seed"] for index in order],
+            },
             "max_variants_per_parent": args.variants_per_origin,
-            "attempt_ceiling": len(origins) * args.variants_per_origin,
+            "attempt_ceiling": len(order) * args.variants_per_origin,
             "attempts": len(trials),
             "training_seeds": sorted({row["source_seed"] for row in episodes}),
             "sources": sources,
@@ -398,9 +414,13 @@ def main():
     parser.add_argument("--variant-offset", type=int, default=0)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--side-down", action="store_true")
+    parser.add_argument("--parent-shard-count", type=int, default=1)
+    parser.add_argument("--parent-shard-index", type=int, default=0)
     args = parser.parse_args()
     if min(args.episodes, args.variants_per_origin) < 1 or min(args.seed, args.variant_offset) < 0:
         parser.error("Choose positive quotas and nonnegative variant seed parameters")
+    if not 0 <= args.parent_shard_index < args.parent_shard_count:
+        parser.error("The zero-based parent shard index must be below the positive shard count")
     output = args.output.absolute()
     if output.exists():
         parser.error("Choose an unused dataset output")
