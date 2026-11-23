@@ -155,7 +155,10 @@ def verify_recovery_holds(reference, candidate):
         raise ValueError("Compare shadow against off, or active against shadow")
 
     def settings(report):
-        totals = {"episodes", "overall", "groups", "arm_profiles", "seed_offset", "recovery_holds"}
+        totals = {
+            "episodes", "overall", "groups", "arm_profiles", "seed_offset", "recovery_holds",
+            "probe_seed",
+        }
         result = {key: value for key, value in report.items() if key not in totals}
         result["initial_side_routing"] = {
             key: value for key, value in result["initial_side_routing"].items() if key != "counts"
@@ -169,6 +172,10 @@ def verify_recovery_holds(reference, candidate):
         raise ValueError("Recovery hold probe settings differ")
     if not candidate["episodes"]:
         raise ValueError("Recovery hold probe has no evaluated episodes")
+    if "probe_seed" in candidate and [row["seed"] for row in candidate["episodes"]] != [
+        candidate["probe_seed"]
+    ]:
+        raise ValueError("Recovery hold probe report differs from its requested seed")
     controls = {row["seed"]: row for row in reference["episodes"]}
     counts = Counter()
     for branch in candidate["episodes"]:

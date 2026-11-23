@@ -32,7 +32,7 @@ from so101_diamond.motion import CartesianLine, JointMove, MotionFailure, PoseMo
 from so101_diamond.motion_context import MOTION_OUTPUT_SIZE
 from so101_diamond.placement_routing import ASSEMBLY_RECOVERY_TICK_LIMIT
 from so101_diamond.scene import TURN_XY
-from so101_diamond.sim import PLACEMENT_DOMAINS
+from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 from so101_diamond.waypoint_labels import TaskPhase
 
 JAW_OPEN = macro.STAGED_RELEASE_MIN_JAW_RAD
@@ -806,6 +806,13 @@ def _run_b1(args, factory, gate, repair, *, side=None):
         rollout.tape.append(trace)
         return output
 
+    candidates = seeds(args.split, args.seed_offset, args.episodes)
+    group = "mixed"
+    probe_seed = getattr(args, "probe_seed", None)
+    if probe_seed is not None:
+        # The mixed evaluator assigns face groups by cohort index, independent of the seed.
+        group = FACE_NAMES[candidates.index(probe_seed) % len(FACE_NAMES)]
+        candidates = range(probe_seed, probe_seed + 1)
     bundle = args.bundle.resolve()
     with (
         patch.object(macro, "_MacroRollout", Watch),
@@ -816,8 +823,8 @@ def _run_b1(args, factory, gate, repair, *, side=None):
         return macro.evaluate_macro(
             str(bundle / "q"),
             args.device,
-            "mixed",
-            seeds(args.split, args.seed_offset, args.episodes),
+            group,
+            candidates,
             3600,
             domain=args.domain,
             batch_size=1,
@@ -881,6 +888,8 @@ def _evaluate(args):
         report["recover_after_staged_grasp"] = True
     if args.recovery_holds != "off":
         report["recovery_holds"] = args.recovery_holds
+    if args.probe_seed is not None:
+        report["probe_seed"] = args.probe_seed
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -1201,6 +1210,7 @@ def main():
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
     evaluate.add_argument("--initial-side-checkpoint", type=Path)
     evaluate.add_argument("--recovery-holds", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--probe-seed", type=int, help="Run one seed in its original cohort group")
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -1252,6 +1262,11 @@ def main():
             parser.error("Initial side selection requires --recover-after-staged-grasp")
         if args.recovery_holds != "off" and args.initial_side_checkpoint is None:
             parser.error("The recovery hold probe requires the initial side route")
+        if args.probe_seed is not None and (
+            args.recovery_holds == "off"
+            or args.probe_seed not in seeds(args.split, args.seed_offset, args.episodes)
+        ):
+            parser.error("--probe-seed requires a recovery hold probe and a seed in its cohort")
         if args.task in STAGE_THREE_TASKS:
             if not 1 <= _tick_budget(args) <= 3600:
                 parser.error("Stage-three budget must be between 1 and 3600 ticks")
