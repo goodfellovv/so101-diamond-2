@@ -12,7 +12,7 @@ STAGED_MIN = 0.75
 UNSTAGED_MAX = 0.25
 HELD_MIN = 0.90
 CLOSED_JAW_MAX_RAD = 0.25
-ORIENTATION_MIN = 0.70
+BLUE_UP_POSTERIOR_MIN = 0.70
 BLUE_UP_DOT_MIN = 0.90
 
 
@@ -76,9 +76,12 @@ def load_stage_two_gate(
         held = held_logit.sigmoid().item()
         if not held >= HELD_MIN:
             return None
-        confidence, selected = classes.float().softmax(-1).max(dim=-1)
+        probabilities = classes.float().softmax(-1)[0]
+        confidence, selected = probabilities.max(dim=-1)
         confidence = confidence.item()
-        blue_up_dot = (frame @ carried.orientations[selected])[0, 2, 2].item()
+        blue_up_dots = (carried.orientations[:, :, 2] * frame[0, 2]).sum(dim=-1)
+        blue_up_dot = blue_up_dots[selected].item()
+        blue_up_mass = torch.where(blue_up_dots >= BLUE_UP_DOT_MIN, probabilities, 0).sum().item()
         return {
             "predicted_staged_slots": pair,
             "staged_probabilities": scores.tolist(),
@@ -86,7 +89,8 @@ def load_stage_two_gate(
             "jaw_rad": jaw,
             "orientation_confidence": confidence if np.isfinite(confidence) else None,
             "predicted_blue_up_dot": blue_up_dot if np.isfinite(blue_up_dot) else None,
-            "blue_up_eligible": confidence >= ORIENTATION_MIN and blue_up_dot >= BLUE_UP_DOT_MIN,
+            "blue_up_posterior": blue_up_mass if np.isfinite(blue_up_mass) else None,
+            "blue_up_eligible": blue_up_mass >= BLUE_UP_POSTERIOR_MIN,
         }
 
     return gate
