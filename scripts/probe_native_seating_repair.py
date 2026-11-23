@@ -19,7 +19,10 @@ from native_held_release import _read_start, write_json
 from so101_diamond.expert import ExpertFailure
 from so101_diamond.held_orientation import CAMERA_KEYS
 from so101_diamond.held_placement_eval import _cube_contacts, _PlacementScore, _staging_disturbed
+from so101_diamond.joint_history import HISTORY_AGES
+from so101_diamond.learning import SPLIT_SIZE, SPLIT_START
 from so101_diamond.macro_rollout import _LiftScore
+from so101_diamond.motion_context import HISTORY_COUNT, HISTORY_WIDTH
 from so101_diamond.motion_trace import TracedExpert
 from so101_diamond.partial_demo import staged_assignments
 from so101_diamond.recovery import _integration, _restore
@@ -153,28 +156,59 @@ def _replay_frame(sim, manifest, row, sample, physical):
     }
 
 
-def _cohort(manifest, report_path, previous):
-    capture, report = [json.loads(path.read_text()) for path in (manifest, report_path)]
-    if any(
-        r.get("objective") != OBJECTIVE or r.get("split") != "validation" for r in (capture, report)
+def _repair_context(sim, manifest, sample):
+    path = (manifest.parent / sample["features"]).resolve()
+    if not path.is_relative_to(manifest.parent):
+        raise ValueError("Repair context escapes the native capture")
+    with np.load(path, allow_pickle=False) as features:
+        q, history, prehistory = (
+            features[key] for key in ("q", "joint_history", "motion_prehistory")
+        )
+    if (
+        history.ndim != 2
+        or history.shape[1:] != q.shape
+        or not 1 <= len(history) <= max(HISTORY_AGES) + 1
+        or prehistory.shape != (HISTORY_COUNT, HISTORY_WIDTH)
+        or any(a.dtype != np.float32 or not np.isfinite(a).all() for a in (q, history, prehistory))
+        or not np.array_equal(q, history[-1])
+        or not np.array_equal(sim.state, q)
     ):
-        raise ValueError("Expected exact native seating validation capture and score")
+        raise ValueError(f"Repair histories do not match the replayed observation in {path}")
+    return history, prehistory
+
+
+def _cohort(manifest, report_path, previous, *, split="validation"):
+    capture, report = [json.loads(path.read_text()) for path in (manifest, report_path)]
+    if any(r.get("objective") != OBJECTIVE or r.get("split") != split for r in (capture, report)):
+        raise ValueError(f"Expected exact native seating {split} capture and score")
     meta = report["seating_shadow_diagnostic"]
     if meta["criteria"] != capture["seating_shadow"] or any(
         meta[key] != capture[key] for key in ("domain", "seed_start", "seed_stop")
     ):
         raise ValueError("Native seating report does not match the capture")
     seed_ids = {trial["seed"] for trial in capture["trials"]}
-    if seed_ids != set(range(meta["seed_start"], meta["seed_stop"])) or previous & seed_ids:
+    first, stop = meta["seed_start"], meta["seed_stop"]
+    if (
+        not SPLIT_START[split] <= first < stop <= SPLIT_START[split] + SPLIT_SIZE
+        or seed_ids != set(range(first, stop))
+        or previous & seed_ids
+    ):
         raise ValueError("Invalid or overlapping native seed coverage")
     previous.update(seed_ids)
+    last_openings = {}
     for raw, row in zip(capture["cases"], report["cases"], strict=True):
-        if raw["seed"] not in seed_ids or any(row[key] != value for key, value in raw.items()):
+        seed, tick = raw["seed"], raw["opening_tick"]
+        if (
+            seed not in seed_ids
+            or tick <= last_openings.get(seed, -1)
+            or any(row[key] != value for key, value in raw.items())
+        ):
             raise ValueError("Native release cases differ across capture and score")
-    return sorted(report["cases"], key=lambda row: (row["seed"], row["opening_tick"]))
+        last_openings[seed] = tick
+    return report["cases"]
 
 
-def _assay(sim, manifest, rows):
+def _frames(rows):
     chosen = set()
     for row in rows:
         seed, slot = row["seed"], row["target"]["slot"]
@@ -192,7 +226,7 @@ def _assay(sim, manifest, rows):
             ),
         }
         if not paired:
-            yield event | {"admission": "no_seating_sample"}
+            yield event | {"admission": "no_seating_sample"}, row, None, None
         for sample, physical in paired:
             if (sample["kind"], sample["tick"]) != (physical["kind"], physical["tick"]):
                 raise ValueError("Reading a physical label from the wrong seating frame")
@@ -206,19 +240,27 @@ def _assay(sim, manifest, rows):
             if refusal is None and seed in chosen:
                 refusal = "later_eligible_same_seed"
             if refusal is not None:
-                yield item | {"admission": refusal}
+                yield item | {"admission": refusal}, row, sample, physical
                 continue
             if slot not in range(CUBE_COUNT):
                 raise ValueError("Eligible repair needs a known intended staging slot")
             chosen.add(seed)
-            cube = physical["released_cube"]
-            staged, receipt = _replay_frame(sim, manifest, row, sample, physical)
-            teacher = _RepairExpert(sim, cube, slot, staged)
-            item |= receipt | {"protected_staged": staged}
-            if cube in staged.values() or _staging_disturbed(teacher, staged, *_cube_contacts(sim)):
-                yield item | {"admission": "prior_or_released_cube_not_free"}
-            else:
-                yield item | {"admission": "teacher_trial", **teacher.repair()}
+            yield item, row, sample, physical
+
+
+def _assay(sim, manifest, rows):
+    for item, row, sample, physical in _frames(rows):
+        if "admission" in item:
+            yield item
+            continue
+        cube, slot = item["released_cube"], item["intended_slot"]
+        staged, receipt = _replay_frame(sim, manifest, row, sample, physical)
+        teacher = _RepairExpert(sim, cube, slot, staged)
+        item |= receipt | {"protected_staged": staged}
+        if cube in staged.values() or _staging_disturbed(teacher, staged, *_cube_contacts(sim)):
+            yield item | {"admission": "prior_or_released_cube_not_free"}
+        else:
+            yield item | {"admission": "teacher_trial", **teacher.repair()}
 
 
 def main():
