@@ -79,7 +79,7 @@ def _episode(row, trial, sources, outcome, max_steps=320):
     if next_slot:
         protected = {int(cell): body for cell, body in trial["protected_staged"].items()}
         if (
-            len(occupied) not in (2, 3)
+            len(occupied) not in (1, 2, 3)
             or occupied != protected.keys()
             or cube in protected.values()
             or protected.get(original_slot) != released
