@@ -168,6 +168,7 @@ class RetreatProbe(_PilotRollout):
         self.seated = event["settling"]["actual_slot"] == self.new[0]
         self.required = self.prior | ({self.new} if self.seated else set())
         self.boundary = self.monitor = self.intervention = self.native_contact = None
+        self.source_parity = False
         self.missing = Counter()
 
     def _receipt(self, prediction):
@@ -230,13 +231,14 @@ class RetreatProbe(_PilotRollout):
             return super()._execute(prediction)
         actual = self._receipt(prediction)
         self.boundary = self._boundary(actual)
+        self.source_parity = self._matches_source(self.boundary)
         self.monitor = dict(
             boundary_tick=self.steps,
             loss_ticks={},
             new_intended_at_boundary=list(self.new) in self.boundary["present"],
             new_intended_previously_confirmed=self.seated,
         )
-        if actual != target or (
+        if not self.source_parity or (
             self.stock is not None and self.boundary != self.stock[self.seed]["boundary"]
         ):
             self.intervention = dict(status="prefix_mismatch")
@@ -247,13 +249,17 @@ class RetreatProbe(_PilotRollout):
             self.intervention = dict(status="precontact_release_or_geometry_refused")
             return super()._execute(prediction)
         try:
-            motion, plans, terminal, hold, end = _certify(
-                self.sim, self.last_command, self.required
-            )
+            motion, plans, terminal, hold, end = self._teacher_plan()
         except MotionFailure as error:
             self.intervention = dict(status="teacher_refused", reason=str(error))
             return super()._execute(prediction)
         return self._retreat(motion, plans, terminal, hold, end)
+
+    def _matches_source(self, boundary):
+        return boundary["issue"] == self.target["issue"]
+
+    def _teacher_plan(self):
+        return _certify(self.sim, self.last_command, self.required)
 
     def _retreat(self, motion, plans, terminal, hold, end):
         self.intervention = dict(
@@ -357,12 +363,13 @@ class RetreatProbe(_PilotRollout):
                 monitor=self.monitor,
                 intervention=self.intervention,
                 native_contact=self.native_contact,
+                source_boundary_parity=self.source_parity,
             )
         return result
 
 
-def _wave(args, rows, factory, selected, stock=None):
-    class Trace(RetreatProbe):
+def _wave(args, rows, factory, selected, stock=None, *, rollout_class=RetreatProbe):
+    class Trace(rollout_class):
         targets = selected
 
     Trace.stock = stock
@@ -395,7 +402,7 @@ def _wave(args, rows, factory, selected, stock=None):
             lost = {cube for _, cube in selected[seed]["event"]["prior_loss"]["assignments"]}
             if (
                 boundary is None
-                or boundary["issue"] != selected[seed]["issue"]
+                or not audit["source_boundary_parity"]
                 or contact is None
                 or not any(contact["pads"][c] for c in lost)
             ):
