@@ -188,7 +188,7 @@ class _Trace(_FullProbe):
         return result
 
 
-def _observe_native(args, original, factory):
+def _observe_native(args, original, factory, *, rollout_class=_Trace):
     solve = motion.least_squares
     decode = macro.decode_motion
 
@@ -206,7 +206,7 @@ def _observe_native(args, original, factory):
         return result
 
     with patch.object(motion, "least_squares", watch_solve), patch.object(macro, "decode_motion", watch_decode):
-        return _wave(args, original, factory, rollout_class=_Trace)
+        return _wave(args, original, factory, rollout_class=rollout_class)
 
 
 def main():
