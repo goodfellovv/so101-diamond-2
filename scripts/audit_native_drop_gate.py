@@ -834,15 +834,16 @@ def _repeated_native(trial, prior, accepted):
     }
 
 
-def _observer(args):
+def _observer(args, *, factory=None):
     import torch
 
-    factory, _ = load_adjustment(
-        args.carried_yaw_checkpoint,
-        args.device,
-        feasibility_path=args.slot_feasibility_checkpoint,
-        staged_path=args.staged_slots_checkpoint,
-    )
+    if factory is None:
+        factory, _ = load_adjustment(
+            args.carried_yaw_checkpoint,
+            args.device,
+            feasibility_path=args.slot_feasibility_checkpoint,
+            staged_path=args.staged_slots_checkpoint,
+        )
     carried, _, _, _, staged = factory.args
 
     @torch.inference_mode()
