@@ -373,8 +373,8 @@ def _write_seating(root, index, case, primary, classify):
 
 def _collect(args, root):
     record_context = getattr(args, "record_repair_context", False)
-    if record_context and (args.split != "train" or not args.seating_shadow):
-        raise ValueError("Seating repair context requires train split and seating shadow")
+    if record_context and (args.split not in ("train", "validation") or not args.seating_shadow):
+        raise ValueError("Seating repair context requires seating shadow on train or validation")
     requested = seeds(args.split, args.seed_offset, args.seeds)
     exclusions = _excluded_cohorts(requested, args.exclude_seeds_from)
     original_load = native.load_adjustment
@@ -487,6 +487,7 @@ def _collect(args, root):
                         **(
                             {
                                 "repair_context": {
+                                    "split": args.split,
                                     "features": ("joint_history", "motion_prehistory"),
                                     "kinds": ("primary", "delayed"),
                                 }
