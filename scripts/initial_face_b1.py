@@ -9,9 +9,10 @@ from so101_diamond.cube_labels import POSE_SIZE
 from so101_diamond.scene import CUBE_COUNT
 
 DOWN_DOT = -0.80
+ALL_UP_DOT = 0.80
 
 
-def choose_initial_primary(poses):
+def choose_initial_primary(poses, *, all_up_enabled=False):
     finite = poses is not None and poses.shape == (CUBE_COUNT, POSE_SIZE)
     finite = finite and np.isfinite(poses).all()
     dots = None
@@ -20,16 +21,24 @@ def choose_initial_primary(poses):
         lengths = np.linalg.norm(normals, axis=1)
         if np.isfinite(lengths).all() and np.all(lengths > 1e-6):
             dots = np.clip(normals[:, 2] / lengths, -1, 1).astype(float).tolist()
-    down = min(dots) <= DOWN_DOT if dots is not None else None
-    return {
-        "actor": "broad" if down is False else "q",
+    minimum = min(dots) if dots is not None else None
+    down = minimum <= DOWN_DOT if minimum is not None else None
+    up = minimum >= ALL_UP_DOT if minimum is not None else None
+    role = "q"
+    if down is False:
+        role = "all_up" if all_up_enabled and up else "broad"
+    selection = {
+        "actor": role,
         "predicted_blue_down": down,
         "blue_normal_z": dots,
         "q_pose_rows": poses.tolist() if finite else None,
     }
+    if all_up_enabled:
+        selection["predicted_all_up"] = up
+    return selection
 
 
-def summarize_initial(episodes):
+def summarize_initial(episodes, *, all_up_enabled=False):
     strata = {}
     for row in episodes:
         choice = row["initial_face_selection"]
@@ -42,21 +51,38 @@ def summarize_initial(episodes):
             unknown=choice["predicted_blue_down"] is None,
             successes=row["success"],
         )
+        if all_up_enabled:
+            counts.update(
+                all_up=choice["actor"] == "all_up",
+                predicted_all_up=choice["predicted_all_up"] is True,
+            )
     return {key: dict(counts) for key, counts in strata.items()}
 
 
 def _canonical_query(query, index, selected):
-    if selected != "broad":
+    if selected == "q":
         return query
     calls = query["calls"][1 if index == 0 else 0 :]
     return query | {
-        "selected": "q" if query["selected"] == "broad" else query["selected"],
-        "calls": [call | {"actor": "q"} if call["actor"] == "broad" else call for call in calls],
+        "selected": "q" if query["selected"] == selected else query["selected"],
+        "calls": [call | {"actor": "q"} if call["actor"] == selected else call for call in calls],
     }
 
 
-def verify_initial(q, broad, routed, *, digest):
+def verify_initial(q, broad, routed, *, digest, all_up=None):
     routing = routed["initial_face_routing"]
+    all_up_enabled = all_up is not None
+    if all_up_enabled != ("all_up_checkpoint" in routing):
+        raise ValueError("Supply the all-up standalone report only for three-way routing")
+    standalone = {"q": q, "broad": broad}
+    if all_up_enabled:
+        if (
+            routing["predicted_all_up_dot"] != ALL_UP_DOT
+            or Path(all_up["checkpoint"]).resolve() != Path(routing["all_up_checkpoint"]).resolve()
+        ):
+            raise ValueError("Expected the matched all-up checkpoint and face threshold")
+        standalone["all_up"] = all_up
+    reports = (*standalone.values(), routed)
     identity = ("seed", "domain", "group", "arm_profile")
     shared_checkpoints = (
         "staged_checkpoint",
@@ -82,21 +108,21 @@ def verify_initial(q, broad, routed, *, digest):
         routing["predicted_down_dot"] != DOWN_DOT
         or q["checkpoint"] != routed["checkpoint"]
         or Path(broad["checkpoint"]).resolve() != Path(routing["alternate_checkpoint"]).resolve()
-        or any(report["mode"] != "off" for report in (q, broad, routed))
-        or any(q[key] != broad[key] or q[key] != routed[key] for key in settings)
+        or any(report["mode"] != "off" for report in reports)
+        or any(report[key] != q[key] for report in reports[1:] for key in settings)
         or any(
-            len({Path(report[key]).resolve() for report in (q, broad, routed)}) != 1
+            len({Path(report[key]).resolve() for report in reports}) != 1
             for key in shared_checkpoints
         )
     ):
         raise ValueError("Expected the exact matched stock B1 settings and checkpoints")
     counts = Counter()
     diagnostics = {"repair_pilot", "initial_face_selection"}
-    for q_row, broad_row, row in zip(
-        q["episodes"], broad["episodes"], routed["episodes"], strict=True
-    ):
+    for *standalone_rows, row in zip(*(report["episodes"] for report in reports), strict=True):
+        reference_rows = dict(zip(standalone, standalone_rows, strict=True))
+        q_row, broad_row = reference_rows["q"], reference_rows["broad"]
         seed = row["seed"]
-        if any(q_row[key] != broad_row[key] or q_row[key] != row[key] for key in identity):
+        if any(other[key] != row[key] for other in standalone_rows for key in identity):
             raise ValueError(f"Initial face routing reset differs at seed {seed}")
         choice, tested = row["initial_face_selection"], row["repair_pilot"]
         poses = choice["q_pose_rows"]
@@ -104,7 +130,7 @@ def verify_initial(q, broad, routed, *, digest):
         first = tested["queries"][0]
         q_first = q_row["repair_pilot"]["queries"][0]
         if (
-            choice != choose_initial_primary(poses)
+            choice != choose_initial_primary(poses, all_up_enabled=all_up_enabled)
             or first["tick"] != 0
             or any(
                 first[key] != q_first[key] for key in ("tick", "actuators_before", "observation")
@@ -114,7 +140,7 @@ def verify_initial(q, broad, routed, *, digest):
         ):
             raise ValueError(f"Initial Q observer receipt differs at seed {seed}")
         actor = choice["actor"]
-        expected = broad_row if actor == "broad" else q_row
+        expected = reference_rows[actor]
         reference = expected["repair_pilot"]
         if (
             reference["actuator_sha256"] != tested["actuator_sha256"]
@@ -137,7 +163,9 @@ def verify_initial(q, broad, routed, *, digest):
             gains_vs_q=row["success"] and not q_row["success"],
             losses_vs_q=q_row["success"] and not row["success"],
         )
-    by_face = summarize_initial(routed["episodes"])
+        if all_up_enabled:
+            counts["all_up_successes"] += reference_rows["all_up"]["success"]
+    by_face = summarize_initial(routed["episodes"], all_up_enabled=all_up_enabled)
     if routing["by_initial_face"] != by_face:
         raise ValueError("Initial face routing summary disagrees with the episode receipts")
     return dict(counts) | {"by_initial_face": by_face}

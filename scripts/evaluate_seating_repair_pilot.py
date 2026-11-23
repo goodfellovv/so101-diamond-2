@@ -13,7 +13,13 @@ import mujoco
 import numpy as np
 from carried_yaw_pilot import intended_slot, load_adjustment
 from evaluate_slot_reroute import AssemblyReroute
-from initial_face_b1 import DOWN_DOT, choose_initial_primary, summarize_initial, verify_initial
+from initial_face_b1 import (
+    ALL_UP_DOT,
+    DOWN_DOT,
+    choose_initial_primary,
+    summarize_initial,
+    verify_initial,
+)
 from native_held_release import write_json
 
 from so101_diamond import macro_rollout as macro
@@ -517,12 +523,17 @@ class _PilotRollout(macro._MacroRollout):
         return result
 
 
-def _run_b1(args, factory, gate, repair, alternate=None):
+def _run_b1(args, factory, gate, repair, alternate=None, all_up=None):
     base_handoff, base_primary = macro._predict_assembly_handoff, macro._primary_chunk
     base_predict = macro._predict_macro_outputs
     trace, observation, policies, current = None, None, {}, None
     read_held_phase, phase_logits = False, None
     validated = False
+    alternates = {
+        role: actor
+        for role, actor in (("broad", alternate), ("all_up", all_up))
+        if actor is not None
+    }
 
     class Watch(_PilotRollout):
         pass
@@ -555,22 +566,25 @@ def _run_b1(args, factory, gate, repair, alternate=None):
         else:
             output = base_predict(policy, preprocess, observations, count, **kwargs)
         record(policy, observations, output)
-        if (
-            alternate is not None
-            and current.initial_primary is None
-            and policies[id(policy)] == "q"
-        ):
+        if alternates and current.initial_primary is None and policies[id(policy)] == "q":
             if current.steps != 0 or not kwargs.get("with_poses") or output[1] is None:
                 raise RuntimeError("Initial face routing requires the first native Q pose query")
-            current.initial_primary = choose_initial_primary(output[1][0])
-            if current.initial_primary["actor"] == "broad":
-                output = base_predict(*alternate, observations, count, **kwargs)
-                record(alternate[0], observations, output)
+            current.initial_primary = choose_initial_primary(
+                output[1][0], all_up_enabled=all_up is not None
+            )
+            selected = alternates.get(current.initial_primary["actor"])
+            if selected is not None:
+                output = base_predict(*selected, observations, count, **kwargs)
+                record(selected[0], observations, output)
         return output
 
+    def selected_primary(rollout, actor):
+        if rollout.initial_primary is None:
+            return actor
+        return alternates.get(rollout.initial_primary["actor"], actor)
+
     def primary(rollout, actor, commands, estimate, count, *, compressing=False):
-        if rollout.initial_primary is not None and rollout.initial_primary["actor"] == "broad":
-            actor = alternate
+        actor = selected_primary(rollout, actor)
         output = base_primary(rollout, actor, commands, estimate, count, compressing=compressing)
         trace["selected"] = policies[id(actor[0])]
         if rollout.gate is not None and not compressing:
@@ -602,9 +616,9 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                 )
             ):
                 raise ValueError("Held stage three requires the incumbent Q routing and joint head")
-            if alternate is not None:
-                primary_policy, alternate_policy = actor[0], alternate[0]
-                macro._validate_staged_policy(primary_policy, alternate_policy, label="non-down")
+            for name, (alternate_policy, _) in alternates.items():
+                primary_policy = actor[0]
+                macro._validate_staged_policy(primary_policy, alternate_policy, label=name)
                 paired_flags = ("use_joint_target_head", "use_learned_query_boundaries")
                 if (
                     any(
@@ -618,7 +632,7 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                     )
                 ):
                     raise ValueError(
-                        "Expected a non-down checkpoint with the incumbent motion schema"
+                        f"Expected the {name} checkpoint to match the incumbent motion schema"
                     )
             validated = True
         current = rollout
@@ -626,10 +640,8 @@ def _run_b1(args, factory, gate, repair, alternate=None):
         read_held_phase = rollout._awaiting_held() and observation[STATE][-1] <= 0.25
         phase_logits = None
         policies = {id(actor[0]): "q"}
-        if alternate is not None:
-            policies[id(alternate[0])] = "broad"
-            if rollout.initial_primary is not None and rollout.initial_primary["actor"] == "broad":
-                actor = alternate
+        policies.update({id(policy): role for role, (policy, _) in alternates.items()})
+        actor = selected_primary(rollout, actor)
         for name in ("staged", "late_assembly", "assembly_recovery"):
             if actors.get(name) is not None:
                 policies[id(actors[name][0])] = name
@@ -681,7 +693,7 @@ def _run_b1(args, factory, gate, repair, alternate=None):
                 output = macro._predict_specialist(
                     rollout, observations, actors["staged"], actors["staged_motions_per_query"]
                 )
-        if trace["selected"] not in ("q", "broad", "repair"):
+        if trace["selected"] not in ("q", "broad", "all_up", "repair"):
             rollout._expire("native_specialist_selected")
             if rollout._awaiting_held():
                 rollout.held_arm.update(status="native_specialist_selected", end_tick=rollout.steps)
@@ -745,16 +757,25 @@ def _evaluate(args):
             or repair[0].config.chunk_size < REPAIR_CADENCE
         ):
             raise ValueError("Expected desired-slot repair ACT with the validated cadence")
-    alternate = None
+    alternate = all_up = None
     if args.initial_non_down_checkpoint is not None:
         alternate = _load_act(str(args.initial_non_down_checkpoint), args.device)[:2]
-    report = _run_b1(args, factory, gate, repair, alternate)
+    if args.initial_all_up_checkpoint is not None:
+        all_up = _load_act(str(args.initial_all_up_checkpoint), args.device)[:2]
+    report = _run_b1(args, factory, gate, repair, alternate, all_up)
     if alternate is not None:
         report["initial_face_routing"] = {
             "predicted_down_dot": DOWN_DOT,
             "alternate_checkpoint": str(args.initial_non_down_checkpoint.absolute()),
-            "by_initial_face": summarize_initial(report["episodes"]),
+            "by_initial_face": summarize_initial(
+                report["episodes"], all_up_enabled=all_up is not None
+            ),
         }
+        if all_up is not None:
+            report["initial_face_routing"].update(
+                predicted_all_up_dot=ALL_UP_DOT,
+                all_up_checkpoint=str(args.initial_all_up_checkpoint.absolute()),
+            )
     report.update(
         split=args.split,
         seed_offset=args.seed_offset,
@@ -940,6 +961,7 @@ def main():
     evaluate.add_argument("--compress-after-stage-three", action="store_true")
     evaluate.add_argument("--stock-compression", choices=("off", "shadow", "active"), default="off")
     evaluate.add_argument("--initial-non-down-checkpoint", type=Path)
+    evaluate.add_argument("--initial-all-up-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
     evaluate.add_argument("--seed-offset", type=int, required=True)
@@ -956,15 +978,19 @@ def main():
     verify_face = modes.add_parser("verify-initial-routing")
     for name in ("q", "broad", "routed"):
         verify_face.add_argument(name, type=Path)
+    verify_face.add_argument("--all-up", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         _verify(args.off, args.candidate)
     elif args.command == "verify-initial-routing":
         reports = (json.loads(path.read_text()) for path in (args.q, args.broad, args.routed))
-        print(json.dumps(verify_initial(*reports, digest=_digest)))
+        all_up = json.loads(args.all_up.read_text()) if args.all_up is not None else None
+        print(json.dumps(verify_initial(*reports, digest=_digest, all_up=all_up)))
     else:
         if args.report.exists():
             parser.error("Choose an unused pilot report")
+        if args.initial_all_up_checkpoint is not None and args.initial_non_down_checkpoint is None:
+            parser.error("The all-up checkpoint requires --initial-non-down-checkpoint")
         if args.initial_non_down_checkpoint is not None and (
             args.mode != "off" or args.task != "repair" or args.stock_compression != "off"
         ):
