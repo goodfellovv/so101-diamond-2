@@ -4,6 +4,7 @@
 import argparse
 import json
 from collections import Counter
+from dataclasses import replace
 from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,13 +14,13 @@ from unittest.mock import patch
 import numpy as np
 from evaluate_slot_reroute import B1_MAX_STEPS, evaluate
 from native_held_release import write_json
+from scipy.spatial.transform import Rotation
 
 from so101_diamond import macro_rollout
 from so101_diamond.expert import Expert, ExpertFailure
 from so101_diamond.learning import _episode_result, _summary, seeds
 from so101_diamond.recovery import STATE_SPEC, _integration, _loose_rejection
-from so101_diamond.reset_reference import _layout_with_down_count
-from so101_diamond.sim import HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim
+from so101_diamond.sim import FACE_ROTATIONS, HOLD_STEPS, PLACEMENT_DOMAINS, DiamondSim, Layout
 
 SPLIT = "validation"
 GROUP = "blue_down"
@@ -46,6 +47,28 @@ def _sha(array):
 def _file_sha(path):
     with path.open("rb") as handle:
         return file_digest(handle, "sha256").hexdigest()
+
+
+# Same reset transformation as ce44cbf, with the older incumbent runtime imports.
+def _layout_with_down_count(layout: Layout, seed: int, count: int) -> Layout:
+    faces = layout.faces.copy()
+    down = np.flatnonzero(faces == 1)
+    missing = count - len(down)
+    if missing == 0:
+        return layout
+    rng = np.random.default_rng([seed, count])
+    if missing > 0:
+        changed = rng.choice(np.flatnonzero(faces != 1), missing, replace=False)
+        faces[changed] = 1
+    else:
+        changed = rng.choice(down, -missing, replace=False)
+        faces[changed] = rng.choice((0, 2, 3, 4, 5), size=-missing)
+
+    # Keep the sampled table yaw while replacing only the face orientation.
+    yaw = layout.rotations[changed] * FACE_ROTATIONS[layout.faces[changed]].inv()
+    quaternions = layout.rotations.as_quat()
+    quaternions[changed] = (yaw * FACE_ROTATIONS[faces[changed]]).as_quat()
+    return replace(layout, faces=faces, rotations=Rotation.from_quat(quaternions))
 
 
 def _reset_exact(sim, seed, domain, count):
