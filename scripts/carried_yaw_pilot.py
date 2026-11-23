@@ -30,12 +30,12 @@ def intended_slot(nominal):
     return slot if distances[slot] <= _MAX_SLOT_DISTANCE_M else None
 
 
-def select_slot(scores, q_slot):
+def select_slot(scores, q_slot, *, minimum_alternate_score=_MIN_ALTERNATE_SCORE):
     """Return the best alternative only when all three confidence bounds pass."""
     best = max((slot for slot in range(len(scores)) if slot != q_slot), key=scores.__getitem__)
     accept = (
         scores[q_slot] < _MAX_Q_SLOT_SCORE
-        and scores[best] >= _MIN_ALTERNATE_SCORE
+        and scores[best] >= minimum_alternate_score
         and scores[best] - scores[q_slot] >= _MIN_SCORE_GAIN
     )
     return best, best if accept else None
@@ -82,6 +82,9 @@ def _load_feasibility(path, staged_path, device):
         act_path = json.loads(meta.get("act_path", "false"))
         if not isinstance(act_path, bool):
             raise ValueError("Expected a boolean ACT path feature flag")
+        minimum_score = float(meta.get("minimum_alternate_score", _MIN_ALTERNATE_SCORE))
+        if not 0.5 <= minimum_score <= 1.0:
+            raise ValueError("Slot feasibility confidence must be between 0.5 and 1.0")
         scorer = SlotFeasibility(int(meta["features"]))
         scorer.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
     staged = None
@@ -96,7 +99,7 @@ def _load_feasibility(path, staged_path, device):
                 {name: checkpoint.get_tensor(name) for name in checkpoint.keys()}
             )
         staged.to(device).eval()
-    return scorer.to(device).eval(), staged, act_path
+    return scorer.to(device).eval(), staged, act_path, minimum_score
 
 
 def load_adjustment(
@@ -120,16 +123,19 @@ def load_adjustment(
         model.load_state_dict({name: checkpoint.get_tensor(name) for name in checkpoint.keys()})
     model.to(device).eval()
     scorer, staged, act_path = None, None, False
+    minimum_score = _MIN_ALTERNATE_SCORE
     metadata = {"geometry_scorer": geometry_scorer, "render_size": IMAGE_SIZE}
     if feasibility_path is not None:
         if not geometry_scorer:
             raise ValueError("Slot feasibility requires the geometric 144-pixel carried head")
-        scorer, staged, act_path = _load_feasibility(feasibility_path, staged_path, device)
+        scorer, staged, act_path, minimum_score = _load_feasibility(
+            feasibility_path, staged_path, device
+        )
         metadata["slot_feasibility"] = {
             "checkpoint": str(feasibility_path),
             "staged_slots_checkpoint": str(staged_path) if staged_path is not None else None,
             "maximum_q_score_exclusive": _MAX_Q_SLOT_SCORE,
-            "minimum_alternate_score": _MIN_ALTERNATE_SCORE,
+            "minimum_alternate_score": minimum_score,
             "minimum_score_gain": _MIN_SCORE_GAIN,
             "minimum_carry_height_m": _MIN_CARRY_HEIGHT_M,
             "minimum_transfer_height_m": _MIN_TRANSFER_HEIGHT_M,
@@ -137,11 +143,14 @@ def load_adjustment(
         }
     return partial(
         _new_adjustment, model, device, compensate, scorer, staged,
-        reroute_only=reroute_only, act_path=act_path,
+        reroute_only=reroute_only, act_path=act_path, minimum_alternate_score=minimum_score,
     ), metadata
 
 
-def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=False, act_path=False):
+def _new_adjustment(
+    model, device, compensate, scorer, staged, *, reroute_only=False, act_path=False,
+    minimum_alternate_score=_MIN_ALTERNATE_SCORE,
+):
     import torch
 
     from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -221,7 +230,9 @@ def _new_adjustment(model, device, compensate, scorer, staged, *, reroute_only=F
             probabilities = scorer(features)[0].sigmoid().cpu().numpy()
             if not np.isfinite(probabilities).all():
                 return prediction, "invalid_feasibility_scores", trace
-            alternate, locked_slot = select_slot(probabilities, q_slot)
+            alternate, locked_slot = select_slot(
+                probabilities, q_slot, minimum_alternate_score=minimum_alternate_score
+            )
             trace["slot_feasibility"] = {
                 "q_slot": q_slot,
                 "best_alternate": alternate,
