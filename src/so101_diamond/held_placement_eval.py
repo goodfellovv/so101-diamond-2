@@ -165,6 +165,7 @@ def _run_case(
     policy, preprocess, prefix, cube, occupied, seed, group, args, *,
     desired_slot=None,
     motion_adjustment=None,
+    first_query=None,
 ) -> dict:
     config = policy.config
     sim = prefix.sim
@@ -198,6 +199,11 @@ def _run_case(
         if goal is not None:
             observation[DESIRED_STAGING_SLOT] = goal
         commands = _predict_macros(policy, preprocess, [observation], args.motions_per_query)[0]
+        if first_query is not None:
+            rollout.motion_adjustment = first_query(
+                observation, commands, sim.limits, args.max_steps, float(rollout.last_command[-1])
+            )
+            first_query = None
         if (result := rollout.run_predictions(commands)) is not None:
             return {
                 "seed": seed,

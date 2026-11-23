@@ -20,7 +20,8 @@ from so101_diamond.sim import HOLD_STEPS, DiamondSim
 
 
 def _rollout(
-    sim, fixture, probe, row, actor, args, *, desired_slot=None, motion_adjustment=None
+    sim, fixture, probe, row, actor, args, *,
+    desired_slot=None, motion_adjustment=None, first_query=None,
 ):
     start = fixture.start
     _restore(sim, start)
@@ -47,6 +48,7 @@ def _rollout(
         args,
         desired_slot=desired_slot,
         motion_adjustment=motion_adjustment,
+        first_query=first_query,
     )
     return result | {
         "any_verified_release": result["success"],
