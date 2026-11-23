@@ -100,8 +100,8 @@ def _sources(roots):
     return groups, receipts
 
 
-def _select(groups, per_stratum, selection_seed):
-    strata = [(count, domain) for count in (1, 2, 3) for domain in PLACEMENT_DOMAINS]
+def _select(groups, per_stratum, selection_seed, *, stages=(1, 2, 3)):
+    strata = [(count, domain) for count in stages for domain in PLACEMENT_DOMAINS]
     rng = np.random.default_rng(selection_seed)
     ordered = {}
     for key in strata:

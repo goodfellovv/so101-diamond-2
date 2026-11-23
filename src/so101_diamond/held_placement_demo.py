@@ -31,14 +31,21 @@ STRATUM_SEED_COUNT = 2_500
 
 class _PlacementTeacher(MotionTracing, WaypointTracing, Expert):
     def __init__(
-        self, sim: DiamondSim, target: np.ndarray, cube: int, occupied: dict[int, int]
+        self,
+        sim: DiamondSim,
+        target: np.ndarray,
+        cube: int,
+        occupied: dict[int, int],
+        *,
+        max_steps: int = MAX_STEPS,
     ) -> None:
         super().__init__(sim)
         self.target = target.copy()
         self.score = _PlacementScore(self, cube, occupied)
+        self.max_steps = max_steps
 
     def _step(self, action) -> None:
-        if len(self.action_log) == MAX_STEPS:
+        if len(self.action_log) >= self.max_steps:
             raise ExpertFailure("placement_step_limit")
         super()._step(action)
         self.score.observe()
@@ -82,9 +89,15 @@ def _plan_placement(
 
 
 def _plan_held_release(
-    sim: DiamondSim, target: np.ndarray, cube: int, slot: int, occupied: dict[int, int]
+    sim: DiamondSim,
+    target: np.ndarray,
+    cube: int,
+    slot: int,
+    occupied: dict[int, int],
+    *,
+    max_steps: int = MAX_STEPS,
 ) -> RecoveryPlan:
-    teacher = _PlacementTeacher(sim, target, cube, occupied)
+    teacher = _PlacementTeacher(sim, target, cube, occupied, max_steps=max_steps)
     teacher._label_phase(TaskPhase.PLACE, cube, teacher.place_and_settle, cube, slot)
     actions, labels = traced_labels(teacher, include_phases=True)
     return RecoveryPlan(actions, labels, _integration(sim), type(teacher).__name__, teacher.spans)
