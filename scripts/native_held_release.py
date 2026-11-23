@@ -258,13 +258,37 @@ class _ReleaseRollout(_MacroRollout):
         return super().run_motion(prediction)
 
 
+@dataclass(frozen=True)
+class _SettledRelease:
+    outcome: str
+    slot: int | None
+    lost_slots: tuple[int, ...]
+
+
+def _settled_release(staged: dict[int, int], release: Release) -> _SettledRelease:
+    lost = tuple(
+        sorted(slot for slot, cube in release.occupied.items() if staged.get(slot) != cube)
+    )
+    slot = next(
+        (
+            slot for slot, cube in staged.items()
+            if cube == release.cube and slot not in release.occupied
+        ),
+        None,
+    )
+    if lost:
+        return _SettledRelease("prior_staging_lost", slot, lost)
+    prefix = "final_release" if len(release.occupied) == CUBE_COUNT - 1 else "release"
+    return _SettledRelease(f"{prefix}_{'missed' if slot is None else 'verified'}", slot, lost)
+
+
 @dataclass
 class _TrackedRelease:
     release: Release
     actions: list[np.ndarray] = field(default_factory=list)
     opening_step: int | None = None
     detached_step: int | None = None
-    outcome: str | None = None
+    outcome: _SettledRelease | None = None
     hold: int = 0
 
 
@@ -286,8 +310,15 @@ class _ReleaseRegressionRollout(_ReleaseRollout):
             self.tracked = _TrackedRelease(release)
         track = self.tracked
         if track is not None and track.opening_step is None and self._opening_motion(prediction):
-            if _held_geometry(self.sim, self.probe, track.release.cube) != track.release.occupied:
-                self.rejected["three_slots_not_preserved_at_opening"] += 1
+            occupied = _held_geometry(self.sim, self.probe, track.release.cube)
+            final_release = len(track.release.occupied) == CUBE_COUNT - 1
+            # An earlier slot can be disturbed during the same partial-assembly carry.
+            if occupied is None or (final_release and occupied != track.release.occupied):
+                reason = (
+                    "three_slots_not_preserved_at_opening" if final_release
+                    else "invalid_held_geometry_at_opening"
+                )
+                self.rejected[reason] += 1
                 self.tracked = None
             else:
                 track.opening_step = self.steps
@@ -312,30 +343,23 @@ class _ReleaseRegressionRollout(_ReleaseRollout):
             self.sim.state[-1] >= STAGED_RELEASE_MIN_JAW_RAD
             and self.sim.cubes[release.cube] not in touched
         )
-        outcome, lost = None, []
+        outcome = None
         if detached:
             if track.detached_step is None:
                 track.detached_step = self.steps
             if _loose_rejection(self.sim) is None:
-                staged = staged_assignments(self.probe)
-                lost = [slot for slot, cube in release.occupied.items() if staged.get(slot) != cube]
-                if lost:
-                    outcome = "prior_staging_lost"
-                elif staged.get(release.slot) != release.cube:
-                    outcome = "final_release_missed"
-                else:
-                    outcome = "final_release_verified"
+                outcome = _settled_release(staged_assignments(self.probe), release)
         track.hold = (track.hold if track.outcome == outcome else 0) + 1 if outcome else 0
         track.outcome = outcome
-        if track.hold >= HOLD_STEPS:
-            if outcome == "final_release_verified":
-                self.rejected["native_final_release_verified"] += 1
+        if outcome is not None and track.hold >= HOLD_STEPS:
+            if outcome.slot is not None and not outcome.lost_slots:
+                self.rejected[f"native_{outcome.outcome}"] += 1
                 self.tracked = None
             else:
-                self._replay_regression(track, lost)
+                self._replay_regression(track, outcome)
         return False
 
-    def _replay_regression(self, track: _TrackedRelease, lost: list[int]) -> None:
+    def _replay_regression(self, track: _TrackedRelease, outcome: _SettledRelease) -> None:
         start = track.release.start
         if len(track.actions) != self.steps - start.step:
             raise RuntimeError("Executed commands do not cover the release witness interval")
@@ -347,11 +371,12 @@ class _ReleaseRegressionRollout(_ReleaseRollout):
             raise _ReleaseReplayDrift
         _restore(self.sim, start)
         raise _PreRelease(replace(track.release, regression={
-            "outcome": track.outcome,
+            "outcome": outcome.outcome,
             "opening_step": track.opening_step,
             "detached_step": track.detached_step,
             "verified_step": self.steps,
-            "lost_slots": sorted(lost),
+            "lost_slots": list(outcome.lost_slots),
+            "settled_slot": outcome.slot,
             "replayed_action_frames": len(track.actions),
         }))
 
@@ -792,7 +817,7 @@ def main() -> None:
     )
     collection.add_argument(
         "--require-release-regression", action="store_true",
-        help="save stage-three first-held training fixtures only after a verified native miss",
+        help="save first-held training fixtures only after a verified native release regression",
     )
     collection.add_argument("--max-attempts", type=int, default=72)
     collection.add_argument("--max-prefix-steps", type=int, default=PREFIX_STEPS)
@@ -818,9 +843,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "collect":
         if args.require_release_regression and (
-            args.split != "train" or args.capture != "first-held" or list(args.staged) != [3]
+            args.split != "train"
+            or args.capture != "first-held"
+            or not set(args.staged).issubset(range(1, CUBE_COUNT))
         ):
-            parser.error("Regression requires --split train --capture first-held --staged 3")
+            parser.error(
+                "Regression requires --split train --capture first-held and --staged within 1–3"
+            )
         if args.slot_strategy == "feasible-slot" and args.capture != "first-held":
             parser.error("--slot-strategy feasible-slot requires --capture first-held")
         if not 0 < args.episodes <= args.max_attempts or args.max_prefix_steps < 1:
