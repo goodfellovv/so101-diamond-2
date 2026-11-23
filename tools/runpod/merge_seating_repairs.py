@@ -25,8 +25,10 @@ from so101_diamond.waypoint_labels import TaskPhase
 NATIVE = "native_seating_repair"
 AUGMENTED = "procedural_native_seating_repair"
 NEXT_SLOT = "native_next_slot"
+ALTERNATE_SLOT = "alternate_native_next_slot"
 PREPARED_SLOT = "expert_prepared_next_slot"
-NEXT_OUTCOMES = (NEXT_SLOT, PREPARED_SLOT)
+NATIVE_NEXT_OUTCOMES = (NEXT_SLOT, ALTERNATE_SLOT)
+NEXT_OUTCOMES = (*NATIVE_NEXT_OUTCOMES, PREPARED_SLOT)
 PREPARED_SEED_OFFSETS = {"grid": 550_000, "continuous": 560_000}
 PREPARED_SEEDS_PER_STRATUM = 512
 PREPARED_FACES = ("blue_up", "blue_side", "blue_down")
@@ -46,7 +48,7 @@ def _episode(row, trial, sources, outcome, max_steps=320):
     source = row["source_cohort"]
     occupied = set(row["occupied_slots"])
     original_slot = trial["intended_slot"]
-    next_slot = outcome == NEXT_SLOT
+    next_slot = outcome in NATIVE_NEXT_OUTCOMES
     if (
         seed != row["seed"]
         or seed != trial["seed"]
@@ -96,6 +98,10 @@ def _episode(row, trial, sources, outcome, max_steps=320):
         if occupied != {int(cell) for cell in protected} or cube in protected.values():
             raise ValueError(f"Native repair protection disagrees for seed {seed}")
 
+    source_goal = slot
+    source_body = cube
+    if outcome == ALTERNATE_SLOT:
+        source_goal, source_body = _validate_alternate(row, trial, occupied, protected)
     entropy = None
     if variant is not None:
         actual = row["actual_variant"]
@@ -112,8 +118,8 @@ def _episode(row, trial, sources, outcome, max_steps=320):
             or (
                 next_slot
                 and (
-                    cube != variant["target_cube"]
-                    or slot != variant["desired_slot"]
+                    source_body != variant["target_cube"]
+                    or source_goal != variant["desired_slot"]
                     or trial["variant_index"] != variant["index"]
                 )
             )
@@ -129,8 +135,42 @@ def _episode(row, trial, sources, outcome, max_steps=320):
         raise ValueError(f"Invalid native frame evidence for seed {seed}")
     origin = (seed, row["domain"], opening, original)
     frame = (digest, tuple(q), released, original_slot, row["arm_profile"])
-    identity = (origin, next_slot, entropy)
+    identity = (origin, next_slot, entropy, slot if next_slot else None)
     return identity, frame
+
+
+def _validate_alternate(row, trial, occupied, protected):
+    sources = (row["source_selected_slot"], row["source_selected_cube"])
+    target = row["desired_slot"], row["target_cube"]
+    branches = trial["attempts"]
+    feasible = [branch for branch in branches if branch["feasible"]]
+    winner = min(
+        feasible, key=lambda branch: (branch["servo_ticks"], branch["target_cube"]), default=None
+    )
+    if (
+        len(occupied) != 2
+        or sources != (trial["source_selected_slot"], trial["source_selected_cube"])
+        or sources[0] not in set(range(CUBE_COUNT)) - occupied - {target[0]}
+        or sources[1] not in set(range(CUBE_COUNT)).difference(protected.values())
+        or trial["alternate_slot"] != target[0]
+        or len(branches) != 2
+        or {branch["target_cube"] for branch in branches}
+        != set(range(CUBE_COUNT)).difference(protected.values())
+        or any(branch["desired_slot"] != target[0] for branch in branches)
+        or winner is None
+        or winner["target_cube"] != target[1]
+        or winner["servo_ticks"] != row["steps"]
+        or row["source_manifest"] != trial["source_manifest"]
+        or row["source_episode_index"] != trial["source_episode_index"]
+        or not _is_sha256(row["source_snapshot_sha256"])
+        or row["exact_observation"] != trial["exact_observation"]
+        or any(
+            not _is_sha256(row["exact_observation"][key])
+            for key in ("rgb_sha256", "q_sha256", "integration_sha256")
+        )
+    ):
+        raise ValueError(f"Invalid alternate target or source provenance for seed {row['seed']}")
+    return sources
 
 
 def _is_sha256(value):
@@ -191,7 +231,7 @@ def _prepared_windows(data, manifest):
     return windows
 
 
-def _source(root, origins, identities):
+def _source(root, origins, identities, conditioned=None):
     manifest = root / "generation.json"
     payload = manifest.read_bytes()
     data = json.loads(payload)
@@ -219,7 +259,7 @@ def _source(root, origins, identities):
         max_steps = data["max_steps"]
         if not 15 < max_steps <= 800:
             raise ValueError(f"Invalid next-slot time limit in {manifest}")
-    if outcome == NEXT_SLOT:
+    if outcome in NATIVE_NEXT_OUTCOMES:
         trials = [row | attempt for row in trials for attempt in row["attempts"]]
     windows = _prepared_windows(data, manifest) if prepared else {}
     accepted = [trial for trial in trials if trial.get("admission") == "accepted"]
@@ -242,6 +282,7 @@ def _source(root, origins, identities):
         parent_shard=data.get("parent_shard"),
         cohorts=cohorts,
         prepared_strata=data.get("strata") if prepared else None,
+        alternate_source_receipts=data.get("source_raw_receipts"),
     )
     if not rows:
         if any(
@@ -261,6 +302,7 @@ def _source(root, origins, identities):
             raise ValueError(f"Empty receipt conflicts with recorded data in {root}")
         return None, audit, [], ()
 
+    keys = []
     for row, trial in zip(rows, accepted, strict=True):
         if prepared:
             identity, frame = _prepared_episode(row, trial, windows, data["domain"], max_steps)
@@ -269,6 +311,7 @@ def _source(root, origins, identities):
         if origins.setdefault(identity[0], frame) != frame or identity in identities:
             raise ValueError(f"Conflicting origin observation or duplicate variant in {manifest}")
         identities.add(identity)
+        keys.append(identity)
     if audit["parent_shard"] is not None and not seed_set.issubset(
         audit["parent_shard"]["selected_parent_seeds"]
     ):
@@ -291,8 +334,21 @@ def _source(root, origins, identities):
     stops = episode_stops(root, source.episodes, source.frames)
     if not np.array_equal(np.diff(stops, prepend=0), lengths):
         raise ValueError(f"Recorded episode lengths disagree with the repair receipt in {root}")
-    waypoints, slots = _labels(source, stops, rows, accepted)
+    waypoints, slots, fingerprints = _labels(source, stops, rows, accepted)
+    if outcome in NATIVE_NEXT_OUTCOMES and conditioned is not None:
+        _verify_conditioned_starts(conditioned, keys, fingerprints, manifest)
     return source, audit, rows, (waypoints, slots)
+
+
+def _verify_conditioned_starts(conditioned, keys, fingerprints, manifest):
+    states, goals = conditioned
+    for key, fingerprint in zip(keys, fingerprints, strict=True):
+        origin, task, variation, slot = key
+        start = (origin, task, variation)
+        pair = (fingerprint, slot)
+        if states.setdefault(start, fingerprint) != fingerprint or pair in goals:
+            raise ValueError(f"Conflicting start or duplicate observation and goal in {manifest}")
+        goals.add(pair)
 
 
 def _labels(source, stops, rows, accepted):
@@ -321,6 +377,7 @@ def _labels(source, stops, rows, accepted):
     ):
         raise ValueError(f"Waypoint targets disagree with recorded commands in {root}")
 
+    fingerprints = []
     inputs = zip(rows, accepted, np.r_[0, stops[:-1]], stops, strict=True)
     for index, (row, trial, start, stop) in enumerate(inputs):
         snapshot = f"snapshots/episode-{index:06d}.npz"
@@ -348,6 +405,10 @@ def _labels(source, stops, rows, accepted):
                 or not np.array_equal(file["motion_prehistory"], macros["prehistory"][index])
             ):
                 raise ValueError(f"Repair snapshot disagrees with measured history in {root}")
+            if row["event"] in NATIVE_NEXT_OUTCOMES:
+                fingerprints.append(_snapshot_fingerprint(file))
+            if row["event"] == ALTERNATE_SLOT:
+                _alternate_snapshot(root / snapshot, row, file, measured[-1])
             if row["event"] == PREPARED_SLOT:
                 _prepared_tape(root, index, row, trial, file, measured[-1])
             elif row.get("variant") is None and not np.array_equal(
@@ -358,7 +419,24 @@ def _labels(source, stops, rows, accepted):
         offsets = len(measured) - 1 + np.arange(stop - start)[:, None] - np.asarray(HISTORY_AGES)
         if not np.array_equal(samples[np.maximum(offsets, 0)], history[start:stop]):
             raise ValueError(f"Exact repair joint histories are misaligned in {root / snapshot}")
-    return waypoints, slots
+    return waypoints, slots, fingerprints
+
+
+def _snapshot_fingerprint(file):
+    digest = hashlib.sha256()
+    for key in ("state", "goal_hold", "state_spec", "joint_history", "motion_prehistory"):
+        digest.update(file[key].tobytes())
+    return digest.hexdigest()
+
+
+def _alternate_snapshot(path, row, snapshot, q):
+    evidence = row["exact_observation"]
+    if (
+        hashlib.sha256(path.read_bytes()).hexdigest() != row["source_snapshot_sha256"]
+        or hashlib.sha256(snapshot["state"].tobytes()).hexdigest() != evidence["integration_sha256"]
+        or hashlib.sha256(q.tobytes()).hexdigest() != evidence["q_sha256"]
+    ):
+        raise ValueError(f"Alternate snapshot differs from the exact source at {path}")
 
 
 def _prepared_tape(root, index, row, trial, snapshot, measured_q):
@@ -393,9 +471,10 @@ def _prepared_tape(root, index, row, trial, snapshot, measured_q):
 def prepare(output, roots, *, link_videos):
     sources, audits, episodes, labels = [], [], [], []
     origins, identities = {}, set()
+    conditioned = ({}, set())
     frames = 0
     for index, path in enumerate(roots):
-        source, audit, rows, sidecars = _source(path.resolve(), origins, identities)
+        source, audit, rows, sidecars = _source(path.resolve(), origins, identities, conditioned)
         audits.append(audit | {"episodes": len(rows), "first_episode": len(episodes)})
         if source is None:
             continue
