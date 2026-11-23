@@ -95,13 +95,12 @@ def summarize(episodes):
             "cubes": sum(count * frequency for count, frequency in counts.items()),
             "episodes_by_number_of_cubes": [counts[i] for i in range(CUBE_COUNT + 1)],
         }
-    gaps = (
-        (LIFT, BLUE), (LIFT, APPROACH), (APPROACH, ALIGN), (ALIGN, RELEASE), (RELEASE, STABLE)
-    )
+    gaps = ((LIFT, BLUE), (LIFT, APPROACH), (APPROACH, ALIGN), (ALIGN, RELEASE), (RELEASE, STABLE))
     missed = {
         f"{before}_without_{after}": sum(
             cube[before] is not None and cube[after] is None
-            for steps in cube_steps for cube in steps
+            for steps in cube_steps
+            for cube in steps
         )
         for before, after in gaps
     }
@@ -116,18 +115,63 @@ def summarize(episodes):
     }
 
 
-def run(macro_rollout, args):
+def _by_initial_face(episodes):
+    return {
+        face: {
+            "cubes": len(steps),
+            "milestones": {
+                name: sum(first[name] is not None for first in steps) for name in MILESTONES
+            },
+        }
+        for face in ("up", "side", "down")
+        if (
+            steps := [
+                cube["first_steps"]
+                for episode in episodes
+                for cube in episode["physical_cube_progress"]["cubes"]
+                if cube["initial_face"] == face
+            ]
+        )
+    }
+
+
+def by_initial_inversions(episodes):
+    """Summarize observed strata without filtering or reseeding the rollouts."""
+    return {
+        name: {
+            **summarize(rows),
+            "successes": sum(row["success"] for row in rows),
+            "successes_by_3600": sum(row["success"] and row["steps"] <= 3600 for row in rows),
+            "cubes_by_initial_face": _by_initial_face(rows),
+            "failed_cubes_by_initial_face": _by_initial_face(
+                [row for row in rows if not row["success"]]
+            ),
+        }
+        for name, rows in (
+            (label, [row for row in episodes if label == stratum(row)])
+            for label in ("zero", "one", "two_or_more")
+        )
+    }
+
+
+def stratum(episode):
+    count = episode["physical_cube_progress"]["initial_blue_down_count"]
+    return ("zero", "one", "two_or_more")[min(count, 2)]
+
+
+def with_physical_progress(evaluate, *, approach_mm=20.0):
+    """Return a synchronous evaluator with read-only physical milestone scoring."""
+    from so101_diamond import macro_rollout
     from so101_diamond.held_placement_eval import _cube_contacts
     from so101_diamond.sim import ANGLE_TOLERANCE, HOLD_STEPS
-
-    yaw = args.staged_yaw_tolerance_deg
-    if yaw is None:
-        yaw = float(np.rad2deg(1.5 * ANGLE_TOLERANCE))
 
     class ScoredRollout(macro_rollout._MacroRollout):
         def __init__(self, *positional, **options):
             super().__init__(*positional, **options)
-            self._cube_progress = PhysicalCubeProgress(args.approach_mm / 1000, yaw, HOLD_STEPS)
+            self._cube_progress = PhysicalCubeProgress(
+                approach_mm / 1000, yaw_tolerance(self.staged_yaw_tolerance_deg), HOLD_STEPS
+            )
+            self._initial_blue_z = self.sim.cube_rotations.as_matrix()[:, 2, 2].copy()
 
         def _step_success(self, assembly_succeeded):
             result = super()._step_success(assembly_succeeded)
@@ -160,31 +204,42 @@ def run(macro_rollout, args):
         def run_predictions(self, predictions):
             result = super().run_predictions(predictions)
             if result is not None:
-                result["physical_cube_progress"] = self._cube_progress.report()
+                progress = self._cube_progress.report()
+                progress["initial_blue_down_count"] = int(
+                    np.sum(self._initial_blue_z <= -BLUE_UP_DOT)
+                )
+                for cube, blue_z in zip(progress["cubes"], self._initial_blue_z, strict=True):
+                    cube["initial_blue_z"] = float(blue_z)
+                    if blue_z >= BLUE_UP_DOT:
+                        cube["initial_face"] = "up"
+                    elif blue_z <= -BLUE_UP_DOT:
+                        cube["initial_face"] = "down"
+                    else:
+                        cube["initial_face"] = "side"
+                result["physical_cube_progress"] = progress
             return result
 
-    evaluate_native = macro_rollout.evaluate_macro
+    def yaw_tolerance(value):
+        return value if value is not None else float(np.rad2deg(1.5 * ANGLE_TOLERANCE))
 
-    def evaluate(*positional, **options):
-        report = evaluate_native(*positional, **options)
+    def observe(*positional, **options):
+        with patch.object(macro_rollout, "_MacroRollout", ScoredRollout):
+            report = evaluate(*positional, **options)
         episodes = report["episodes"]
         report["physical_cube_progress"] = {
             "lift_height_mm": 1000 * macro_rollout.LIFT_Z_M,
             "lift_hold_ticks": macro_rollout.LIFT_HOLD_STEPS,
             "release_hold_ticks": HOLD_STEPS,
-            "approach_mm": args.approach_mm,
-            "yaw_tolerance_deg": yaw,
+            "approach_mm": approach_mm,
+            "yaw_tolerance_deg": yaw_tolerance(options.get("staged_yaw_tolerance_deg")),
             "vacant_center_tolerance_mm": 1000 * STAGED_XY_TOLERANCE_M,
             "all_episodes": summarize(episodes),
             "failed_episodes": summarize([ep for ep in episodes if not ep["success"]]),
+            "by_initial_inversions": by_initial_inversions(episodes),
         }
         return report
 
-    with (
-        patch.object(macro_rollout, "_MacroRollout", ScoredRollout),
-        patch.object(macro_rollout, "evaluate_macro", evaluate),
-    ):
-        macro_rollout.run_cli(args)
+    return observe
 
 
 def main():
@@ -198,7 +253,9 @@ def main():
         parser.error("Physical progress scoring requires batch-size 1 and the assembly objective")
     if not isfinite(args.approach_mm) or not 15 <= args.approach_mm <= 25:
         parser.error("Approach radius must be between 15 and 25 mm")
-    run(macro_rollout, args)
+    observed = with_physical_progress(macro_rollout.evaluate_macro, approach_mm=args.approach_mm)
+    with patch.object(macro_rollout, "evaluate_macro", observed):
+        macro_rollout.run_cli(args)
 
 
 if __name__ == "__main__":

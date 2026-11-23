@@ -16,6 +16,9 @@ from so101_diamond.macro_rollout import (
 from so101_diamond.scene import CUBE_COUNT
 from so101_diamond.sim import FACE_NAMES, PLACEMENT_DOMAINS
 
+B1_MAX_STEPS = 3600
+CANDIDATE_MAX_STEPS = 7200
+
 
 class AssemblyReroute:
     def __init__(self, factory, *, refresh_after_redirect=False):
@@ -67,34 +70,18 @@ class AssemblyReroute:
         }
 
 
-def paired_counts(baseline, candidate, domain, expected):
-    for report in (baseline, candidate):
-        if (
-            report["objective"] != "assembly"
-            or report["domain"] != domain
-            or [row["seed"] for row in report["episodes"]] != list(expected)
-        ):
-            raise ValueError(f"Missing or mismatched strict assembly outcomes for {domain}")
-    pairs = list(zip(baseline["episodes"], candidate["episodes"], strict=True))
-    conditions = ("domain", "seed", "group", "arm_profile")
-    if any(
-        first["domain"] != domain or any(first[key] != second[key] for key in conditions)
-        for first, second in pairs
+def _validate_coverage(report, domain, expected):
+    if (
+        report["objective"] != "assembly"
+        or report["domain"] != domain
+        or [row["seed"] for row in report["episodes"]] != list(expected)
     ):
-        raise ValueError(f"Unpaired initial conditions in {domain}")
-    rerouting = [row["slot_reroute"] for _, row in pairs]
+        raise ValueError(f"Missing or mismatched strict assembly outcomes for {domain}")
+
+
+def _reroute_counts(episodes):
+    rerouting = [row["slot_reroute"] for row in episodes]
     return {
-        "episodes": len(pairs),
-        "baseline_successes": sum(a["success"] for a, _ in pairs),
-        "candidate_successes": sum(b["success"] for _, b in pairs),
-        "gains": sum(b["success"] and not a["success"] for a, b in pairs),
-        "losses": sum(a["success"] and not b["success"] for a, b in pairs),
-        "baseline_reached_four_stages": sum(
-            a["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for a, _ in pairs
-        ),
-        "candidate_reached_four_stages": sum(
-            b["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for _, b in pairs
-        ),
         "episodes_with_lock": sum(row["locked_carries"] > 0 for row in rerouting),
         "episodes_with_redirect": sum(row["redirected_commands"] > 0 for row in rerouting),
         "episodes_with_refresh": sum(row.get("redirect_refreshes", 0) > 0 for row in rerouting),
@@ -113,13 +100,60 @@ def paired_counts(baseline, candidate, domain, expected):
     }
 
 
+def paired_counts(baseline, candidate, domain, expected):
+    for report in (baseline, candidate):
+        _validate_coverage(report, domain, expected)
+    pairs = list(zip(baseline["episodes"], candidate["episodes"], strict=True))
+    conditions = ("domain", "seed", "group", "arm_profile")
+    if any(
+        first["domain"] != domain or any(first[key] != second[key] for key in conditions)
+        for first, second in pairs
+    ):
+        raise ValueError(f"Unpaired initial conditions in {domain}")
+    return {
+        "episodes": len(pairs),
+        "baseline_successes": sum(a["success"] for a, _ in pairs),
+        "candidate_successes": sum(b["success"] for _, b in pairs),
+        "gains": sum(b["success"] and not a["success"] for a, b in pairs),
+        "losses": sum(a["success"] and not b["success"] for a, b in pairs),
+        "baseline_reached_four_stages": sum(
+            a["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for a, _ in pairs
+        ),
+        "candidate_reached_four_stages": sum(
+            b["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for _, b in pairs
+        ),
+        **_reroute_counts(candidate["episodes"]),
+    }
+
+
+def _candidate_counts(report, *, domain, expected, group):
+    _validate_coverage(report, domain, expected)
+    episodes = report["episodes"]
+    if any(
+        row["domain"] != domain or (group != "mixed" and row["group"] != group) for row in episodes
+    ):
+        raise ValueError(f"Candidate coverage disagrees with the requested {domain} conditions")
+    successes = sum(row["success"] for row in episodes)
+    by_b1_limit = sum(row["success"] and row["steps"] <= B1_MAX_STEPS for row in episodes)
+    return {
+        "episodes": len(episodes),
+        "candidate_successes": successes,
+        "candidate_successes_by_3600": by_b1_limit,
+        "candidate_successes_after_3600": successes - by_b1_limit,
+        "candidate_reached_four_stages": sum(
+            row["peak_cubes_in_staging_tolerance"] == CUBE_COUNT for row in episodes
+        ),
+        **_reroute_counts(episodes),
+    }
+
+
 def _baseline_slice(path, split, domain, expected, primary, b1):
     report = json.loads(path.read_text())
     settings = {key: value for key, value in b1.items() if key != "batch_size"}
     settings.update(
         checkpoint=primary,
         domain=domain,
-        max_steps=3600,
+        max_steps=B1_MAX_STEPS,
         split=split,
         staged_release_min_jaw_rad=STAGED_RELEASE_MIN_JAW_RAD,
         staged_release_min_pinch_z_m=STAGED_RELEASE_MIN_PINCH_Z_M,
@@ -178,6 +212,16 @@ def evaluate(args):
     bundle = args.bundle.resolve()
     primary = str(bundle / "q")
     refresh = getattr(args, "refresh_after_redirect", False)
+    group = getattr(args, "group", "mixed")
+    candidate_only = getattr(args, "candidate_only", False)
+    max_steps = getattr(args, "max_steps", B1_MAX_STEPS)
+    physical_progress = getattr(args, "physical_cube_progress", False)
+    if not 1 <= max_steps <= CANDIDATE_MAX_STEPS:
+        raise ValueError(f"max_steps must be between 1 and {CANDIDATE_MAX_STEPS}")
+    if max_steps != B1_MAX_STEPS and not candidate_only:
+        raise ValueError("Changing the step limit requires candidate-only evaluation")
+    if args.baseline_dir is not None and (candidate_only or group != "mixed"):
+        raise ValueError("Cached baseline reports require paired mixed-group evaluation")
     b1 = {
         "batch_size": 1,
         "objective": "assembly",
@@ -220,37 +264,52 @@ def evaluate(args):
         staged_path=args.staged_slots_checkpoint,
         reroute_only=True,
     )
+    evaluate_candidate = evaluate_macro
+    if physical_progress:
+        from audit_physical_cube_progress import with_physical_progress
+
+        evaluate_candidate = with_physical_progress(evaluate_macro)
     counts, reports = {}, {}
     for domain, requested in requests.items():
-        baseline = baselines.get(domain)
-        if baseline is None:
-            baseline = evaluate_macro(
-                primary, args.device, "mixed", requested, 3600, domain=domain, **b1
-            )
-        candidate = evaluate_macro(
+        baseline = None
+        if not candidate_only:
+            baseline = baselines.get(domain)
+            if baseline is None:
+                baseline = evaluate_macro(
+                    primary, args.device, group, requested, B1_MAX_STEPS, domain=domain, **b1
+                )
+        candidate = evaluate_candidate(
             primary,
             args.device,
-            "mixed",
+            group,
             requested,
-            3600,
+            max_steps,
             domain=domain,
             primary_adjustment_factory=lambda: AssemblyReroute(
                 factory, refresh_after_redirect=refresh
             ),
             **b1,
         )
-        counts[domain] = paired_counts(baseline, candidate, domain, requested)
-        reports[domain] = {"baseline": baseline, "candidate": candidate}
+        if baseline is None:
+            counts[domain] = _candidate_counts(
+                candidate, domain=domain, expected=requested, group=group
+            )
+            reports[domain] = {"candidate": candidate}
+        else:
+            counts[domain] = paired_counts(baseline, candidate, domain, requested)
+            reports[domain] = {"baseline": baseline, "candidate": candidate}
     overall = {key: sum(counts[domain][key] for domain in domains) for key in counts[domains[0]]}
-    return {
+    report = {
         "objective": "assembly",
         "split": args.split,
         "seed_offsets": {domain: offsets[domain] for domain in domains},
         "settings": {
             "primary": primary,
-            "group": "mixed",
-            "max_steps": 3600,
+            "group": group,
+            "max_steps": max_steps,
             **b1,
+            **({"candidate_only": True} if candidate_only else {}),
+            **({"physical_cube_progress": "evaluation_only"} if physical_progress else {}),
             "carried_yaw_checkpoint": str(args.carried_yaw_checkpoint),
             "compensate_carried_center": args.compensate_carried_center,
             "reroute_only": True,
@@ -262,6 +321,12 @@ def evaluate(args):
         "overall": overall,
         "reports": reports,
     }
+    if physical_progress:
+        from audit_physical_cube_progress import by_initial_inversions
+
+        episodes = [row for domain in reports.values() for row in domain["candidate"]["episodes"]]
+        report["by_initial_inversions"] = by_initial_inversions(episodes)
+    return report
 
 
 def main() -> None:
@@ -281,6 +346,10 @@ def main() -> None:
         type=Path,
         help="evaluate only the candidate using validated existing domain baseline reports",
     )
+    parser.add_argument("--candidate-only", action="store_true")
+    parser.add_argument("--physical-cube-progress", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=B1_MAX_STEPS)
+    parser.add_argument("--group", choices=("mixed", *FACE_NAMES), default="mixed")
     parser.add_argument("--domain", choices=("both", *PLACEMENT_DOMAINS), default="both")
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
     parser.add_argument("--grid-offset", type=int, default=35000)
