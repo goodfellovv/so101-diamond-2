@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import nullcontext
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,13 +58,17 @@ class _RepairRollout(_MacroRollout):
             recover_upward_line=True,
             learned_query_boundaries=config.use_learned_query_boundaries,
         )
-        self.score = _PlacementScore(Expert(sim), cube, staged)
+        self.target_cubes = cube if isinstance(cube, tuple) else (cube,)
+        probe = Expert(sim)
+        self.scores = tuple(_PlacementScore(probe, body, staged) for body in self.target_cubes)
         self.intended_slot = slot
         self.target_name = target_name
         self.first_lift_cubes = []
         self.target_lift_tick = None
         self.first_strict_hold_tick = self.repair_tick = self.disturb_tick = None
         self.first_measured_close_tick = None
+        self.first_new_hold_tick = None
+        self.first_new_seats = []
 
     def _step_success(self, assembly_succeeded):
         if self.first_measured_close_tick is None and self.sim.state[-1] <= PICKUP_CLOSED_JAW_RAD:
@@ -72,15 +77,27 @@ class _RepairRollout(_MacroRollout):
         super()._step_success(assembly_succeeded)
         if first_lift and self.first_physics_lift_step is not None:
             self.first_lift_cubes = np.flatnonzero(self.lift_score.lifted).tolist()
-        if self.target_lift_tick is None and self.lift_score.lifted[self.score.cube]:
+        if self.target_lift_tick is None and any(
+            self.lift_score.lifted[c] for c in self.target_cubes
+        ):
             self.target_lift_tick = self.steps
-        held = self.score.observe()
-        if self.disturb_tick is None and self.score.disturbed:
+        held = [score for score in self.scores if score.observe()]
+        if self.disturb_tick is None and any(score.disturbed for score in self.scores):
             self.disturb_tick = self.steps
-        if held and self.score.slot == self.intended_slot:
+        if held and self.first_new_hold_tick is None:
+            self.first_new_hold_tick = self.steps
+            self.first_new_seats = [{"body": score.cube, "slot": score.slot} for score in held]
+        matches = [
+            score
+            for score in held
+            if self.intended_slot is None or score.slot == self.intended_slot
+        ]
+        if matches:
             if self.first_strict_hold_tick is None:
                 self.first_strict_hold_tick = self.steps
-            if self.repair_tick is None and self.target_lift_tick is not None:
+            if self.repair_tick is None and any(
+                self.lift_score.lifted[score.cube] for score in matches
+            ):
                 self.repair_tick = self.steps
         # Physics is diagnostic. The actuator policy keeps its full fixed budget.
         return False
@@ -89,8 +106,8 @@ class _RepairRollout(_MacroRollout):
         first = self.first_lift_cubes
         identity = "ambiguous" if first else "none"
         if len(first) == 1:
-            identity = self.target_name if first[0] == self.score.cube else "other_cube"
-        return {
+            identity = self.target_name if first[0] in self.target_cubes else "other_cube"
+        report = {
             "termination": reason,
             "ticks": self.steps,
             "queries": self.queries,
@@ -107,6 +124,17 @@ class _RepairRollout(_MacroRollout):
             "prior_staging_disturbed_tick": self.disturb_tick,
             "prior_staging_retained_to_horizon": self.disturb_tick is None,
         }
+        if len(self.target_cubes) > 1:
+            succeeds = any(
+                self.intended_slot is None or seat["slot"] == self.intended_slot
+                for seat in self.first_new_seats
+            )
+            report.update(
+                first_new_slot_hold_tick=self.first_new_hold_tick,
+                first_new_seats=self.first_new_seats,
+                next_slot_succeeded=succeeds,
+            )
+        return report
 
 
 def history_from(states):
@@ -203,7 +231,7 @@ def run_trial(
     return result
 
 
-def _new_seat_refusal(sample, physical):
+def _new_seat_refusal(sample, physical, *, stage_two=False):
     if not sample["clear"]:
         return "clearance_unconfirmed"
     if physical["status"] == "no_exact_tape":
@@ -216,7 +244,7 @@ def _new_seat_refusal(sample, physical):
     if physical["target_prior_cube"] is not None:
         return "target_preoccupied"
     if physical["status"] != "correct_slot":
-        return "third_seat_not_correct"
+        return "second_seat_not_correct" if stage_two else "third_seat_not_correct"
     if physical["target_staged_cube"] != cube or any(
         neighbor != cube for neighbor in physical["target_near_cubes"]
     ):
@@ -224,17 +252,18 @@ def _new_seat_refusal(sample, physical):
     return None
 
 
-def _remaining_target(sim, row, event, staged):
+def _remaining_targets(sim, row, event, staged, count):
     before = {int(slot): cube for slot, cube in row["truth"]["staged_before_open"].items()}
     if staged != before | {event["intended_slot"]: event["released_cube"]}:
         return None
     universe = set(range(CUBE_COUNT))
     cubes, slots = universe.difference(staged.values()), universe - staged.keys()
-    if len(cubes) != 1 or len(slots) != 1 or _loose_rejection(sim) is not None:
+    remaining = CUBE_COUNT - count
+    if len(cubes) != remaining or len(slots) != remaining or _loose_rejection(sim) is not None:
         return None
     if _staging_disturbed(Expert(sim), staged, *_cube_contacts(sim)):
         return None
-    return cubes.pop(), slots.pop()
+    return tuple(sorted(cubes)), tuple(sorted(slots))
 
 
 def assay(
@@ -247,21 +276,25 @@ def assay(
     q_conditions=False,
     observer=None,
     next_slot=False,
+    stage_two=False,
     limit=LIMIT,
 ):
+    staged_count = 3 if next_slot else None
+    if stage_two:
+        staged_count = 2
     selected = set()
     frames = (
-        _frames(rows, refuse=_new_seat_refusal, unique_per_seed=False)
-        if next_slot
+        _frames(rows, refuse=partial(_new_seat_refusal, stage_two=stage_two), unique_per_seed=False)
+        if staged_count is not None
         else _frames(rows)
     )
     for item, row, sample, physical in frames:
-        if next_slot and item["prior_staged_count"] != CUBE_COUNT - 2:
+        if staged_count is not None and item["prior_staged_count"] != staged_count - 1:
             continue
         if "admission" in item:
             yield item
             continue
-        if next_slot and item["seed"] in selected:
+        if staged_count is not None and item["seed"] in selected:
             yield item | {"admission": "later_clear_same_seed"}
             continue
         features = (manifest.parent / sample["features"]).resolve()
@@ -274,18 +307,28 @@ def assay(
             rgb = data["rgb"]
         staged, receipt = _replay_frame(sim, manifest, row, sample, physical)
         cube, slot = item["released_cube"], item["intended_slot"]
-        if next_slot:
-            remaining = _remaining_target(sim, row, item, staged)
+        if staged_count is not None:
+            remaining = _remaining_targets(sim, row, item, staged, staged_count)
             if remaining is None:
                 yield item | {"admission": "unsafe_or_wrong_native_stage"}
                 continue
-            cube, slot = remaining
-            item = item | {
-                "third_release_slot": item["intended_slot"],
-                "intended_slot": slot,
-                "remaining_cube": cube,
-                "prior_staged_count": len(staged),
-            }
+            bodies, vacancies = remaining
+            if stage_two:
+                item = item | {
+                    "second_release_slot": item["intended_slot"],
+                    "intended_slot": None,
+                    "loose_cubes": bodies,
+                    "vacant_slots": vacancies,
+                    "prior_staged_count": len(staged),
+                }
+            else:
+                cube, slot = bodies[0], vacancies[0]
+                item = item | {
+                    "third_release_slot": item["intended_slot"],
+                    "intended_slot": slot,
+                    "remaining_cube": cube,
+                    "prior_staged_count": len(staged),
+                }
         elif cube in staged.values() or _staging_disturbed(
             Expert(sim), staged, *_cube_contacts(sim)
         ):
@@ -303,12 +346,12 @@ def assay(
             sim,
             history_from(joints),
             sample["tick"],
-            "native_next_slot" if next_slot else "native_seating_repair",
+            "native_next_slot" if staged_count is not None else "native_seating_repair",
             len(staged),
             occupied_slots=tuple(sorted(staged)),
             motion_prehistory=motions,
         )
-        if next_slot:
+        if staged_count is not None:
             selected.add(item["seed"])
         result = (
             item
@@ -320,6 +363,40 @@ def assay(
                 "motion_prehistory_sha256": sha256(motions.tobytes()).hexdigest(),
             }
         )
+        if stage_two:
+            result["q"] = run_trial(
+                sim,
+                row,
+                start,
+                rgb,
+                bodies,
+                None,
+                staged,
+                actors["q"],
+                cadence["q"],
+                explicit=False,
+                limit=limit,
+                target_name="loose_cube",
+            )
+            result["explicit_goals"] = {
+                str(vacant): run_trial(
+                    sim,
+                    row,
+                    start,
+                    rgb,
+                    bodies,
+                    vacant,
+                    staged,
+                    actors["explicit"],
+                    cadence["explicit"],
+                    explicit=True,
+                    limit=limit,
+                    target_name="loose_cube",
+                )
+                for vacant in vacancies
+            }
+            yield result
+            continue
         for role, actor in actors.items():
             result[role] = run_trial(
                 sim,
@@ -339,18 +416,21 @@ def assay(
         yield result
 
 
+def _paired_counts(pairs):
+    return {
+        "q": sum(a for a, _ in pairs),
+        "explicit": sum(b for _, b in pairs),
+        "gains": sum(b and not a for a, b in pairs),
+        "losses": sum(a and not b for a, b in pairs),
+    }
+
+
 def summarize(rows):
     def target_first(result):
         return result["first_lift_identity"] in ("released_cube", "remaining_cube")
 
     def compare(success):
-        pairs = [(success(row["q"]), success(row["explicit"])) for row in rows]
-        return {
-            "q": sum(a for a, _ in pairs),
-            "explicit": sum(b for _, b in pairs),
-            "gains": sum(b and not a for a, b in pairs),
-            "losses": sum(a and not b for a, b in pairs),
-        }
+        return _paired_counts([(success(row["q"]), success(row["explicit"])) for row in rows])
 
     return {
         "paired_trials": len(rows),
@@ -372,6 +452,60 @@ def summarize(rows):
     }
 
 
+def summarize_stage_two(rows):
+    per_slot = {}
+    scene_outcomes = []
+    retained_outcomes = []
+    for row in rows:
+        success, retained_success = [], []
+        for slot, goal in row["explicit_goals"].items():
+            counts = per_slot.setdefault(slot, Counter())
+            good = goal["next_slot_succeeded"]
+            noticed = goal["first_new_slot_hold_tick"] is not None
+            retained = goal["prior_staging_retained_to_horizon"]
+            counts.update(
+                {
+                    "trials": 1,
+                    "requested_goal_first": int(good),
+                    "wrong_first_goal": int(noticed and not good),
+                    "no_new_slot": int(not noticed),
+                    "retained_to_horizon": int(retained),
+                    "requested_goal_first_and_retained": int(good and retained),
+                }
+            )
+            success.append(good)
+            retained_success.append(good and retained)
+        q = row["q"]
+        scene_outcomes.append((q["next_slot_succeeded"], any(success), all(success)))
+        retained_outcomes.append(
+            (
+                q["next_slot_succeeded"] and q["prior_staging_retained_to_horizon"],
+                any(retained_success),
+                all(retained_success),
+            )
+        )
+    return {
+        "scenes": len(rows),
+        "q_trials": len(rows),
+        "q_retained_to_horizon": sum(row["q"]["prior_staging_retained_to_horizon"] for row in rows),
+        "explicit_goal_trials": sum(count["trials"] for count in per_slot.values()),
+        "explicit_goal_successes": sum(
+            count["requested_goal_first"] for count in per_slot.values()
+        ),
+        "explicit_by_requested_slot": {
+            slot: dict(count) for slot, count in sorted(per_slot.items())
+        },
+        "q_vs_explicit_either": _paired_counts([(q, either) for q, either, _ in scene_outcomes]),
+        "q_vs_explicit_both": _paired_counts([(q, both) for q, _, both in scene_outcomes]),
+        "q_vs_explicit_either_retained_to_horizon": _paired_counts(
+            [(q, either) for q, either, _ in retained_outcomes]
+        ),
+        "q_vs_explicit_both_retained_to_horizon": _paired_counts(
+            [(q, both) for q, _, both in retained_outcomes]
+        ),
+    }
+
+
 def main():
     import torch
 
@@ -386,9 +520,9 @@ def main():
     )
     parser.add_argument("--q", type=Path, required=True)
     parser.add_argument("--explicit", type=Path, required=True)
-    parser.add_argument("--task", choices=("repair", "next-slot"), default="repair")
+    parser.add_argument("--task", choices=("repair", "next-slot", "stage-two"), default="repair")
     parser.add_argument(
-        "--max-steps", type=int, help="Servo cap, 320 for repair or 480 for next-slot"
+        "--max-steps", type=int, help="Servo cap, 320 for repair or 480 for advancement"
     )
     parser.add_argument("--q-cadence", type=int, default=CADENCE["primary"])
     parser.add_argument("--explicit-cadence", type=int, default=CADENCE["primary"])
@@ -404,16 +538,18 @@ def main():
     if args.report.exists():
         parser.error("Choose an unused report path")
     next_slot = args.task == "next-slot"
-    limit = NEXT_SLOT_LIMIT if next_slot else LIMIT
+    stage_two = args.task == "stage-two"
+    advancing = next_slot or stage_two
+    limit = NEXT_SLOT_LIMIT if advancing else LIMIT
     if args.max_steps is not None:
         limit = args.max_steps
     if limit < 1:
         parser.error("The servo cap must be positive")
-    if next_slot and (args.q_condition_slot or args.pickup_observer is not None):
-        parser.error("Next-slot compares raw Q against ACT with the unique vacancy as its only cue")
+    if advancing and (args.q_condition_slot or args.pickup_observer is not None):
+        parser.error("Advancement compares raw Q against ACT with a vacant slot as its only cue")
     cadence = {"q": args.q_cadence, "explicit": args.explicit_cadence}
-    if next_slot and cadence["q"] != cadence["explicit"]:
-        parser.error("Next-slot roles require matched cadence")
+    if advancing and cadence["q"] != cadence["explicit"]:
+        parser.error("Advancement roles require matched cadence")
     checkpoints = {"q": args.q, "explicit": args.explicit}
     actors = {role: _load_act(str(path), args.device)[:2] for role, path in checkpoints.items()}
     for role, (policy, _) in actors.items():
@@ -445,17 +581,25 @@ def main():
                     q_conditions=args.q_condition_slot,
                     observer=observer,
                     next_slot=next_slot,
+                    stage_two=stage_two,
                     limit=limit,
                 )
             )
             sources.append({"capture": str(manifest), "score": str(score.resolve())})
     paired = [row for row in rows if row["admission"] == "paired_trial"]
+    summarize_trials = summarize_stage_two if stage_two else summarize
+    objective, goal_source = {
+        "repair": (
+            "native_seating_repair_raw_act_pair",
+            "recorded_issued_primary_staging_endpoint",
+        ),
+        "next-slot": ("native_next_slot_raw_act_pair", "unique_vacancy_from_exact_native_snapshot"),
+        "stage-two": ("native_stage_two_raw_act_pair", "each_vacancy_from_exact_native_snapshot"),
+    }[args.task]
     write_json(
         args.report,
         {
-            "objective": "native_next_slot_raw_act_pair"
-            if next_slot
-            else "native_seating_repair_raw_act_pair",
+            "objective": objective,
             "official_score_eligible": False,
             "split": "validation",
             "checkpoints": {role: str(path.resolve()) for role, path in checkpoints.items()},
@@ -465,9 +609,7 @@ def main():
             "required_two_pad_lift_ticks": LIFT_HOLD_STEPS,
             "required_lift_height_m": LIFT_Z_M,
             "required_strict_stable_ticks": HOLD_STEPS,
-            "explicit_goal_source": "unique_vacancy_from_exact_native_snapshot"
-            if next_slot
-            else "recorded_issued_primary_staging_endpoint",
+            "explicit_goal_source": goal_source,
             "q_conditions_on_slot": args.q_condition_slot,
             "pickup_observer": str(args.pickup_observer.resolve())
             if observer is not None
@@ -475,9 +617,11 @@ def main():
             "requested_seeds": len(seeds),
             "sources": sources,
             "admissions": dict(Counter(row["admission"] for row in rows)),
-            "overall": summarize(paired),
+            "overall": summarize_trials(paired),
             "by_initial_staged_count": {
-                str(stage): summarize([row for row in paired if row["prior_staged_count"] == stage])
+                str(stage): summarize_trials(
+                    [row for row in paired if row["prior_staged_count"] == stage]
+                )
                 for stage in sorted({row["prior_staged_count"] for row in paired})
             },
             "rows": rows,
