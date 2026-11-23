@@ -245,7 +245,7 @@ class _Observer:
                     teacher=getattr(r, "teacher_receipt", None), counts=vars(r).get("pickup_counts", {}))
 
 
-def _archive(args):
+def _archive(args, roster=ROSTER):
     if sha256_file(args.paired_report) != REPORT_SHA[args.domain]:
         raise ValueError("Expected the sealed native training report")
     report = json.loads(args.paired_report.read_bytes())
@@ -258,8 +258,8 @@ def _archive(args):
         expected = report["actors"][role]["files"]
         if {name: sha256_file(path / name if role in native else path) for name in expected} != expected:
             raise ValueError(f"Frozen native actor differs for {role}")
-    selected = {row["seed"]: row for row in report["rows"] if row["seed"] in ROSTER[args.domain]}
-    if set(selected) != set(ROSTER[args.domain]) or report["split"] != "train":
+    selected = {row["seed"]: row for row in report["rows"] if row["seed"] in roster[args.domain]}
+    if set(selected) != set(roster[args.domain]) or report["split"] != "train":
         raise ValueError("Incomplete sealed training roster")
     return selected
 
