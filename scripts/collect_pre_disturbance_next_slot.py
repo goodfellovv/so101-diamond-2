@@ -14,6 +14,8 @@ import numpy as np
 from collect_native_next_slot import _finish
 from collect_native_seating_repairs import _LabeledRepair
 from native_held_release import _read_start, write_json
+from persistent_seat_loss_source import OUTCOME as PERSISTENT_OUTCOME
+from persistent_seat_loss_source import read_receipts, restore_receipt
 
 from so101_diamond.expert import Expert
 from so101_diamond.held_orientation import CAMERA_KEYS, STATE
@@ -45,6 +47,8 @@ def _digest(array):
 def _read_report(path):
     payload = path.read_bytes()
     audit = json.loads(payload)
+    if audit.get("outcome") == PERSISTENT_OUTCOME:
+        return audit, sha256(payload).hexdigest(), read_receipts(audit, path.parent)
     if (
         audit["outcome"] != AUDIT_OUTCOME
         or audit["split"] != "train"
@@ -193,7 +197,9 @@ def _choose(sim, start, occupied, slot):
 
 def collect(output, audit_path, candidate_root, limit):
     audit, audit_hash, rows = _read_report(audit_path)
-    root = (candidate_root or Path(audit["candidate_root"])).resolve()
+    persistent = audit["outcome"] == PERSISTENT_OUTCOME
+    default_root = audit_path.parent if persistent else Path(audit["candidate_root"])
+    root = (candidate_root or default_root).resolve()
     rows = rows[:limit]
     if not rows:
         raise ValueError("No genuine archived clean candidates to label")
@@ -203,7 +209,13 @@ def collect(output, audit_path, candidate_root, limit):
     with DiamondSim() as sim:
         try:
             for row in rows:
-                start, occupied = _load_candidate(sim, root, row)
+                if persistent:
+                    start, occupied, refusal = restore_receipt(sim, root, row, EXPECTED_CLEARANCE)
+                    if refusal is not None:
+                        trials.append(row | dict(admission=refusal, teacher_attempts=[]))
+                        continue
+                else:
+                    start, occupied = _load_candidate(sim, root, row)
                 key = (_digest(start.integration), row["desired_slot"])
                 if key in seen:
                     raise ValueError(
@@ -232,6 +244,17 @@ def collect(output, audit_path, candidate_root, limit):
                     verify=verify,
                 )
                 trial.update(admission="accepted", episode_index=number)
+                source_fields = (
+                    dict(
+                        source_integration_sha256=row["source_integration_sha256"],
+                        source_target_face=row["source_target_face"],
+                    )
+                    if persistent
+                    else dict(
+                        native_opening_tick=row["native_opening_tick"],
+                        native_frame_tick=row["native_frame_tick"],
+                    )
+                )
                 episodes.append(
                     dict(
                         **{
@@ -246,10 +269,9 @@ def collect(output, audit_path, candidate_root, limit):
                                 "source_manifest",
                                 "source_episode_index",
                                 "source_snapshot",
-                                "native_opening_tick",
-                                "native_frame_tick",
                             )
                         },
+                        **source_fields,
                         event=OUTCOME,
                         episode_index=number,
                         source_seed=row["seed"],
@@ -260,9 +282,15 @@ def collect(output, audit_path, candidate_root, limit):
                         target_face=selected["target_face"],
                         steps=len(plan.actions),
                         macro_ticks=[span.stop - span.start for span in plan.spans],
-                        audit_snapshot=row["archived"]["snapshot"],
-                        clean_query_receipt=row["last_clean_regular_query"],
-                        native_violation=row["first_prior_violation"],
+                        audit_snapshot=row["snapshot"]
+                        if persistent
+                        else row["archived"]["snapshot"],
+                        clean_query_receipt=(
+                            row["query_receipt"] if persistent else row["last_clean_regular_query"]
+                        ),
+                        native_violation=(
+                            row["physical_label"] if persistent else row["first_prior_violation"]
+                        ),
                         native_witness=row["witness"],
                         prior_staging_retained=selected["prior_staging_retained"],
                         stable_ticks=selected["stable_ticks"],
@@ -291,6 +319,7 @@ def collect(output, audit_path, candidate_root, limit):
             desired_slot_sidecar="desired-slot.npy" if episodes else None,
             q_checkpoint=audit["q_checkpoint"],
             audit_report=str(audit_path),
+            **({"audit_outcome": PERSISTENT_OUTCOME} if persistent else {}),
             audit_report_sha256=audit_hash,
             audit_candidates=str(root),
             sources=audit["sources"],
