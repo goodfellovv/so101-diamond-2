@@ -4,6 +4,7 @@ import argparse
 import json
 from collections import Counter
 from dataclasses import replace
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 from unittest.mock import patch
@@ -348,8 +349,10 @@ def _certify(live, requested, marker, *, measured_slew=False):
     ), None
 
 
-def _run(args, original, factory, markers, passive_cases):
+def _run(args, original, factory, markers, passive_cases, *, certify=None):
     plans, boundaries, certificates = {}, {}, {}
+    if certify is None:
+        certify = partial(_certify, measured_slew=args.frame_profile == "measured-slew")
 
     class NoOp(_Trace):
         def run_motion(self, prediction):
@@ -369,9 +372,7 @@ def _run(args, original, factory, markers, passive_cases):
                 )
                 if self.adjust_primary or type(requested).__name__ != args.motion_kind:
                     raise RuntimeError(f"Archived unadjusted recovery macro differs at {self.seed}")
-                certificates[self.seed], plan = _certify(
-                    self, requested, marker, measured_slew=args.frame_profile == "measured-slew",
-                )
+                certificates[self.seed], plan = certify(self, requested, marker)
                 if plan is not None:
                     plans[self.seed] = plan
             return super().run_motion(prediction)
@@ -399,14 +400,17 @@ def _run(args, original, factory, markers, passive_cases):
                 return super().run_motion(prediction)
             if _boundary(self, prediction) != boundaries[self.seed]:
                 raise RuntimeError(f"Teacher boundary differs at {self.seed}")
-            actions, corrected, terminal = plans[self.seed]
-            self.macros += 1
+            actions, motion_history, terminal = plans[self.seed]
+            if not isinstance(motion_history, tuple):
+                motion_history = (motion_history,)
+            self.macros += len(motion_history)
             for action in actions:
                 self._send(action)
             if not np.array_equal(_integration(self.sim), terminal):
                 raise RuntimeError(f"Teacher splice failed clone/live dynamic parity at {self.seed}")
             self.controller.target = self.last_command.astype(float)
-            self.motion_history.append(corrected)
+            for executed_motion in motion_history:
+                self.motion_history.append(executed_motion)
             self._sample_progress()
             self._record_recovery_motion(rejected=False)
             certificates[self.seed]["post_splice"] = dict(tick=self.steps, actuators=self.controls.hexdigest())
@@ -460,24 +464,20 @@ def _outcome(row, boundary):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def _base_parser(description):
+    parser = argparse.ArgumentParser(description=description)
     for name in ("bundle", "paired_report", "passive_audit", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--audit-sha256", required=True)
     parser.add_argument("--domain", choices=tuple(ROSTER), required=True)
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--motion-kind", choices=("CartesianLine", "PoseMove"), default="CartesianLine")
-    parser.add_argument("--frame-profile", choices=("fixed", "measured-slew"), default="fixed")
     parser.add_argument("--preflight-only", action="store_true")
     for name in ("carried-yaw", "staged-slots", "slot-feasibility"):
         parser.add_argument(f"--{name}-checkpoint", type=Path, required=True)
-    args = parser.parse_args()
-    if args.output.exists():
-        parser.error("Choose a new output JSON")
-    measured_slew = args.frame_profile == "measured-slew"
-    if measured_slew and (args.motion_kind != "CartesianLine" or args.domain != "continuous"):
-        parser.error("Measured-slew is restricted to the fixed continuous CartesianLine case")
+    return parser
+
+
+def _train_inputs(args):
     if sha256_file(args.passive_audit) != args.audit_sha256:
         raise ValueError("The fixed passive train audit does not match its SHA256")
     vars(args).update(
@@ -494,6 +494,20 @@ def main():
         or any(row["actuator_sha256"] != archive[row["seed"]]["q"]["actuator_sha256"] for row in cases)
     ):
         raise ValueError("Expected the sealed, exact passive train roster")
+    return archive, cases
+
+
+def main():
+    parser = _base_parser(__doc__)
+    parser.add_argument("--motion-kind", choices=("CartesianLine", "PoseMove"), default="CartesianLine")
+    parser.add_argument("--frame-profile", choices=("fixed", "measured-slew"), default="fixed")
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Choose a new output JSON")
+    measured_slew = args.frame_profile == "measured-slew"
+    if measured_slew and (args.motion_kind != "CartesianLine" or args.domain != "continuous"):
+        parser.error("Measured-slew is restricted to the fixed continuous CartesianLine case")
+    archive, cases = _train_inputs(args)
     markers = {row["seed"]: _marker(row, args.motion_kind) for row in cases}
     if measured_slew:
         anchor = markers[SLEW_SEED]
