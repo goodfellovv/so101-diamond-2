@@ -1,0 +1,306 @@
+"""Merge exact native and procedurally augmented seating repair training clips."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+from link_reference_videos import link
+from prepare_data import (
+    Source,
+    _recorded_actions,
+    episode_stops,
+    load_frame_labels,
+    load_macro_labels,
+    merge,
+    staged_output,
+)
+
+from so101_diamond.joint_history import HISTORY_AGES
+from so101_diamond.learning import SPLIT_SIZE
+from so101_diamond.scene import CAMERAS, CUBE_COUNT, JOINTS
+from so101_diamond.waypoint_labels import TaskPhase
+
+NATIVE = "native_seating_repair"
+AUGMENTED = "procedural_native_seating_repair"
+ADDITIONAL_LABELS = ("waypoints.npy", "desired-slot.npy")
+
+
+def _episode(row, trial, sources, outcome):
+    seed, slot, cube = (row[key] for key in ("source_seed", "desired_slot", "released_cube"))
+    opening, start = row["native_opening_tick"], row["prefix_steps"]
+    original = row.get("native_frame_tick", start)
+    variant = row.get("variant")
+    source = row["source_cohort"]
+    occupied = set(row["occupied_slots"])
+    if (
+        seed != row["seed"]
+        or seed != trial["seed"]
+        or not 0 <= seed < SPLIT_SIZE
+        or row["event"] != outcome
+        or row["domain"] not in ("grid", "continuous")
+        or row["domain"] != trial["domain"]
+        or row["arm_profile"] != trial["arm_profile"]
+        or not 0 <= source < len(sources)
+        or source != trial["source_cohort"]
+        or not 0 <= cube < CUBE_COUNT
+        or cube != trial["released_cube"]
+        or not 0 <= slot < CUBE_COUNT
+        or slot != trial["intended_slot"]
+        or slot in occupied
+        or len(occupied) != len(row["occupied_slots"])
+        or len(occupied) != row["staged_cubes"]
+        or any(not 0 <= cell < CUBE_COUNT for cell in occupied)
+        or not 0 <= opening < original <= start
+        or (opening, original) != (trial["opening_tick"], trial["tick"])
+        or trial["outcome"] != "repaired"
+        or trial["terminal_slot"] != slot
+        or not 0 < row["steps"] == trial["servo_ticks"] <= 320
+        or trial["stable_ticks"] < 15
+        or trial["prior_staging_retained"] is not True
+    ):
+        raise ValueError(f"Invalid exact repair receipt for seed {seed}")
+    entropy = None
+    if outcome == AUGMENTED:
+        actual = row["actual_variant"]
+        entropy = tuple(variant["rng_seed"])
+        if (
+            len(entropy) != 5
+            or any(type(value) is not int or value < 0 for value in entropy)
+            or entropy[1:] != (seed, opening, original, variant["index"])
+            or variant != trial["variant"]
+            or actual != trial["actual_variant"]
+            or start != original + actual["settle_ticks"]
+            or actual["settle_ticks"] < 1
+        ):
+            raise ValueError(f"Ambiguous augmented repair identity for seed {seed}")
+    else:
+        protected = trial["protected_staged"]
+        if (
+            variant is not None
+            or start != original
+            or occupied != {int(cell) for cell in protected}
+            or cube in protected.values()
+        ):
+            raise ValueError(f"Native repair protection disagrees with seed {seed}")
+
+    receipt = trial["frame_receipt"]
+    q = np.asarray(receipt["q_rad"], dtype=np.float32)
+    digest = receipt["rgb_sha256"]
+    if not _is_sha256(digest) or q.shape != (len(JOINTS),) or not np.isfinite(q).all():
+        raise ValueError(f"Invalid native frame evidence for seed {seed}")
+    origin = (seed, row["domain"], opening, original)
+    frame = (digest, tuple(q), cube, slot, row["arm_profile"])
+    identity = (origin, entropy)
+    return identity, frame
+
+
+def _is_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")
+
+
+def _source(root, origins, identities):
+    manifest = root / "generation.json"
+    payload = manifest.read_bytes()
+    data = json.loads(payload)
+    outcome, rows, cohorts = (data[key] for key in ("outcome", "episodes", "sources"))
+    if (
+        outcome not in (NATIVE, AUGMENTED)
+        or data["split"] != "train"
+        or data["official_score_eligible"] is not False
+        or data["use_videos"] is not True
+        or data["desired_slot_sidecar"] != ("desired-slot.npy" if rows else None)
+        or not cohorts
+        or any(
+            not _is_sha256(item[key])
+            for item in cohorts
+            for key in ("capture_sha256", "score_sha256")
+        )
+    ):
+        raise ValueError(f"Expected train-only exact H.264 seating repairs in {manifest}")
+
+    accepted = [trial for trial in data["trials"] if trial.get("admission") == "accepted"]
+    indices = list(range(len(rows)))
+    lengths = [row["steps"] for row in rows]
+    seed_set = {row["source_seed"] for row in rows}
+    if (
+        [row["episode_index"] for row in rows] != indices
+        or [trial["episode_index"] for trial in accepted] != indices
+        or seed_set != set(data["training_seeds"])
+        or (outcome == NATIVE and data["dataset_created"] != bool(rows))
+        or (outcome == AUGMENTED and data["accepted_episodes"] != len(rows))
+    ):
+        raise ValueError(f"Episode order contradicts the repair receipt in {manifest}")
+
+    audit = dict(
+        raw_root=str(root),
+        outcome=outcome,
+        receipt_sha256=hashlib.sha256(payload).hexdigest(),
+        parent_shard=data.get("parent_shard"),
+        cohorts=cohorts,
+    )
+    if not rows:
+        if any(
+            (root / path).exists()
+            for path in (
+                "meta",
+                "data",
+                "videos",
+                "snapshots",
+                "macros.npz",
+                "joint-history.npy",
+                "active-phases.npy",
+                *ADDITIONAL_LABELS,
+            )
+        ):
+            raise ValueError(f"Empty receipt conflicts with recorded data in {root}")
+        return None, audit, [], ()
+
+    for row, trial in zip(rows, accepted, strict=True):
+        identity, frame = _episode(row, trial, cohorts, outcome)
+        if origins.setdefault(identity[0], frame) != frame or identity in identities:
+            raise ValueError(f"Conflicting origin observation or duplicate variant in {manifest}")
+        identities.add(identity)
+    if audit["parent_shard"] is not None and not seed_set.issubset(
+        audit["parent_shard"]["selected_parent_seeds"]
+    ):
+        raise ValueError(f"Accepted parent outside its declared shard in {manifest}")
+
+    info = json.loads((root / "meta/info.json").read_text())
+    cameras = (info["features"][f"observation.images.{camera}"] for camera in CAMERAS)
+    if (
+        info["fps"] != 20
+        or info["splits"] != {"train": f"0:{len(rows)}"}
+        or any(
+            camera["dtype"] != "video" or camera.get("info", {}).get("video.codec") != "h264"
+            for camera in cameras
+        )
+    ):
+        raise ValueError(
+            f"Expected an all-train dataset with the two native H.264 cameras in {root}"
+        )
+    source = Source(root, root, "macros.npz", len(rows), sum(lengths))
+    stops = episode_stops(root, source.episodes, source.frames)
+    if not np.array_equal(np.diff(stops, prepend=0), lengths):
+        raise ValueError(f"Recorded episode lengths disagree with the repair receipt in {root}")
+    waypoints, slots = _labels(source, stops, rows, accepted)
+    return source, audit, rows, (waypoints, slots)
+
+
+def _labels(source, stops, rows, accepted):
+    root, frames = source.dataset, source.frames
+    phase, history, states = load_frame_labels(root, root, stops)
+    macros = load_macro_labels(root / source.macro_file, stops)
+    actions = _recorded_actions(root, stops)
+    waypoints, slots = (np.load(root / name, allow_pickle=False) for name in ADDITIONAL_LABELS)
+    lengths = np.diff(stops, prepend=0)
+    if (
+        waypoints.shape != (frames, len(JOINTS) + 1)
+        or waypoints.dtype != np.float32
+        or not np.isfinite(waypoints).all()
+        or slots.shape != (frames,)
+        or slots.dtype != np.int8
+        or not np.array_equal(slots, np.repeat([row["desired_slot"] for row in rows], lengths))
+        or not np.array_equal(
+            phase[:, 0], np.repeat([row["released_cube"] for row in rows], lengths)
+        )
+    ):
+        raise ValueError(f"Invalid waypoint, active cube or desired slot labels in {root}")
+    remaining = waypoints[:, -1]
+    if np.any((remaining < 0) | (remaining >= frames) | (remaining % 1 != 0)):
+        raise ValueError(f"Invalid waypoint countdown in {root}")
+    endpoints = np.arange(frames) + remaining.astype(np.int64)
+    if np.any(endpoints >= np.repeat(stops, lengths)) or not np.array_equal(
+        waypoints[:, :-1], actions[endpoints]
+    ):
+        raise ValueError(f"Waypoint targets disagree with recorded commands in {root}")
+
+    inputs = zip(rows, accepted, np.r_[0, stops[:-1]], stops, strict=True)
+    for index, (row, trial, start, stop) in enumerate(inputs):
+        snapshot = f"snapshots/episode-{index:06d}.npz"
+        if row["snapshot"] != snapshot or not {TaskPhase.PICK, TaskPhase.PLACE}.issubset(
+            phase[start:stop, 1]
+        ):
+            raise ValueError(f"Missing ordered repair snapshot or phases for {root / snapshot}")
+        with np.load(root / snapshot, allow_pickle=False) as file:
+            measured = file["joint_history"]
+            if (
+                measured.ndim != 2
+                or not 1 <= len(measured) <= max(HISTORY_AGES) + 1
+                or not np.array_equal(measured[-1], states[start])
+                or not np.array_equal(file["motion_prehistory"], macros["prehistory"][index])
+            ):
+                raise ValueError(f"Repair snapshot disagrees with measured history in {root}")
+            if row["event"] == NATIVE and not np.array_equal(
+                states[start], np.asarray(trial["frame_receipt"]["q_rad"], dtype=np.float32)
+            ):
+                raise ValueError(f"Native snapshot starts at the wrong observation in {root}")
+        samples = np.concatenate((measured[:-1], states[start:stop]))
+        offsets = len(measured) - 1 + np.arange(stop - start)[:, None] - np.asarray(HISTORY_AGES)
+        if not np.array_equal(samples[np.maximum(offsets, 0)], history[start:stop]):
+            raise ValueError(f"Exact repair joint histories are misaligned in {root / snapshot}")
+    return waypoints, slots
+
+
+def prepare(output, roots, *, link_videos):
+    sources, audits, episodes, labels = [], [], [], []
+    origins, identities = {}, set()
+    frames = 0
+    for index, path in enumerate(roots):
+        source, audit, rows, sidecars = _source(path.resolve(), origins, identities)
+        audits.append(audit | {"episodes": len(rows), "first_episode": len(episodes)})
+        if source is None:
+            continue
+        for row in rows:
+            episodes.append(
+                row
+                | {
+                    "source_index": index,
+                    "source_episode_index": row["episode_index"],
+                    "episode_index": len(episodes),
+                    "start_frame": frames,
+                }
+            )
+            frames += row["steps"]
+        sources.append(source)
+        labels.append(sidecars)
+    if not sources:
+        raise ValueError("No recorded training clips in the supplied receipts")
+
+    with staged_output(output) as (scratch, result):
+        merge(
+            tuple(sources), result, scratch / "hf-datasets", repo_id="local/diamond-seating-repair"
+        )
+        for name, pieces in zip(ADDITIONAL_LABELS, zip(*labels, strict=True), strict=True):
+            np.save(result / "labels" / name, np.concatenate(pieces), allow_pickle=False)
+        shared = (
+            link(result / "dataset", [source.dataset for source in sources])
+            if link_videos
+            else None
+        )
+        seeds = sorted({row["source_seed"] for row in episodes})
+        (result / "training-seeds.json").write_text(json.dumps(seeds) + "\n")
+        provenance = dict(
+            split="train",
+            sources=audits,
+            episodes=episodes,
+            frames=frames,
+            shared_videos=shared,
+        )
+        (result / "training-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="new prepared training directory")
+    parser.add_argument("sources", nargs="+", type=Path, help="raw repair roots in episode order")
+    parser.add_argument(
+        "--link-videos", action="store_true", help="verify and hardlink original MP4s"
+    )
+    args = parser.parse_args()
+    prepare(args.output, args.sources, link_videos=args.link_videos)
+
+
+if __name__ == "__main__":
+    main()
