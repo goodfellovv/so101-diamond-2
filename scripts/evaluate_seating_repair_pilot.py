@@ -789,11 +789,14 @@ def _evaluate(args):
         from so101_diamond.signed_grasp import load_head, sha256_file
 
         head = load_head(args.signed_grasp_checkpoint, args.bundle / "q", args.device)
-        signed = SignedGraspPilot(args.signed_grasp, head, factory.args[-1], args.device)
+        signed = SignedGraspPilot(
+            args.signed_grasp, head, factory.args[-1], args.device, profile=args.signed_grasp_profile
+        )
     report = _run_b1(args, factory, gate, repair, signed_grasp=signed)
     if signed is not None:
         report["signed_grasp"] = {
             "mode": args.signed_grasp,
+            "profile": args.signed_grasp_profile,
             "checkpoint_sha256": sha256_file(args.signed_grasp_checkpoint),
         }
     if args.recover_after_staged_grasp:
@@ -1117,6 +1120,7 @@ def main():
     evaluate.add_argument("--protect-staged-grasps", action="store_true")
     evaluate.add_argument("--recover-after-staged-grasp", action="store_true")
     evaluate.add_argument("--signed-grasp", choices=("off", "shadow", "active"), default="off")
+    evaluate.add_argument("--signed-grasp-profile", choices=("close", "compensated-lift"), default="close")
     evaluate.add_argument("--signed-grasp-checkpoint", type=Path)
     evaluate.add_argument("--domain", choices=PLACEMENT_DOMAINS, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), default="validation")
