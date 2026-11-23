@@ -42,6 +42,14 @@ TURN_HOLD_HEIGHT_M = 0.055
 TURN_TRUTH_BLUE_UP_MIN = 0.96
 
 
+def _report_scalar(value):
+    if isinstance(value, np.generic):
+        scalar = value.item()
+        if not isinstance(scalar, np.generic):
+            return scalar
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _target_region(pinch):
     slot = intended_slot(pinch)
     near_turn = np.linalg.norm(pinch[:2] - TURN_XY) <= TURN_REGION_M
@@ -1032,6 +1040,7 @@ def main():
             **periodic,
             **turn,
         },
+        default=_report_scalar,
     )
 
 

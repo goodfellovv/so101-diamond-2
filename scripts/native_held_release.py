@@ -710,12 +710,12 @@ def evaluate(args: argparse.Namespace) -> None:
     print(json.dumps(overall))
 
 
-def write_json(path: Path, data: dict) -> None:
+def write_json(path: Path, data: dict, *, default=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
         try:
-            stream.write(json.dumps(data, indent=2) + "\n")
+            stream.write(json.dumps(data, indent=2, default=default) + "\n")
             stream.close()
             temp.replace(path)
         finally:
