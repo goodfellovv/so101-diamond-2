@@ -1,4 +1,4 @@
-"""Merge exact native and procedurally augmented seating repair training clips."""
+"""Merge exact native and augmented seating repair or next-slot training clips."""
 
 import argparse
 import hashlib
@@ -24,16 +24,24 @@ from so101_diamond.waypoint_labels import TaskPhase
 
 NATIVE = "native_seating_repair"
 AUGMENTED = "procedural_native_seating_repair"
+NEXT_SLOT = "native_next_slot"
 ADDITIONAL_LABELS = ("waypoints.npy", "desired-slot.npy")
 
 
-def _episode(row, trial, sources, outcome):
-    seed, slot, cube = (row[key] for key in ("source_seed", "desired_slot", "released_cube"))
+def _active_cube(row):
+    return row.get("target_cube", row["released_cube"])
+
+
+def _episode(row, trial, sources, outcome, max_steps=320):
+    seed, slot, released = (row[key] for key in ("source_seed", "desired_slot", "released_cube"))
+    cube = _active_cube(row)
     opening, start = row["native_opening_tick"], row["prefix_steps"]
     original = row.get("native_frame_tick", start)
     variant = row.get("variant")
     source = row["source_cohort"]
     occupied = set(row["occupied_slots"])
+    original_slot = trial["intended_slot"]
+    next_slot = outcome == NEXT_SLOT
     if (
         seed != row["seed"]
         or seed != trial["seed"]
@@ -44,10 +52,10 @@ def _episode(row, trial, sources, outcome):
         or row["arm_profile"] != trial["arm_profile"]
         or not 0 <= source < len(sources)
         or source != trial["source_cohort"]
+        or not 0 <= released < CUBE_COUNT
+        or released != trial["released_cube"]
         or not 0 <= cube < CUBE_COUNT
-        or cube != trial["released_cube"]
         or not 0 <= slot < CUBE_COUNT
-        or slot != trial["intended_slot"]
         or slot in occupied
         or len(occupied) != len(row["occupied_slots"])
         or len(occupied) != row["staged_cubes"]
@@ -56,34 +64,58 @@ def _episode(row, trial, sources, outcome):
         or (opening, original) != (trial["opening_tick"], trial["tick"])
         or trial["outcome"] != "repaired"
         or trial["terminal_slot"] != slot
-        or not 0 < row["steps"] == trial["servo_ticks"] <= 320
+        or not 0 < row["steps"] == trial["servo_ticks"] <= max_steps
         or trial["stable_ticks"] < 15
         or trial["prior_staging_retained"] is not True
     ):
         raise ValueError(f"Invalid exact repair receipt for seed {seed}")
+    if next_slot:
+        protected = {int(cell): body for cell, body in trial["protected_staged"].items()}
+        if (
+            len(occupied) not in (2, 3)
+            or occupied != protected.keys()
+            or cube in protected.values()
+            or protected.get(original_slot) != released
+            or cube != trial["target_cube"]
+            or slot != trial["desired_slot"]
+            or row["staged_cubes"] != trial["staged_cubes"]
+            or row["target_face"] != trial["active_face"]
+            or row["target_face"] not in ("blue_up", "blue_side", "blue_down")
+            or (variant is None) != (trial["variant_index"] == 0)
+        ):
+            raise ValueError(f"Native next-slot target or protection disagrees for seed {seed}")
+    elif cube != released or slot != original_slot:
+        raise ValueError(f"Repair target differs from native released cube or slot for seed {seed}")
+    if outcome == NATIVE:
+        protected = trial["protected_staged"]
+        if occupied != {int(cell) for cell in protected} or cube in protected.values():
+            raise ValueError(f"Native repair protection disagrees for seed {seed}")
+
     entropy = None
-    if outcome == AUGMENTED:
+    if variant is not None:
         actual = row["actual_variant"]
         entropy = tuple(variant["rng_seed"])
         if (
-            len(entropy) != 5
+            outcome == NATIVE
+            or len(entropy) != 5
             or any(type(value) is not int or value < 0 for value in entropy)
             or entropy[1:] != (seed, opening, original, variant["index"])
             or variant != trial["variant"]
             or actual != trial["actual_variant"]
             or start != original + actual["settle_ticks"]
             or actual["settle_ticks"] < 1
+            or (
+                next_slot
+                and (
+                    cube != variant["target_cube"]
+                    or slot != variant["desired_slot"]
+                    or trial["variant_index"] != variant["index"]
+                )
+            )
         ):
-            raise ValueError(f"Ambiguous augmented repair identity for seed {seed}")
-    else:
-        protected = trial["protected_staged"]
-        if (
-            variant is not None
-            or start != original
-            or occupied != {int(cell) for cell in protected}
-            or cube in protected.values()
-        ):
-            raise ValueError(f"Native repair protection disagrees with seed {seed}")
+            raise ValueError(f"Ambiguous augmented clip identity for seed {seed}")
+    elif start != original or outcome == AUGMENTED:
+        raise ValueError(f"Unexpected augmentation metadata in native clip for seed {seed}")
 
     receipt = trial["frame_receipt"]
     q = np.asarray(receipt["q_rad"], dtype=np.float32)
@@ -91,8 +123,8 @@ def _episode(row, trial, sources, outcome):
     if not _is_sha256(digest) or q.shape != (len(JOINTS),) or not np.isfinite(q).all():
         raise ValueError(f"Invalid native frame evidence for seed {seed}")
     origin = (seed, row["domain"], opening, original)
-    frame = (digest, tuple(q), cube, slot, row["arm_profile"])
-    identity = (origin, entropy)
+    frame = (digest, tuple(q), released, original_slot, row["arm_profile"])
+    identity = (origin, next_slot, entropy)
     return identity, frame
 
 
@@ -106,7 +138,7 @@ def _source(root, origins, identities):
     data = json.loads(payload)
     outcome, rows, cohorts = (data[key] for key in ("outcome", "episodes", "sources"))
     if (
-        outcome not in (NATIVE, AUGMENTED)
+        outcome not in (NATIVE, AUGMENTED, NEXT_SLOT)
         or data["split"] != "train"
         or data["official_score_eligible"] is not False
         or data["use_videos"] is not True
@@ -120,7 +152,14 @@ def _source(root, origins, identities):
     ):
         raise ValueError(f"Expected train-only exact H.264 seating repairs in {manifest}")
 
-    accepted = [trial for trial in data["trials"] if trial.get("admission") == "accepted"]
+    trials = data["trials"]
+    max_steps = 320
+    if outcome == NEXT_SLOT:
+        max_steps = data["max_steps"]
+        if not 15 < max_steps <= 800:
+            raise ValueError(f"Invalid next-slot time limit in {manifest}")
+        trials = [row | attempt for row in trials for attempt in row["attempts"]]
+    accepted = [trial for trial in trials if trial.get("admission") == "accepted"]
     indices = list(range(len(rows)))
     lengths = [row["steps"] for row in rows]
     seed_set = {row["source_seed"] for row in rows}
@@ -129,7 +168,7 @@ def _source(root, origins, identities):
         or [trial["episode_index"] for trial in accepted] != indices
         or seed_set != set(data["training_seeds"])
         or (outcome == NATIVE and data["dataset_created"] != bool(rows))
-        or (outcome == AUGMENTED and data["accepted_episodes"] != len(rows))
+        or (outcome != NATIVE and data["accepted_episodes"] != len(rows))
     ):
         raise ValueError(f"Episode order contradicts the repair receipt in {manifest}")
 
@@ -158,7 +197,7 @@ def _source(root, origins, identities):
         return None, audit, [], ()
 
     for row, trial in zip(rows, accepted, strict=True):
-        identity, frame = _episode(row, trial, cohorts, outcome)
+        identity, frame = _episode(row, trial, cohorts, outcome, max_steps)
         if origins.setdefault(identity[0], frame) != frame or identity in identities:
             raise ValueError(f"Conflicting origin observation or duplicate variant in {manifest}")
         identities.add(identity)
@@ -202,9 +241,7 @@ def _labels(source, stops, rows, accepted):
         or slots.shape != (frames,)
         or slots.dtype != np.int8
         or not np.array_equal(slots, np.repeat([row["desired_slot"] for row in rows], lengths))
-        or not np.array_equal(
-            phase[:, 0], np.repeat([row["released_cube"] for row in rows], lengths)
-        )
+        or not np.array_equal(phase[:, 0], np.repeat([_active_cube(row) for row in rows], lengths))
     ):
         raise ValueError(f"Invalid waypoint, active cube or desired slot labels in {root}")
     remaining = waypoints[:, -1]
@@ -223,6 +260,17 @@ def _labels(source, stops, rows, accepted):
             phase[start:stop, 1]
         ):
             raise ValueError(f"Missing ordered repair snapshot or phases for {root / snapshot}")
+        if row["event"] == NEXT_SLOT:
+            selected = macros["episode_index"] == index
+            lengths = macros["stop"][selected] - macros["start"][selected]
+            if (
+                not np.array_equal(lengths, row["macro_ticks"])
+                or (row["target_face"] != "blue_up" and TaskPhase.TURN not in phase[start:stop, 1])
+                or TaskPhase.COMPRESS in phase[start:stop, 1]
+            ):
+                raise ValueError(
+                    f"Invalid next-slot macro or turn boundaries for {root / snapshot}"
+                )
         with np.load(root / snapshot, allow_pickle=False) as file:
             measured = file["joint_history"]
             if (
@@ -232,7 +280,7 @@ def _labels(source, stops, rows, accepted):
                 or not np.array_equal(file["motion_prehistory"], macros["prehistory"][index])
             ):
                 raise ValueError(f"Repair snapshot disagrees with measured history in {root}")
-            if row["event"] == NATIVE and not np.array_equal(
+            if row.get("variant") is None and not np.array_equal(
                 states[start], np.asarray(trial["frame_receipt"]["q_rad"], dtype=np.float32)
             ):
                 raise ValueError(f"Native snapshot starts at the wrong observation in {root}")
