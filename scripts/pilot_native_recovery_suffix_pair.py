@@ -8,8 +8,11 @@ from pathlib import Path
 import numpy as np
 import pilot_native_recovery_second_row as native
 from native_held_release import write_json
+from so101_diamond.sim import FACE_NAMES
 
 OFFSETS = {"grid": 966200, "continuous": 976200}
+TEST_OFFSETS = {"grid": 974600, "continuous": 976600}
+TEST_COUNT = 24
 SUFFIX_PROOF_SHA = "563bee768a57cf83d54b67b441fd1022bf5ea0d9391351095ea865cb9d045382"
 ARMS = ("one-row", "suffix")
 RESET_FIELDS = ("seed", "domain", "group", "arm_profile", "reset_integration_sha256")
@@ -32,6 +35,74 @@ def roster(args):
         suffix_proof_sha256=SUFFIX_PROOF_SHA,
         comparison_source_sha256=native._sha(Path(__file__)),
     )
+
+
+def _test_domains():
+    return {domain: list(native.seeds("test", offset, TEST_COUNT)) for domain, offset in TEST_OFFSETS.items()}
+
+
+def _qualified_validation(path):
+    digest = native._sha(path)
+    summary = native.sealed(path, digest)
+    if (
+        summary["split"] != "validation" or summary["official_score_eligible"]
+        or set(summary["domains"]) != OFFSETS.keys()
+    ):
+        raise ValueError("Expected the complete exact fresh suffix validation")
+    total = Counter()
+    for domain, result in summary["domains"].items():
+        result = dict(result)
+        checksum = result.pop("verification_sha256")
+        receipt = native.sealed(path.with_name(f"{domain}-verified.json"), checksum)
+        if (
+            result != receipt or result["split"] != "validation" or result["domain"] != domain
+            or result["official_score_eligible"] or result["counts"]["episodes"] != 16
+        ):
+            raise ValueError("The paired validation receipt differs")
+        total.update(result["counts"])
+    if (
+        dict(total) != summary["overall"] or total["episodes"] != 32
+        or total["gains"] < 2 or total["losses"] != 0
+        or total["gains_with_extra_motion"] != total["gains"]
+        or total["suffix_strict"] - total["one_row_strict"] != total["gains"]
+    ):
+        raise ValueError("Test requires two strict validation gains with added-row motion and zero losses")
+    return digest
+
+
+def test_roster(args):
+    validation = roster(args)
+    selected = _test_domains()
+    families = {seed % 1_000_000 for rows in selected.values() for seed in rows}
+    used = native._families(args.prior_seeds, native.PRIOR_SHA, 2702) | set(validation["train_proof_families"])
+    used.update(seed % 1_000_000 for rows in validation["domains"].values() for seed in rows)
+    used.update(range(940500, 940560))
+    used.update(range(950500, 950560))
+    if len(families) != 48 or families & used:
+        raise ValueError("The fixed test families overlap a previously used family")
+    return validation | {
+        "split": "test", "domains": selected,
+        "qualified_validation_sha256": _qualified_validation(args.qualified_validation),
+    }
+
+
+def _witness(path, domain):
+    digest = native._sha(path)
+    receipt = native.sealed(path, digest)
+    rows = receipt["episodes"]
+    if (
+        receipt["split"] != "test" or receipt["domain"] != domain or not receipt["feasibility_only"]
+        or receipt["witness_succeeded"] != TEST_COUNT
+        or [row["seed"] for row in rows] != _test_domains()[domain]
+        or any(
+            not row["success"] or not 0 < row["steps"] <= 3600 or row["domain"] != domain
+            or row["group"] != FACE_NAMES[index % len(FACE_NAMES)]
+            or row["arm_profile"] != ("expanded" if row["seed"] % 2 else "nominal")
+            for index, row in enumerate(rows)
+        )
+    ):
+        raise ValueError("Physical witness does not match all 24 fixed starts for this domain")
+    return digest, rows
 
 
 class Trial(native.RecoverySecondRow):
@@ -95,10 +166,14 @@ def evaluate(args):
         arm = args.arm
 
     args.pilot_mode = "active"
+    cohort = test_roster(args) if args.fixed_test48 else roster(args)
+    if args.fixed_test48:
+        cohort["witness_sha256"], _ = _witness(args.witness, args.domain)
     native.evaluate(
         args,
-        selector=lambda values: roster(values) | {"comparison_arm": values.arm},
+        selector=lambda values: cohort | {"comparison_arm": values.arm},
         rollout_class=SelectedTrial,
+        split=cohort["split"],
     )
 
 
@@ -194,9 +269,29 @@ def verify(args):
     if configs[0] != configs[1]:
         raise ValueError("Paired runtime configurations differ")
     domain = arms[0]["domain"]
-    expected = list(native.seeds("validation", OFFSETS[domain], 16))
+    manifest = configs[0]["roster"]
+    split = manifest["split"]
+    if split == "test":
+        if args.qualified_validation is None or args.witness is None:
+            raise ValueError("Independent test verification requires the validation and physical witness receipts")
+        expected = _test_domains()[domain]
+        if (
+            manifest["domains"] != _test_domains()
+            or manifest["qualified_validation_sha256"] != _qualified_validation(args.qualified_validation)
+        ):
+            raise ValueError("The reports did not use the fixed test roster and validation receipt")
+        witness_sha, witness_rows = _witness(args.witness, domain)
+        if manifest["witness_sha256"] != witness_sha or any(
+            any(row[key] != witness[key] for key in RESET_FIELDS)
+            for doc in arms for row, witness in zip(doc["episodes"], witness_rows, strict=True)
+        ):
+            raise ValueError("The test reset differs from the exact physical feasibility witness")
+    else:
+        expected = list(native.seeds("validation", OFFSETS[domain], 16))
+        if split != "validation" or args.witness or args.qualified_validation:
+            raise ValueError("Expected the archived validation configuration")
     if any([row["seed"] for row in doc["episodes"]] != expected for doc in arms):
-        raise ValueError("The paired report did not retain the fixed sixteen starts")
+        raise ValueError("The paired report did not retain all fixed starts")
     counts, groups = Counter(), {}
     for a, b in zip(*(doc["episodes"] for doc in arms), strict=True):
         case = pair(a, b)
@@ -217,11 +312,14 @@ def verify(args):
     write_json(
         args.report,
         dict(
-            split="validation",
-            official_score_eligible=False,
+            split=split,
+            official_score_eligible=split == "test",
             domain=domain,
             counts=counts,
             groups=groups,
+            **({
+                "witness_sha256": witness_sha, "qualified_validation_sha256": manifest["qualified_validation_sha256"],
+            } if split == "test" else {}),
             source_reports_sha256={
                 name: native._sha(path) for name, path in zip(ARMS, paths, strict=True)
             },
@@ -236,6 +334,8 @@ def main():
     for command in (pre, run):
         for name in ("prior-seeds", "proof", "suffix-proof"):
             command.add_argument(f"--{name}", type=Path, required=True)
+        command.add_argument("--fixed-test48", action="store_true")
+        command.add_argument("--qualified-validation", type=Path)
     for name in ("bundle", "report"):
         run.add_argument(name, type=Path)
     for name in (
@@ -248,11 +348,19 @@ def main():
     run.add_argument("--domain", choices=tuple(OFFSETS), required=True)
     run.add_argument("--arm", choices=ARMS, required=True)
     run.add_argument("--device", default="cuda")
+    run.add_argument("--witness", type=Path)
     for name in ("one_row", "suffix", "report"):
         check.add_argument(name, type=Path)
+    check.add_argument("--qualified-validation", type=Path)
+    check.add_argument("--witness", type=Path)
     args = parser.parse_args()
+    if args.command in ("preflight", "evaluate"):
+        if bool(args.qualified_validation) != args.fixed_test48:
+            parser.error("--fixed-test48 requires --qualified-validation")
+        if args.command == "evaluate" and bool(args.witness) != args.fixed_test48:
+            parser.error("--fixed-test48 evaluation requires --witness")
     if args.command == "preflight":
-        print(json.dumps(roster(args), indent=2))
+        print(json.dumps((test_roster if args.fixed_test48 else roster)(args), indent=2))
     elif args.command == "evaluate":
         evaluate(args)
     else:

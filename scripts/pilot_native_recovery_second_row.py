@@ -233,7 +233,7 @@ class RecoverySecondRow(_PilotRollout):
         return result
 
 
-def evaluate(args, *, selector=None, rollout_class=RecoverySecondRow):
+def evaluate(args, *, selector=None, rollout_class=RecoverySecondRow, split="validation"):
     if args.report.exists():
         raise ValueError("Choose a new report path")
     cohort = roster(args.prior_seeds, args.proof) if selector is None else selector(args)
@@ -263,7 +263,7 @@ def evaluate(args, *, selector=None, rollout_class=RecoverySecondRow):
 
     selected = cohort["domains"][args.domain]
     args.split, args.seed_offset, args.episodes = (
-        "validation",
+        split,
         selected[0] % 1_000_000,
         len(selected),
     )
@@ -272,7 +272,7 @@ def evaluate(args, *, selector=None, rollout_class=RecoverySecondRow):
     args.recover_after_staged_grasp = True
     report = _run_b1(args, factory, None, None, rollout_class=Watch)
     if [row["seed"] for row in report["episodes"]] != cohort["domains"][args.domain]:
-        raise RuntimeError("The native run changed the sealed validation families")
+        raise RuntimeError("The native run changed the sealed evaluation families")
     report.update(
         roster=cohort,
         pilot_mode=args.pilot_mode,
