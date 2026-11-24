@@ -29,7 +29,7 @@ def sealed(path, expected):
     return json.loads(path.read_bytes())
 
 
-def roster(prior, proof_path):
+def roster(prior, proof_path, offsets=OFFSETS):
     excluded = _families(prior, PRIOR_SHA, 2702)
     proof = sealed(proof_path, PROOF_SHA)
     if proof["split"] != "train" or proof["official_score_eligible"]:
@@ -52,7 +52,7 @@ def roster(prior, proof_path):
                 off_lifts=a["cubes_lifted"],
                 second_row_lifts=b["cubes_lifted"],
             )
-    chosen = {domain: list(seeds("validation", offset, 16)) for domain, offset in OFFSETS.items()}
+    chosen = {domain: list(seeds("validation", offset, 16)) for domain, offset in offsets.items()}
     physical_families = {seed % 1_000_000 for group in chosen.values() for seed in group}
     if (
         len(training) != 6
@@ -233,10 +233,10 @@ class RecoverySecondRow(_PilotRollout):
         return result
 
 
-def evaluate(args):
+def evaluate(args, *, selector=None, rollout_class=RecoverySecondRow):
     if args.report.exists():
         raise ValueError("Choose a new report path")
-    cohort = roster(args.prior_seeds, args.proof)
+    cohort = roster(args.prior_seeds, args.proof) if selector is None else selector(args)
     archive = sealed(args.native_actors, NATIVE_ACTORS_SHA)
     observer_paths = {
         "carried_yaw": args.carried_yaw_checkpoint,
@@ -258,10 +258,15 @@ def evaluate(args):
         staged_path=args.staged_slots_checkpoint,
     )
 
-    class Watch(RecoverySecondRow):
+    class Watch(rollout_class):
         pilot_mode = args.pilot_mode
 
-    args.split, args.seed_offset, args.episodes = "validation", OFFSETS[args.domain], 16
+    selected = cohort["domains"][args.domain]
+    args.split, args.seed_offset, args.episodes = (
+        "validation",
+        selected[0] % 1_000_000,
+        len(selected),
+    )
     args.mode, args.task, args.stock_compression = "off", "repair", "off"
     args.audit_staged_grasps = args.protect_staged_grasps = args.compress_after_stage_three = False
     args.recover_after_staged_grasp = True
