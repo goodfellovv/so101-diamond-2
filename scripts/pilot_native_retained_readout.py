@@ -27,10 +27,10 @@ MIN_PLACE_POSTERIOR = 0.75
 CADENCE = 6
 
 
-def roster(args):
+def roster(args, offsets=OFFSETS):
     excluded = _families(args.prior_seeds, PRIOR_SHA, 2702)
     fit = _families(args.fit_seeds, FIT_SHA, 762)
-    selected = {name: list(seeds("validation", offset, 16)) for name, offset in OFFSETS.items()}
+    selected = {name: list(seeds("validation", offset, 16)) for name, offset in offsets.items()}
     families = {seed % 1_000_000 for group in selected.values() for seed in group}
     if len(families) != 32 or families & (excluded | fit):
         raise ValueError("Expected independent validation families")
@@ -117,10 +117,10 @@ class Watch(PhysicalStagingProbe):
         return result
 
 
-def evaluate(args):
+def evaluate(args, *, selector=roster, watch=Watch, adapter=readout):
     if args.report.exists():
         raise ValueError("Choose a new report path")
-    cohort = roster(args)
+    cohort = selector(args)
     archive = sealed(args.native_actors, NATIVE_ACTORS_SHA)
     observers = dict(
         carried_yaw=args.carried_yaw,
@@ -149,13 +149,13 @@ def evaluate(args):
                 file.get_tensor(f"model.action_head.{part}").to(args.device)
                 for part in ("weight", "bias")
             )
-        choose = readout(args.mode, head, factory.args[-1], args.device)
+        choose = adapter(args.mode, head, factory.args[-1], args.device)
     stock = argparse.Namespace(
         bundle=args.bundle,
         domain=args.domain,
         device=args.device,
         split="validation",
-        seed_offset=OFFSETS[args.domain],
+        seed_offset=cohort["domains"][args.domain][0] % 1_000_000,
         episodes=16,
         task="repair",
         mode="off",
@@ -165,7 +165,7 @@ def evaluate(args):
         audit_staged_grasps=False,
         recover_after_staged_grasp=True,
     )
-    report = _run_b1(stock, factory, None, None, rollout_class=Watch, primary_readout=choose)
+    report = _run_b1(stock, factory, None, None, rollout_class=watch, primary_readout=choose)
     if [row["seed"] for row in report["episodes"]] != cohort["domains"][args.domain]:
         raise RuntimeError("The runtime changed the frozen cohort")
     report.update(
