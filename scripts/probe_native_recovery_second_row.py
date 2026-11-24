@@ -33,6 +33,10 @@ CONTROL_SHA = {
     "continuous": "5fe32654b32c782b78ab2dcd96eee8db2aef3c3691febf7b0ad47f6412a881a8",
 }
 EXIT_SOURCE_SHA = "1a65b7e52dcef2fba8ee9e8f459688b240473cab4c628a3f3c97f73577fae4d8"
+ONE_ROW_SHA = {
+    "grid": "c404a4a8cb223ffe0db5d47cfd0e2dd662956149184eb6ce808cd4cd523937c4",
+    "continuous": "8e70f55fd1a4df022c4ce7da93a36fa65b3765e9e8894da562089e3780bb3fc0",
+}
 INDEX = 1
 
 
@@ -67,9 +71,26 @@ def controls(path, domain, passive, markers):
     return stock
 
 
+def one_row_reference(path, domain, stock):
+    if sha256_file(path) != ONE_ROW_SHA[domain]:
+        raise ValueError("Expected the exact archived one-row paired diagnostic")
+    data = json.loads(path.read_bytes())
+    previous = {int(seed): pair for seed, pair in data["paired"].items()}
+    if set(previous) != set(stock) or any(
+        pair["stock"] != stock[seed]
+        or pair["selector"]["status"] != "accepted"
+        or pair["selector"]["selected_index"] != INDEX
+        or pair["selector"]["original_chunk_shape"] != [3, 20]
+        for seed, pair in previous.items()
+    ):
+        raise ValueError("The archived one-row and stock controls do not match")
+    return previous
+
+
 class SecondRow(HoldProbe):
     stock = None
     second_row = None
+    one_row = None
 
     def _select_second(self, predictions):
         archived = self.stock[self.seed]["early_recovery_exit"]
@@ -115,9 +136,24 @@ class SecondRow(HoldProbe):
             boundary=_boundary(self, values[0]),
             route_before=_route_state(route),
         )
+        if self.one_row is not None:
+            prior = self.one_row[self.seed]["selector"]
+            evidence = {key: value for key, value in self.second_row.items() if key != "status"}
+            if len(values) != 3 or not _trace_equal(
+                evidence, {key: prior[key] for key in evidence}
+            ):
+                raise RuntimeError("The learned suffix has a different archived first-row boundary")
+            self.second_row.update(
+                attempts=[], offered_row_sha256=[_digest(row) for row in values[INDEX:]]
+            )
+            return predictions[INDEX:]
         return predictions[INDEX : INDEX + 1]
 
     def run_motion(self, prediction):
+        event = self.second_row
+        observing = event is not None and event["status"] == "applying" and self.one_row is not None
+        if observing:
+            start, rejected, target = self.steps, self.controller_failures, self.last_command.copy()
         try:
             return super().run_motion(prediction)
         except macro._SpecialistRefresh as interruption:
@@ -125,18 +161,56 @@ class SecondRow(HoldProbe):
             if event is not None and event["status"] == "applying":
                 event["native_interruption"] = type(interruption).__name__
             raise
+        finally:
+            if observing:
+                self._record_suffix_row(prediction, start, rejected, target)
+
+    def _record_suffix_row(self, prediction, start, rejected, target):
+        event = self.second_row
+        index = len(event["attempts"])
+        digest = _digest(prediction)
+        if index >= 2 or digest != event["offered_row_sha256"][index]:
+            raise RuntimeError("A different native recovery row was attempted")
+        row = dict(
+            index=INDEX + index,
+            row_sha256=digest,
+            after_tick=self.steps,
+            servo_ticks=self.steps - start,
+            after_actuator_sha256=self.controls.hexdigest(),
+            after_integration_sha256=_digest(_integration(self.sim)),
+            after_q_sha256=_digest(self.sim.state),
+            rejected=self.controller_failures > rejected,
+            issued_target_changed=not np.array_equal(target, self.last_command),
+        )
+        if index == 0:
+            prior = self.one_row[self.seed]["selector"]
+            if row["rejected"] or any(
+                row[key] != prior[key]
+                for key in (
+                    "after_tick",
+                    "servo_ticks",
+                    "after_actuator_sha256",
+                    "after_integration_sha256",
+                    "after_q_sha256",
+                )
+            ):
+                raise RuntimeError(
+                    "The first suffix macro differs from the archived one-row action"
+                )
+        event["attempts"].append(row)
 
     def run_predictions(self, predictions):
         if self.second_row is None and self.exit_audit is not None:
             commands = self._select_second(predictions)
             start, failed = self.steps, self.controller_failures
+            refreshes = self.boundary_refreshes
             q = self.sim.state.copy()
             result = super().run_predictions(commands)
             event = self.second_row
             if event["status"] == "applying":
                 misses = self.controller_failures - failed
                 if misses not in (0, 1):
-                    raise RuntimeError("More than one unchanged native ACT macro was evaluated")
+                    raise RuntimeError("Native recovery continued after a rejected macro")
                 status = "accepted" if self.steps > start else "zero_tick"
                 if "native_interruption" in event:
                     status = "native_interrupted"
@@ -152,6 +226,11 @@ class SecondRow(HoldProbe):
                     max_measured_joint_change_rad=float(np.max(np.abs(self.sim.state - q))),
                     terminal=result is not None,
                 )
+                if self.one_row is not None:
+                    if len(event["attempts"]) not in (1, 2):
+                        raise RuntimeError("Expected one or two original native recovery attempts")
+                    event["native_stopped_after_one"] = len(event["attempts"]) == 1
+                    event["learned_boundary_refreshes"] = self.boundary_refreshes - refreshes
         else:
             event = self.second_row
             if event is not None and "after_tick" in event and "fresh_query" not in event:
@@ -163,7 +242,7 @@ class SecondRow(HoldProbe):
                     or len(self.tape) != index + 2
                 ):
                     raise RuntimeError(
-                        "Second-row-only execution did not force genuine native reobservation"
+                        "Selected native chunk did not force genuine native reobservation"
                     )
                 event["fresh_query"] = fresh
             result = super().run_predictions(predictions)
@@ -179,11 +258,21 @@ def main():
     parser.add_argument("--domain", choices=tuple(SEEDS), required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument(
+        "--one-row-reference",
+        type=Path,
+        help="Try original rows 1 and 2 against this exact receipt",
+    )
     for name in ("carried-yaw", "staged-slots", "slot-feasibility"):
         parser.add_argument(f"--{name}-checkpoint", type=Path)
     args = parser.parse_args()
     passive, markers = _passive(args.passive_audit, args.domain)
     stock = controls(args.stock_control, args.domain, passive, markers)
+    previous = (
+        one_row_reference(args.one_row_reference, args.domain, stock)
+        if args.one_row_reference
+        else None
+    )
     metadata = dict(
         split="train",
         official_score_eligible=False,
@@ -202,6 +291,10 @@ def main():
             for seed, row in stock.items()
         },
     )
+    if previous is not None:
+        metadata.update(
+            offered_native_indices=[1, 2], one_row_report_sha256=ONE_ROW_SHA[args.domain]
+        )
     if args.preflight:
         print(json.dumps(metadata, indent=2))
         return
@@ -249,7 +342,7 @@ def main():
     class Watch(SecondRow):
         pass
 
-    Watch.stock, Watch.markers = stock, markers
+    Watch.stock, Watch.markers, Watch.one_row = stock, markers, previous
     rows = _observe_native(args, original, factory, rollout_class=Watch)["episodes"]
     if {row["seed"] for row in rows} != stock.keys() or len(rows) != len(stock):
         raise RuntimeError("A fixed diagnostic family is missing")
@@ -275,14 +368,37 @@ def main():
             raise RuntimeError(f"Native query did not resume after the selected macro at {seed}")
         counts[event["status"]] += 1
         counts["stock_strict"] += before["success"]
-        counts["second_row_strict"] += row["success"]
+        arm = "suffix" if previous is not None else "second_row"
+        counts[f"{arm}_strict"] += row["success"]
         counts["strict_gains"] += row["success"] and not before["success"]
         counts["strict_losses"] += before["success"] and not row["success"]
         paired[seed] = dict(
             stock=before,
-            second_row=_report(row, event["original_query"]["tick"]),
             selector=event,
         )
+        paired[seed][arm] = _report(row, event["original_query"]["tick"])
+        if previous is not None:
+            prior = previous[seed]
+            prior_action = prior["second_row"]
+            attempts = event["attempts"]
+            if len(attempts) == 1 and (
+                not _trace_equal(paired[seed][arm], prior_action)
+                or not _trace_equal(event.get("fresh_query"), prior["selector"].get("fresh_query"))
+            ):
+                raise RuntimeError(f"Native short-circuit differs from the one-row run at {seed}")
+            counts["one_row_strict"] += prior_action["success"]
+            counts["gains_vs_one_row"] += row["success"] and not prior_action["success"]
+            counts["losses_vs_one_row"] += prior_action["success"] and not row["success"]
+            counts["native_stops_after_one"] += len(attempts) == 1
+            counts["additional_row_attempts"] += len(attempts) - 1
+            moved = len(attempts) == 2 and (
+                attempts[1]["servo_ticks"] > 0 and attempts[1]["issued_target_changed"]
+            )
+            counts["additional_rows_physically_executed"] += moved
+            counts["strict_gains_with_additional_row"] += (
+                moved and row["success"] and not prior_action["success"]
+            )
+            paired[seed]["one_row"] = prior_action
     write_json(args.output, metadata | dict(counts=dict(counts), paired=paired))
 
 
