@@ -44,6 +44,16 @@ from .motion_context import (
 from .pinch_kinematics import PinchKinematics
 from .placement_yaw import apply_placement_yaw, placement_yaw_losses
 from .pose_memory import POSE_AGES, POSE_HISTORY, PoseMemory
+from .repair_pickup_cue import (
+    CUE_WIDTH,
+    MACRO_PICKUP_APPROACH,
+    PICKUP_OUTPUTS,
+    REPAIR_PICKUP_CUE,
+    PickupCueProjection,
+    apply_pickup_cue,
+    pickup_cue_loss,
+    pickup_features,
+)
 from .scene import CAMERAS, CUBE_COUNT
 from .turn_frame import (
     TURN_FRAME_CLASSES,
@@ -218,6 +228,8 @@ class DiamondACTPolicy(ACTPolicy):
                 )
             else:
                 self.model.action_head = nn.Linear(head.in_features, output_size)
+            if config.use_repair_pickup_cue:
+                self.model.action_head = PickupCueProjection(self.model.action_head)
         # The internal ACT gets a learned geometry token. The saved config declares real inputs.
         self.config = replace(
             config,
@@ -227,6 +239,7 @@ class DiamondACTPolicy(ACTPolicy):
             active_phase_labels_path=None,
             motion_labels_path=None,
             desired_staging_slot_path=None,
+            repair_pickup_cues_path=None,
             motion_phase_weights=None,
             held_replan_boundary_weight=1.0,
             pose_memory_path=None,
@@ -272,9 +285,12 @@ class DiamondACTPolicy(ACTPolicy):
             )
         if config.pose_encoder_init and config.pretrained_path is None:
             self.pose_encoder.load_init(load_file(config.pose_encoder_init))
+        if config.use_pose_memory or config.freeze_pose_and_target:
+            self.pose_encoder.eval().requires_grad_(False)
+        if config.freeze_pose_and_target and self.active_target is not None:
+            self.active_target.eval().requires_grad_(False)
         self._pose_memory = None
         if config.use_pose_memory:
-            self.pose_encoder.eval().requires_grad_(False)
             period = 1 if config.temporal_ensemble_coeff is not None else config.n_action_steps
             self._pose_memory = PoseMemory(period)
         self.desired_staging_slot_embedding = None
@@ -285,11 +301,29 @@ class DiamondACTPolicy(ACTPolicy):
         if config.desired_staging_anchor_loss_weight:
             self.desired_staging_anchor_bias = nn.Embedding(CUBE_COUNT, CUBE_COUNT)
             nn.init.zeros_(self.desired_staging_anchor_bias.weight)
+        self.repair_pickup_geometry = None
+        if config.use_repair_pickup_cue:
+            self.repair_pickup_geometry = nn.Linear(CUE_WIDTH, geometry_size, bias=False)
+            nn.init.zeros_(self.repair_pickup_geometry.weight)
+
+    def get_optim_params(self):
+        groups = super().get_optim_params()
+        if self.repair_pickup_geometry is not None:
+            modules = (self.repair_pickup_geometry, self.model.action_head.pickup)
+            params = [p for module in modules for p in module.parameters() if p.requires_grad]
+            if params:
+                ids = {id(p) for p in params}
+                for group in groups:
+                    group["params"] = [p for p in group["params"] if id(p) not in ids]
+                groups.append({"params": params, "lr": self.config.repair_pickup_cue_lr})
+        return groups
 
     def train(self, mode: bool = True):
         super().train(mode)
-        if self.config.use_pose_memory:
+        if self.config.use_pose_memory or self.config.freeze_pose_and_target:
             self.pose_encoder.eval()
+        if self.config.freeze_pose_and_target and self.active_target is not None:
+            self.active_target.eval()
         return self
 
     def reset(self):
@@ -357,7 +391,7 @@ class DiamondACTPolicy(ACTPolicy):
         if self.goal_geometry is not None:
             pinch, _ = self.pinch_kinematics(batch[OBS_STATE])
             geometry = torch.cat((geometry, self.goal_geometry(poses, pinch)), dim=1)
-        if self.desired_staging_slot_embedding is not None:
+        if getattr(self.config, "use_desired_staging_slot", False):
             slots = batch.get(DESIRED_STAGING_SLOT)
             if (
                 slots is None
@@ -368,6 +402,9 @@ class DiamondACTPolicy(ACTPolicy):
                 raise ValueError("Expected one integer desired staging slot in [0, 3] per example")
             embedding = self.desired_staging_slot_embedding(slots.long())
             geometry = geometry + embedding.to(geometry.dtype)
+        if getattr(self.config, "use_repair_pickup_cue", False):
+            cue = pickup_features(batch.get(REPAIR_PICKUP_CUE), batch[OBS_STATE])
+            geometry = geometry + self.repair_pickup_geometry(cue).to(geometry.dtype)
         return geometry, target_logits
 
     @torch.no_grad()
@@ -495,6 +532,8 @@ class DiamondACTPolicy(ACTPolicy):
         joint = kind == 0
         cartesian = ~joint
         command = output.float()
+        if self.config.use_repair_pickup_cue:
+            command, pickup = command[..., :-PICKUP_OUTPUTS], command[..., -PICKUP_OUTPUTS:]
         if self.config.use_world_cardinal_placement_yaw:
             world_yaw = command[..., -WORLD_YAW_OUTPUTS:]
             command = command[..., :-WORLD_YAW_OUTPUTS]
@@ -606,6 +645,15 @@ class DiamondACTPolicy(ACTPolicy):
             ).item(),
         }
         stats.update(goal_anchor_stats)
+        if self.config.use_repair_pickup_cue:
+            if MACRO_PICKUP_APPROACH not in batch or REPAIR_PICKUP_CUE not in batch:
+                raise ValueError("Pickup cue training requires the aligned cue sidecar")
+            cue = pickup_features(batch[REPAIR_PICKUP_CUE], batch[OBS_STATE])
+            cue_loss, cue_stats = pickup_cue_loss(
+                pickup, target, batch[MACRO_PICKUP_APPROACH], cue, command_weight
+            )
+            loss = loss + cue_loss
+            stats.update(cue_stats)
         if self.config.use_joint_target_head:
             expected_joints = batch.get(MACRO_JOINT_TARGET)
             if expected_joints is None or expected_joints.shape != joint_targets.shape:
@@ -712,6 +760,8 @@ class DiamondACTPolicy(ACTPolicy):
                 OBS_IMAGES: [batch[key] for key in self.config.image_features],
             }
         )
+        if self.config.use_repair_pickup_cue:
+            output, pickup = output[..., :-PICKUP_OUTPUTS], output[..., -PICKUP_OUTPUTS:]
         if self.config.use_world_cardinal_placement_yaw:
             world_yaw = output[..., -WORLD_YAW_OUTPUTS:]
             output = output[..., :-WORLD_YAW_OUTPUTS]
@@ -746,6 +796,9 @@ class DiamondACTPolicy(ACTPolicy):
         if self.turn_frame is not None:
             # The station frame takes precedence over grasp and placement corrections.
             output = self.turn_frame(output, turn_logits, turn_residual)
+        if self.config.use_repair_pickup_cue:
+            cue = pickup_features(batch.get(REPAIR_PICKUP_CUE), batch[OBS_STATE])
+            output = apply_pickup_cue(output, pickup, cue)
         if self.config.use_joint_target_head and with_joint_fallback:
             output = torch.cat((output, joint_targets), dim=-1)
         return output, poses, None if target_logits is None else target_logits[1]
@@ -755,6 +808,10 @@ class DiamondACTPolicy(ACTPolicy):
             raise ValueError(
                 "Diamond ACT requires cube-pose labels. Record data with diamond collect."
             )
+        if self.config.use_repair_pickup_cue and self.training and REPAIR_PICKUP_CUE in batch:
+            cue = batch[REPAIR_PICKUP_CUE]
+            drop = torch.rand(len(cue), device=cue.device) < self.config.repair_pickup_cue_dropout
+            batch = {**batch, REPAIR_PICKUP_CUE: cue.masked_fill(drop[:, None], 0)}
         with self._pose_precision(batch):
             poses, pose_loss = self.pose_encoder.predict_with_loss(
                 [batch[key] for key in self.pose_camera_keys], batch[OBS_STATE], batch[CUBE_POSE]
