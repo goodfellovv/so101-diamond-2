@@ -148,14 +148,27 @@ def _continuous_xy(rng: np.random.Generator, shoulder: np.ndarray) -> np.ndarray
 
 class DiamondSim:
     def __init__(
-        self, image_size: int = IMAGE_SIZE, *, model: mujoco.MjModel | None = None
+        self,
+        image_size: int = IMAGE_SIZE,
+        *,
+        model: mujoco.MjModel | None = None,
+        cameras: tuple[str, ...] = CAMERAS,
     ) -> None:
         if model is None:
             scene, assets = make_scene()
             model = mujoco.MjModel.from_xml_string(scene, assets)
+        if not cameras or len(cameras) != len(set(cameras)):
+            raise ValueError("Select at least one RGB camera without duplicates")
+        for name in cameras:
+            if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, name) < 0:
+                raise ValueError(f"Unknown camera {name!r}")
+        max_size = min(model.vis.global_.offwidth, model.vis.global_.offheight)
+        if not 1 <= image_size <= max_size:
+            raise ValueError(f"Image size must be between 1 and {max_size}")
         self.model = model
         self.data = mujoco.MjData(self.model)
         self.image_size = image_size
+        self.cameras = cameras
         self.renderer = None
         self.render_options = mujoco.MjvOption()
         self.render_options.geomgroup[3:] = 0
@@ -272,7 +285,7 @@ class DiamondSim:
                 self.renderer = mujoco.Renderer(self.model, self.image_size, self.image_size)
             renderer = self.renderer
         observation = {"observation.state": self.state}
-        for camera in CAMERAS:
+        for camera in self.cameras:
             renderer.update_scene(self.data, camera=camera, scene_option=self.render_options)
             renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
             observation[f"observation.images.{camera}"] = renderer.render().copy()

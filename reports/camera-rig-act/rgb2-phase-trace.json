@@ -1,0 +1,83 @@
+{
+  "device": "cuda",
+  "episodes": [
+    {
+      "domain": "grid",
+      "group": "blue_up",
+      "seed": 2331000,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": null,
+      "first_lift_tick": null,
+      "cubes_lifted": 0,
+      "max_cube_height_m": 0.020973883299921028,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    },
+    {
+      "domain": "grid",
+      "group": "blue_down",
+      "seed": 2331001,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": 42,
+      "first_lift_tick": null,
+      "cubes_lifted": 0,
+      "max_cube_height_m": 0.0198651118477494,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    },
+    {
+      "domain": "grid",
+      "group": "blue_side",
+      "seed": 2331002,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": 30,
+      "first_lift_tick": null,
+      "cubes_lifted": 0,
+      "max_cube_height_m": 0.01985480956345848,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    },
+    {
+      "domain": "continuous",
+      "group": "blue_up",
+      "seed": 2441000,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": null,
+      "first_lift_tick": null,
+      "cubes_lifted": 0,
+      "max_cube_height_m": 0.01489224458039061,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    },
+    {
+      "domain": "continuous",
+      "group": "blue_down",
+      "seed": 2441001,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": null,
+      "first_lift_tick": null,
+      "cubes_lifted": 0,
+      "max_cube_height_m": 0.014892244580624513,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    },
+    {
+      "domain": "continuous",
+      "group": "blue_side",
+      "seed": 2441002,
+      "steps": 3600,
+      "success": false,
+      "first_robot_cube_contact_tick": 47,
+      "first_lift_tick": 83,
+      "cubes_lifted": 1,
+      "max_cube_height_m": 0.08423740263002158,
+      "first_staging_tick": null,
+      "max_simultaneous_staged": 0
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "identical_common_frame_columns": [
+    "index",
+    "frame_index",
+    "episode_index",
+    "timestamp",
+    "observation.state",
+    "action"
+  ],
+  "identical_normalization_fields": [
+    "observation.state",
+    "action",
+    "observation.images.workspace_top",
+    "observation.images.workspace_side"
+  ],
+  "frame_count": 171854,
+  "exactly_shared_video_sha256": {
+    "videos/observation.images.workspace_top/chunk-000/file-000.mp4": "65640950b12dfcee7193b680629c103982c319723b3b2074b19d68b2c5bf8aaa",
+    "videos/observation.images.workspace_top/chunk-000/file-001.mp4": "3a7b0049b636f7861303b53baca76d773f0b69445a3bf7f149f0946a5e2ea635",
+    "videos/observation.images.workspace_top/chunk-000/file-002.mp4": "5cbf5da5b784468c19fc39cb087548b56892def06c359c6456fc8616d52b7350",
+    "videos/observation.images.workspace_top/chunk-000/file-003.mp4": "889bc59575aba317ebe3f5e2a8cbd8a2daffad2dba9112199a294f82321dcc46",
+    "videos/observation.images.workspace_top/chunk-000/file-004.mp4": "0d362251720ae66f6a35d8c3eb9286fc1fb1b36d743721e6d8620c1cd7f3f161",
+    "videos/observation.images.workspace_side/chunk-000/file-000.mp4": "88c8e8019796423393bfb84e61bf92f63e85e7b66e7f7b1f6a69c5f0c8650339",
+    "videos/observation.images.workspace_side/chunk-000/file-001.mp4": "9e111d70709c41f1331bfbd8bc45167d46d1edd9ae988502824dd93c278c54aa",
+    "videos/observation.images.workspace_side/chunk-000/file-002.mp4": "98cc4d81aa300dc262d383e317c7c5d715535953ba1943a593856ec810a1a9a3",
+    "videos/observation.images.workspace_side/chunk-000/file-003.mp4": "e12e021303d46fa9385d6fcac3154fefcea7612341976139531fdff254136e61",
+    "videos/observation.images.workspace_side/chunk-000/file-004.mp4": "aa1ab0f3a829983e0593494a43b8790609f3cd362706bb47b135fff8c26bcb7b",
+    "videos/observation.images.workspace_side/chunk-000/file-005.mp4": "e1d8e9268032cbd10b7993f39cf13d028dabfa24256587c06a5414b216758253"
+  },
+  "episodes_per_domain": {
+    "grid": 90,
+    "continuous": 48
+  },
+  "test_episodes_per_domain": {
+    "grid": 32,
+    "continuous": 32
+  },
+  "train_test_seed_overlap": 0,
+  "training_action_archive_sha256": "2810c7f1c4703bb6040518642f90a3a0670cead269629ff6791e1877f2da24d7",
+  "warm_model_sha256": "3455ffc039af047311486f6687480afc041df1b3c2658bff22fca688094dd7b8",
+  "packages": {
+    "lerobot": "0.7.0",
+    "mujoco": "3.17.0",
+    "torch": "2.8.0+cu128",
+    "torchvision": "0.23.0+cu128",
+    "torchcodec": "0.7.0",
+    "numpy": "2.2.6",
+    "scipy": "1.18.1",
+    "av": "15.1.0",
+    "pyarrow": "26.0.1"
+  }
+}

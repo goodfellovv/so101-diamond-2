@@ -1,0 +1,300 @@
+{
+  "legacy": {
+    "held": {
+      "successes": 37,
+      "episodes": 64,
+      "success_rate": 0.578125,
+      "wilson_95": [
+        0.4561003154008323,
+        0.6913021752565423
+      ],
+      "by_domain": {
+        "grid": [
+          16,
+          32
+        ],
+        "continuous": [
+          21,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          14,
+          22
+        ],
+        "blue_down": [
+          9,
+          22
+        ],
+        "blue_side": [
+          14,
+          20
+        ]
+      },
+      "failed_by_first_opening": {
+        "no_opening": 13,
+        "outside_placement_tolerances": 14,
+        "inside_placement_tolerances": 0
+      },
+      "failure_with_fourth_cube_staged": 6,
+      "failure_with_prior_cubes_disturbed": 13,
+      "median_success_steps": 73
+    },
+    "full": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ],
+      "by_domain": {
+        "grid": [
+          0,
+          32
+        ],
+        "continuous": [
+          0,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          0,
+          22
+        ],
+        "blue_down": [
+          0,
+          22
+        ],
+        "blue_side": [
+          0,
+          20
+        ]
+      },
+      "final_cubes_within_pose_tolerance_counts": {
+        "0": 64
+      }
+    }
+  },
+  "rgb2": {
+    "held": {
+      "successes": 62,
+      "episodes": 64,
+      "success_rate": 0.96875,
+      "wilson_95": [
+        0.8930270822904198,
+        0.9913878616538279
+      ],
+      "by_domain": {
+        "grid": [
+          30,
+          32
+        ],
+        "continuous": [
+          32,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          20,
+          22
+        ],
+        "blue_down": [
+          22,
+          22
+        ],
+        "blue_side": [
+          20,
+          20
+        ]
+      },
+      "failed_by_first_opening": {
+        "no_opening": 1,
+        "outside_placement_tolerances": 1,
+        "inside_placement_tolerances": 0
+      },
+      "failure_with_fourth_cube_staged": 0,
+      "failure_with_prior_cubes_disturbed": 1,
+      "median_success_steps": 62.0
+    },
+    "full": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ],
+      "by_domain": {
+        "grid": [
+          0,
+          32
+        ],
+        "continuous": [
+          0,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          0,
+          22
+        ],
+        "blue_down": [
+          0,
+          22
+        ],
+        "blue_side": [
+          0,
+          20
+        ]
+      },
+      "final_cubes_within_pose_tolerance_counts": {
+        "0": 64
+      }
+    },
+    "training": {
+      "first100_loss": 0.265,
+      "last100_loss": 0.079,
+      "min100_loss": 0.076,
+      "last100_l1_loss": 0.054
+    }
+  },
+  "rgb3": {
+    "held": {
+      "successes": 49,
+      "episodes": 64,
+      "success_rate": 0.765625,
+      "wilson_95": [
+        0.648667424174317,
+        0.8525010440607567
+      ],
+      "by_domain": {
+        "grid": [
+          22,
+          32
+        ],
+        "continuous": [
+          27,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          17,
+          22
+        ],
+        "blue_down": [
+          15,
+          22
+        ],
+        "blue_side": [
+          17,
+          20
+        ]
+      },
+      "failed_by_first_opening": {
+        "no_opening": 1,
+        "outside_placement_tolerances": 10,
+        "inside_placement_tolerances": 4
+      },
+      "failure_with_fourth_cube_staged": 1,
+      "failure_with_prior_cubes_disturbed": 13,
+      "median_success_steps": 83
+    },
+    "full": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ],
+      "by_domain": {
+        "grid": [
+          0,
+          32
+        ],
+        "continuous": [
+          0,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          0,
+          22
+        ],
+        "blue_down": [
+          0,
+          22
+        ],
+        "blue_side": [
+          0,
+          20
+        ]
+      },
+      "final_cubes_within_pose_tolerance_counts": {
+        "0": 64
+      }
+    },
+    "training": {
+      "first100_loss": 0.274,
+      "last100_loss": 0.078,
+      "min100_loss": 0.076,
+      "last100_l1_loss": 0.054
+    }
+  },
+  "oracle": {
+    "held": {
+      "successes": 35,
+      "episodes": 64,
+      "success_rate": 0.546875,
+      "wilson_95": [
+        0.4257359722005444,
+        0.6627055221938803
+      ],
+      "by_domain": {
+        "grid": [
+          18,
+          32
+        ],
+        "continuous": [
+          17,
+          32
+        ]
+      },
+      "by_orientation": {
+        "blue_up": [
+          12,
+          22
+        ],
+        "blue_down": [
+          9,
+          22
+        ],
+        "blue_side": [
+          14,
+          20
+        ]
+      },
+      "failed_by_first_opening": {
+        "no_opening": 18,
+        "outside_placement_tolerances": 7,
+        "inside_placement_tolerances": 4
+      },
+      "failure_with_fourth_cube_staged": 5,
+      "failure_with_prior_cubes_disturbed": 11,
+      "median_success_steps": 72
+    },
+    "training": {
+      "first100_loss": 0.275,
+      "last100_loss": 0.076,
+      "min100_loss": 0.075,
+      "last100_l1_loss": 0.053
+    }
+  }
+}

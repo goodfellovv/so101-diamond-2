@@ -1,0 +1,18 @@
+{
+  "pod_id": "cagqjybxpw24qh",
+  "gpu": "NVIDIA A40",
+  "started_at_utc": "2026-11-26T19:44:42.559Z",
+  "stop_requested_at_utc": "2026-11-26T21:29:45Z",
+  "emergency_cutoff_utc": "2026-11-27T05:44:32Z",
+  "elapsed_seconds": 6302,
+  "hourly_gpu_rate_usd": 0.59,
+  "container_disk_gb": 70,
+  "container_disk_rate_usd_per_gb_month": 0.1,
+  "estimated_total_usd": 1.0499,
+  "account_balance_decrease_usd": 1.0493,
+  "pod_billing_export_amount_at_cleanup_usd": 0.4502,
+  "pod_billing_export_status": "partial",
+  "state_observed_after_stop": "EXITED",
+  "delete_http_status": 204,
+  "lookup_after_deletion_http_status": 404
+}

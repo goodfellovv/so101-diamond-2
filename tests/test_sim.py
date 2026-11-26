@@ -1,10 +1,21 @@
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from so101_diamond.scene import GOAL_XY, GOAL_YAW, HALF_CUBE, QUADRANTS, STAGING_OFFSET, TURN_XY
+from so101_diamond.learning import _observation_setup
+from so101_diamond.scene import (
+    GOAL_XY,
+    GOAL_YAW,
+    HALF_CUBE,
+    OPTIMIZED_CAMERAS,
+    QUADRANTS,
+    STAGING_OFFSET,
+    TURN_XY,
+)
 from so101_diamond.sim import (
     FACE_NAMES,
     HOME,
@@ -15,6 +26,22 @@ from so101_diamond.sim import (
     Layout,
     sample_layout,
 )
+
+
+def test_checkpoint_camera_setup_controls_rendered_observations():
+    keys = tuple(f"observation.images.{camera}" for camera in OPTIMIZED_CAMERAS)
+    image = SimpleNamespace(shape=(3, 224, 224))
+    config = SimpleNamespace(image_features=dict.fromkeys(keys, image))
+    cameras, image_size = _observation_setup(config)
+    with DiamondSim(image_size, cameras=cameras) as sim:
+        renderer = Mock()
+        renderer.scene.flags = {}
+        renderer.render.return_value = np.zeros((image_size, image_size, 3), dtype=np.uint8)
+        observation = sim.observe(renderer=renderer)
+
+    assert tuple(observation) == ("observation.state", *keys)
+    assert all(observation[key].shape == (224, 224, 3) for key in keys)
+    assert [call.kwargs["camera"] for call in renderer.update_scene.call_args_list] == list(cameras)
 
 
 class GoalTest(unittest.TestCase):

@@ -1,0 +1,975 @@
+{
+  "checkpoint": "/workspace/camera-rig/rgb2/checkpoints/last/pretrained_model",
+  "cameras": [
+    "workspace_top",
+    "workspace_side"
+  ],
+  "image_size": 224,
+  "oracle": false,
+  "overall": {
+    "successes": 62,
+    "episodes": 64,
+    "success_rate": 0.96875,
+    "wilson_95": [
+      0.8930270822904198,
+      0.9913878616538279
+    ]
+  },
+  "episodes": [
+    {
+      "seed": 2331000,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 52,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 29,
+        "xy_error_m": 0.0013510581995829704,
+        "height_error_m": 0.0001101473517557041,
+        "orientation_error_deg": 1.2453712445693395
+      }
+    },
+    {
+      "seed": 2331002,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 56,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 34,
+        "xy_error_m": 0.0025417834095635564,
+        "height_error_m": 0.00010730284002432623,
+        "orientation_error_deg": 0.15802590858445115
+      }
+    },
+    {
+      "seed": 2331004,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 60,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.0015369059922203591,
+        "height_error_m": 0.0001091415150727467,
+        "orientation_error_deg": 0.0832754501326123
+      }
+    },
+    {
+      "seed": 2331006,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 58,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.00502556276688955,
+        "height_error_m": 0.0001092999130237627,
+        "orientation_error_deg": 0.5569680243181317
+      }
+    },
+    {
+      "seed": 2331001,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.0019659473913677243,
+        "height_error_m": 0.0002989585775839028,
+        "orientation_error_deg": 3.390170460978703
+      }
+    },
+    {
+      "seed": 2331005,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0020198958712915483,
+        "height_error_m": 0.0001080691081679682,
+        "orientation_error_deg": 0.008873177440705279
+      }
+    },
+    {
+      "seed": 2331007,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0040774221577894515,
+        "height_error_m": 0.00010787249995801093,
+        "orientation_error_deg": 4.142237751395689
+      }
+    },
+    {
+      "seed": 2331003,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": false,
+      "steps": 220,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": false,
+      "first_open": null
+    },
+    {
+      "seed": 2331011,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 52,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.0020861067149872486,
+        "height_error_m": 0.00010848227381790761,
+        "orientation_error_deg": 0.25706653564321325
+      }
+    },
+    {
+      "seed": 2331009,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 53,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 33,
+        "xy_error_m": 0.0034078973709315585,
+        "height_error_m": 0.00010774587321104277,
+        "orientation_error_deg": 0.5118188405367832
+      }
+    },
+    {
+      "seed": 2331015,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 53,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 33,
+        "xy_error_m": 0.002907116661020074,
+        "height_error_m": 0.00010778719972354134,
+        "orientation_error_deg": 1.800214191499493
+      }
+    },
+    {
+      "seed": 2331014,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 60,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.0023233726268838736,
+        "height_error_m": 0.00032179884009231156,
+        "orientation_error_deg": 1.0617643958957959
+      }
+    },
+    {
+      "seed": 2331010,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 61,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0037720207886705616,
+        "height_error_m": 0.00010755212006253317,
+        "orientation_error_deg": 1.2589337098664266
+      }
+    },
+    {
+      "seed": 2331008,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 65,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.003053215065765855,
+        "height_error_m": 0.00012798201176805572,
+        "orientation_error_deg": 0.7142624513365806
+      }
+    },
+    {
+      "seed": 2331013,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 67,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.0034933062776004394,
+        "height_error_m": 0.0002630822507765397,
+        "orientation_error_deg": 1.1523618203778678
+      }
+    },
+    {
+      "seed": 2331012,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": false,
+      "steps": 220,
+      "retained_prior_slots": 1,
+      "fourth_staged_at_end": false,
+      "first_open": {
+        "step": 31,
+        "xy_error_m": 0.0024428849940732918,
+        "height_error_m": 0.0002036371688213471,
+        "orientation_error_deg": 13.000532586667207
+      }
+    },
+    {
+      "seed": 2331021,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 57,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 37,
+        "xy_error_m": 0.003272742001113881,
+        "height_error_m": 0.00010775420826068284,
+        "orientation_error_deg": 0.9696432453735618
+      }
+    },
+    {
+      "seed": 2331017,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.001047495592406584,
+        "height_error_m": 0.00018487234797872482,
+        "orientation_error_deg": 0.5588768870246662
+      }
+    },
+    {
+      "seed": 2331019,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 61,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.002926292400422747,
+        "height_error_m": 0.00015346439853474586,
+        "orientation_error_deg": 3.118065176726867
+      }
+    },
+    {
+      "seed": 2331022,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 40,
+        "xy_error_m": 0.0012286680737299512,
+        "height_error_m": 0.00010956812904717485,
+        "orientation_error_deg": 4.053407854872852
+      }
+    },
+    {
+      "seed": 2331018,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 68,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 46,
+        "xy_error_m": 0.0025248857664818044,
+        "height_error_m": 0.00010791297154557483,
+        "orientation_error_deg": 0.35437672947830884
+      }
+    },
+    {
+      "seed": 2331016,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 72,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 49,
+        "xy_error_m": 0.001333637545989499,
+        "height_error_m": 0.00010983565530834141,
+        "orientation_error_deg": 1.4122255387172749
+      }
+    },
+    {
+      "seed": 2331020,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 69,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 49,
+        "xy_error_m": 0.003342184506630487,
+        "height_error_m": 0.00010780659043187549,
+        "orientation_error_deg": 0.880315062625981
+      }
+    },
+    {
+      "seed": 2331023,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 72,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 49,
+        "xy_error_m": 0.001494333706117648,
+        "height_error_m": 0.00010997881569933983,
+        "orientation_error_deg": 1.050806000126559
+      }
+    },
+    {
+      "seed": 2331027,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 52,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.002221448271171956,
+        "height_error_m": 0.0004134710244649738,
+        "orientation_error_deg": 8.653083890278767
+      }
+    },
+    {
+      "seed": 2331024,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 54,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.0025769921217045637,
+        "height_error_m": 0.0002529738755749685,
+        "orientation_error_deg": 6.387802731944099
+      }
+    },
+    {
+      "seed": 2331025,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 63,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.0015934206232652184,
+        "height_error_m": 0.00040517987995384794,
+        "orientation_error_deg": 3.3524692710899875
+      }
+    },
+    {
+      "seed": 2331028,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0012361389017305966,
+        "height_error_m": 0.00010991346149492008,
+        "orientation_error_deg": 1.040753572546012
+      }
+    },
+    {
+      "seed": 2331029,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0020515117451307924,
+        "height_error_m": 0.00010898569658589034,
+        "orientation_error_deg": 0.9189481684888575
+      }
+    },
+    {
+      "seed": 2331030,
+      "group": "blue_up",
+      "domain": "grid",
+      "success": true,
+      "steps": 61,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.002859249149254177,
+        "height_error_m": 0.00011778106812174866,
+        "orientation_error_deg": 8.284823985621037
+      }
+    },
+    {
+      "seed": 2331026,
+      "group": "blue_side",
+      "domain": "grid",
+      "success": true,
+      "steps": 72,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 49,
+        "xy_error_m": 0.0013600589378285712,
+        "height_error_m": 0.00010954030160130988,
+        "orientation_error_deg": 1.2425889698453165
+      }
+    },
+    {
+      "seed": 2331031,
+      "group": "blue_down",
+      "domain": "grid",
+      "success": true,
+      "steps": 70,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 48,
+        "xy_error_m": 0.0015134650233088844,
+        "height_error_m": 0.00010873033899392974,
+        "orientation_error_deg": 1.3118977167482007
+      }
+    },
+    {
+      "seed": 2441003,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 52,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.0018903387583328395,
+        "height_error_m": 0.00024999163443085136,
+        "orientation_error_deg": 1.0815921784124745
+      }
+    },
+    {
+      "seed": 2441006,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 56,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 33,
+        "xy_error_m": 0.0012456443881654112,
+        "height_error_m": 0.00011029330742470984,
+        "orientation_error_deg": 0.11580843828982972
+      }
+    },
+    {
+      "seed": 2441001,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 40,
+        "xy_error_m": 0.0017946364481001775,
+        "height_error_m": 0.0001097497996370763,
+        "orientation_error_deg": 0.9067402985403794
+      }
+    },
+    {
+      "seed": 2441002,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.002691850443900721,
+        "height_error_m": 0.00010948990406760457,
+        "orientation_error_deg": 0.5322233080111854
+      }
+    },
+    {
+      "seed": 2441005,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.00333912737843135,
+        "height_error_m": 0.00010776140517350721,
+        "orientation_error_deg": 0.7929122843612266
+      }
+    },
+    {
+      "seed": 2441004,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 67,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.003198965334657306,
+        "height_error_m": 0.0003888459939747884,
+        "orientation_error_deg": 6.666385853296744
+      }
+    },
+    {
+      "seed": 2441007,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 65,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 45,
+        "xy_error_m": 0.0026711949972293616,
+        "height_error_m": 0.00010924141392803198,
+        "orientation_error_deg": 3.6877710772096024
+      }
+    },
+    {
+      "seed": 2441000,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 77,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 57,
+        "xy_error_m": 0.002926096869814954,
+        "height_error_m": 0.00012177448435386588,
+        "orientation_error_deg": 1.7631588818696067
+      }
+    },
+    {
+      "seed": 2441008,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 56,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 33,
+        "xy_error_m": 0.0012742456673924636,
+        "height_error_m": 0.00010910099976826036,
+        "orientation_error_deg": 0.8082082766083367
+      }
+    },
+    {
+      "seed": 2441009,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 53,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.002740185483889837,
+        "height_error_m": 0.0002854429823949574,
+        "orientation_error_deg": 8.8795521328072
+      }
+    },
+    {
+      "seed": 2441011,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 54,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 34,
+        "xy_error_m": 0.0029157224840441094,
+        "height_error_m": 0.00010776148781383929,
+        "orientation_error_deg": 0.2474654699779231
+      }
+    },
+    {
+      "seed": 2441014,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 56,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 33,
+        "xy_error_m": 0.001436175628940973,
+        "height_error_m": 0.00010829105665883382,
+        "orientation_error_deg": 0.8896364878192606
+      }
+    },
+    {
+      "seed": 2441015,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 58,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 36,
+        "xy_error_m": 0.002312388820458684,
+        "height_error_m": 0.00010909857394434015,
+        "orientation_error_deg": 1.51301943619796
+      }
+    },
+    {
+      "seed": 2441010,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.0034494669296831187,
+        "height_error_m": 0.00010907263171205245,
+        "orientation_error_deg": 3.726637438441427
+      }
+    },
+    {
+      "seed": 2441013,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 66,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 46,
+        "xy_error_m": 0.004781211451830363,
+        "height_error_m": 0.00010799184234164781,
+        "orientation_error_deg": 0.6007957162590963
+      }
+    },
+    {
+      "seed": 2441012,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 73,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 53,
+        "xy_error_m": 0.0032124124581367737,
+        "height_error_m": 0.0001078389509351161,
+        "orientation_error_deg": 1.0099227558143555
+      }
+    },
+    {
+      "seed": 2441021,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 52,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 31,
+        "xy_error_m": 0.0016194732867173113,
+        "height_error_m": 0.00010787861068857311,
+        "orientation_error_deg": 0.10443210521782116
+      }
+    },
+    {
+      "seed": 2441018,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 59,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 37,
+        "xy_error_m": 0.001675252852524719,
+        "height_error_m": 0.00010775947472847248,
+        "orientation_error_deg": 0.6622120674762189
+      }
+    },
+    {
+      "seed": 2441019,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 57,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 37,
+        "xy_error_m": 0.003173598948615117,
+        "height_error_m": 0.00011159310112986501,
+        "orientation_error_deg": 3.5004810188694253
+      }
+    },
+    {
+      "seed": 2441023,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 59,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 34,
+        "xy_error_m": 0.0019716900315655934,
+        "height_error_m": 0.00041488647675827495,
+        "orientation_error_deg": 9.33158738401863
+      }
+    },
+    {
+      "seed": 2441016,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.003937434844274641,
+        "height_error_m": 0.00010930522242598092,
+        "orientation_error_deg": 1.5604139948408347
+      }
+    },
+    {
+      "seed": 2441020,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0016238186245274404,
+        "height_error_m": 9.92088812109184e-05,
+        "orientation_error_deg": 0.5983131307441503
+      }
+    },
+    {
+      "seed": 2441022,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 64,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0017403689926154791,
+        "height_error_m": 0.00011085861153126327,
+        "orientation_error_deg": 1.5261368896959229
+      }
+    },
+    {
+      "seed": 2441017,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 72,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 49,
+        "xy_error_m": 0.002079933679740973,
+        "height_error_m": 0.00010978570317261849,
+        "orientation_error_deg": 2.439723953450085
+      }
+    },
+    {
+      "seed": 2441027,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 53,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 30,
+        "xy_error_m": 0.0012210420598161825,
+        "height_error_m": 0.00047516788423941636,
+        "orientation_error_deg": 8.599753204458116
+      }
+    },
+    {
+      "seed": 2441024,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 57,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 36,
+        "xy_error_m": 0.0016785048923951991,
+        "height_error_m": 0.00010775915068230064,
+        "orientation_error_deg": 0.17435401304009313
+      }
+    },
+    {
+      "seed": 2441025,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 61,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 38,
+        "xy_error_m": 0.0024146192404114622,
+        "height_error_m": 0.0003197442522623467,
+        "orientation_error_deg": 1.9919353811710763
+      }
+    },
+    {
+      "seed": 2441026,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0038279142342263484,
+        "height_error_m": 0.00010769594632076968,
+        "orientation_error_deg": 0.8416645052602086
+      }
+    },
+    {
+      "seed": 2441029,
+      "group": "blue_side",
+      "domain": "continuous",
+      "success": true,
+      "steps": 63,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 41,
+        "xy_error_m": 0.0024575656325136704,
+        "height_error_m": 0.00011213831508914002,
+        "orientation_error_deg": 1.0194818323186787
+      }
+    },
+    {
+      "seed": 2441030,
+      "group": "blue_up",
+      "domain": "continuous",
+      "success": true,
+      "steps": 62,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 42,
+        "xy_error_m": 0.003825112551842736,
+        "height_error_m": 0.0001081538517551054,
+        "orientation_error_deg": 0.9771793202633962
+      }
+    },
+    {
+      "seed": 2441028,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 65,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 45,
+        "xy_error_m": 0.00303024562093344,
+        "height_error_m": 0.00011696027536604696,
+        "orientation_error_deg": 0.5370640513545676
+      }
+    },
+    {
+      "seed": 2441031,
+      "group": "blue_down",
+      "domain": "continuous",
+      "success": true,
+      "steps": 72,
+      "retained_prior_slots": 3,
+      "fourth_staged_at_end": true,
+      "first_open": {
+        "step": 50,
+        "xy_error_m": 0.004831684738537914,
+        "height_error_m": 0.0001111250918642507,
+        "orientation_error_deg": 0.44599182377593105
+      }
+    }
+  ]
+}

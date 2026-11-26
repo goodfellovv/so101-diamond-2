@@ -1,0 +1,75 @@
+{
+  "held": {
+    "rgb2": {
+      "successes": 62,
+      "episodes": 64,
+      "success_rate": 0.96875,
+      "wilson_95": [
+        0.8930270822904198,
+        0.9913878616538279
+      ]
+    },
+    "rgb3": {
+      "successes": 49,
+      "episodes": 64,
+      "success_rate": 0.765625,
+      "wilson_95": [
+        0.648667424174317,
+        0.8525010440607567
+      ]
+    },
+    "gains": 0,
+    "losses": 13,
+    "mcnemar_exact_two_sided": 0.000244140625,
+    "legacy": {
+      "successes": 37,
+      "episodes": 64,
+      "success_rate": 0.578125,
+      "wilson_95": [
+        0.4561003154008323,
+        0.6913021752565423
+      ]
+    },
+    "oracle": {
+      "successes": 35,
+      "episodes": 64,
+      "success_rate": 0.546875,
+      "wilson_95": [
+        0.4257359722005444,
+        0.6627055221938803
+      ]
+    }
+  },
+  "full": {
+    "rgb2": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ]
+    },
+    "rgb3": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ]
+    },
+    "gains": 0,
+    "losses": 0,
+    "mcnemar_exact_two_sided": 1.0,
+    "legacy": {
+      "successes": 0,
+      "episodes": 64,
+      "success_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.05662405979280239
+      ]
+    }
+  }
+}

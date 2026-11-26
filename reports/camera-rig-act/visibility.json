@@ -1,0 +1,1686 @@
+{
+  "image_size": 224,
+  "overall": {
+    "legacy": {
+      "median_cube_pixels": 246.0,
+      "median_marked_pixels": 53.0,
+      "marked_face_in_view": 64
+    },
+    "rgb2": {
+      "median_cube_pixels": 378.0,
+      "median_marked_pixels": 71.5,
+      "marked_face_in_view": 64
+    },
+    "rgb3": {
+      "median_cube_pixels": 1877.0,
+      "median_marked_pixels": 983.0,
+      "marked_face_in_view": 64
+    }
+  },
+  "cases": [
+    {
+      "seed": 2331000,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 273,
+          "marked": 75
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 449,
+          "marked": 105
+        },
+        "placement_side": {
+          "cube": 1030,
+          "marked": 313
+        }
+      }
+    },
+    {
+      "seed": 2331001,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 24,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 206,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 21,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 329,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3176,
+          "marked": 1981
+        }
+      }
+    },
+    {
+      "seed": 2331002,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 353,
+          "marked": 106
+        },
+        "workspace_top": {
+          "cube": 3,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 655,
+          "marked": 210
+        },
+        "placement_side": {
+          "cube": 614,
+          "marked": 18
+        }
+      }
+    },
+    {
+      "seed": 2331003,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 37,
+          "marked": 6
+        },
+        "oblique": {
+          "cube": 281,
+          "marked": 76
+        },
+        "workspace_top": {
+          "cube": 7,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 413,
+          "marked": 85
+        },
+        "placement_side": {
+          "cube": 1855,
+          "marked": 843
+        }
+      }
+    },
+    {
+      "seed": 2331004,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 94,
+          "marked": 16
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 88
+        },
+        "workspace_top": {
+          "cube": 125,
+          "marked": 31
+        },
+        "workspace_side": {
+          "cube": 467,
+          "marked": 124
+        },
+        "placement_side": {
+          "cube": 1877,
+          "marked": 983
+        }
+      }
+    },
+    {
+      "seed": 2331005,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 93,
+          "marked": 16
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 88
+        },
+        "workspace_top": {
+          "cube": 125,
+          "marked": 31
+        },
+        "workspace_side": {
+          "cube": 467,
+          "marked": 124
+        },
+        "placement_side": {
+          "cube": 1877,
+          "marked": 983
+        }
+      }
+    },
+    {
+      "seed": 2331006,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 258,
+          "marked": 61
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 448,
+          "marked": 102
+        },
+        "placement_side": {
+          "cube": 1126,
+          "marked": 359
+        }
+      }
+    },
+    {
+      "seed": 2331007,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 67,
+          "marked": 4
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 86
+        },
+        "workspace_top": {
+          "cube": 95,
+          "marked": 11
+        },
+        "workspace_side": {
+          "cube": 473,
+          "marked": 121
+        },
+        "placement_side": {
+          "cube": 1697,
+          "marked": 861
+        }
+      }
+    },
+    {
+      "seed": 2331008,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 72,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 210,
+          "marked": 41
+        },
+        "workspace_top": {
+          "cube": 54,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 330,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3506,
+          "marked": 2358
+        }
+      }
+    },
+    {
+      "seed": 2331009,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 70,
+          "marked": 23
+        },
+        "oblique": {
+          "cube": 218,
+          "marked": 47
+        },
+        "workspace_top": {
+          "cube": 41,
+          "marked": 4
+        },
+        "workspace_side": {
+          "cube": 335,
+          "marked": 66
+        },
+        "placement_side": {
+          "cube": 2046,
+          "marked": 1018
+        }
+      }
+    },
+    {
+      "seed": 2331010,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 69,
+          "marked": 3
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 86
+        },
+        "workspace_top": {
+          "cube": 98,
+          "marked": 13
+        },
+        "workspace_side": {
+          "cube": 474,
+          "marked": 125
+        },
+        "placement_side": {
+          "cube": 1719,
+          "marked": 885
+        }
+      }
+    },
+    {
+      "seed": 2331011,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 65,
+          "marked": 12
+        },
+        "oblique": {
+          "cube": 295,
+          "marked": 92
+        },
+        "workspace_top": {
+          "cube": 126,
+          "marked": 45
+        },
+        "workspace_side": {
+          "cube": 410,
+          "marked": 108
+        },
+        "placement_side": {
+          "cube": 779,
+          "marked": 222
+        }
+      }
+    },
+    {
+      "seed": 2331012,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 187,
+          "marked": 45
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 351,
+          "marked": 62
+        },
+        "placement_side": {
+          "cube": 1453,
+          "marked": 595
+        }
+      }
+    },
+    {
+      "seed": 2331013,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 78,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 211,
+          "marked": 41
+        },
+        "workspace_top": {
+          "cube": 62,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 328,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3491,
+          "marked": 2279
+        }
+      }
+    },
+    {
+      "seed": 2331014,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 25,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 209,
+          "marked": 41
+        },
+        "workspace_top": {
+          "cube": 24,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 323,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3131,
+          "marked": 1918
+        }
+      }
+    },
+    {
+      "seed": 2331015,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 9,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 324,
+          "marked": 103
+        },
+        "workspace_top": {
+          "cube": 1,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 535,
+          "marked": 157
+        },
+        "placement_side": {
+          "cube": 1765,
+          "marked": 805
+        }
+      }
+    },
+    {
+      "seed": 2331016,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 81,
+          "marked": 2
+        },
+        "oblique": {
+          "cube": 211,
+          "marked": 41
+        },
+        "workspace_top": {
+          "cube": 63,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 330,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3495,
+          "marked": 2281
+        }
+      }
+    },
+    {
+      "seed": 2331017,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 26,
+          "marked": 1
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 26,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 331,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3177,
+          "marked": 1954
+        }
+      }
+    },
+    {
+      "seed": 2331018,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 349,
+          "marked": 119
+        },
+        "workspace_top": {
+          "cube": 5,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 532,
+          "marked": 140
+        },
+        "placement_side": {
+          "cube": 824,
+          "marked": 198
+        }
+      }
+    },
+    {
+      "seed": 2331019,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 26,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 37
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 318,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3056,
+          "marked": 1846
+        }
+      }
+    },
+    {
+      "seed": 2331020,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 22,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 38
+        },
+        "workspace_top": {
+          "cube": 20,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 322,
+          "marked": 52
+        },
+        "placement_side": {
+          "cube": 3118,
+          "marked": 1919
+        }
+      }
+    },
+    {
+      "seed": 2331021,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 3,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 436,
+          "marked": 149
+        },
+        "workspace_top": {
+          "cube": 36,
+          "marked": 3
+        },
+        "workspace_side": {
+          "cube": 742,
+          "marked": 215
+        },
+        "placement_side": {
+          "cube": 652,
+          "marked": 22
+        }
+      }
+    },
+    {
+      "seed": 2331022,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 94,
+          "marked": 15
+        },
+        "oblique": {
+          "cube": 284,
+          "marked": 89
+        },
+        "workspace_top": {
+          "cube": 124,
+          "marked": 30
+        },
+        "workspace_side": {
+          "cube": 465,
+          "marked": 124
+        },
+        "placement_side": {
+          "cube": 1845,
+          "marked": 956
+        }
+      }
+    },
+    {
+      "seed": 2331023,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 69,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 38
+        },
+        "workspace_top": {
+          "cube": 49,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 323,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3501,
+          "marked": 2333
+        }
+      }
+    },
+    {
+      "seed": 2331024,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 422,
+          "marked": 143
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 1056,
+          "marked": 382
+        },
+        "placement_side": {
+          "cube": 424,
+          "marked": 17
+        }
+      }
+    },
+    {
+      "seed": 2331025,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 81,
+          "marked": 2
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 63,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 329,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3496,
+          "marked": 2282
+        }
+      }
+    },
+    {
+      "seed": 2331026,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 67,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 201,
+          "marked": 38
+        },
+        "workspace_top": {
+          "cube": 47,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 321,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3500,
+          "marked": 2330
+        }
+      }
+    },
+    {
+      "seed": 2331027,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 255,
+          "marked": 56
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 506,
+          "marked": 113
+        },
+        "placement_side": {
+          "cube": 1018,
+          "marked": 373
+        }
+      }
+    },
+    {
+      "seed": 2331028,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 26,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 37
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 318,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3057,
+          "marked": 1847
+        }
+      }
+    },
+    {
+      "seed": 2331029,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 22,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 38
+        },
+        "workspace_top": {
+          "cube": 21,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 319,
+          "marked": 52
+        },
+        "placement_side": {
+          "cube": 3119,
+          "marked": 1925
+        }
+      }
+    },
+    {
+      "seed": 2331030,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 32,
+          "marked": 8
+        },
+        "oblique": {
+          "cube": 575,
+          "marked": 252
+        },
+        "workspace_top": {
+          "cube": 262,
+          "marked": 137
+        },
+        "workspace_side": {
+          "cube": 1358,
+          "marked": 611
+        },
+        "placement_side": {
+          "cube": 564,
+          "marked": 0
+        }
+      }
+    },
+    {
+      "seed": 2331031,
+      "domain": "grid",
+      "pixels": {
+        "overhead": {
+          "cube": 72,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 210,
+          "marked": 41
+        },
+        "workspace_top": {
+          "cube": 55,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 330,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3521,
+          "marked": 2370
+        }
+      }
+    },
+    {
+      "seed": 2441000,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 173,
+          "marked": 82
+        },
+        "oblique": {
+          "cube": 585,
+          "marked": 269
+        },
+        "workspace_top": {
+          "cube": 273,
+          "marked": 139
+        },
+        "workspace_side": {
+          "cube": 1297,
+          "marked": 516
+        },
+        "placement_side": {
+          "cube": 419,
+          "marked": 0
+        }
+      }
+    },
+    {
+      "seed": 2441001,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 27,
+          "marked": 1
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 26,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 332,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3182,
+          "marked": 1957
+        }
+      }
+    },
+    {
+      "seed": 2441002,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 24,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 40
+        },
+        "workspace_top": {
+          "cube": 21,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 330,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3180,
+          "marked": 1979
+        }
+      }
+    },
+    {
+      "seed": 2441003,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 192,
+          "marked": 98
+        },
+        "oblique": {
+          "cube": 253,
+          "marked": 64
+        },
+        "workspace_top": {
+          "cube": 156,
+          "marked": 59
+        },
+        "workspace_side": {
+          "cube": 380,
+          "marked": 74
+        },
+        "placement_side": {
+          "cube": 2325,
+          "marked": 1181
+        }
+      }
+    },
+    {
+      "seed": 2441004,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 69,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 202,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 48,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 320,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3490,
+          "marked": 2294
+        }
+      }
+    },
+    {
+      "seed": 2441005,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 69,
+          "marked": 3
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 86
+        },
+        "workspace_top": {
+          "cube": 98,
+          "marked": 13
+        },
+        "workspace_side": {
+          "cube": 474,
+          "marked": 125
+        },
+        "placement_side": {
+          "cube": 1719,
+          "marked": 884
+        }
+      }
+    },
+    {
+      "seed": 2441006,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 39,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 526,
+          "marked": 217
+        },
+        "workspace_top": {
+          "cube": 71,
+          "marked": 3
+        },
+        "workspace_side": {
+          "cube": 1069,
+          "marked": 431
+        },
+        "placement_side": {
+          "cube": 577,
+          "marked": 86
+        }
+      }
+    },
+    {
+      "seed": 2441007,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 67,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 202,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 47,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 321,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3487,
+          "marked": 2293
+        }
+      }
+    },
+    {
+      "seed": 2441008,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 21,
+          "marked": 4
+        },
+        "oblique": {
+          "cube": 238,
+          "marked": 49
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 376,
+          "marked": 69
+        },
+        "placement_side": {
+          "cube": 1748,
+          "marked": 771
+        }
+      }
+    },
+    {
+      "seed": 2441009,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 48,
+          "marked": 5
+        },
+        "oblique": {
+          "cube": 511,
+          "marked": 205
+        },
+        "workspace_top": {
+          "cube": 92,
+          "marked": 9
+        },
+        "workspace_side": {
+          "cube": 1207,
+          "marked": 495
+        },
+        "placement_side": {
+          "cube": 500,
+          "marked": 36
+        }
+      }
+    },
+    {
+      "seed": 2441010,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 77,
+          "marked": 7
+        },
+        "oblique": {
+          "cube": 285,
+          "marked": 87
+        },
+        "workspace_top": {
+          "cube": 98,
+          "marked": 12
+        },
+        "workspace_side": {
+          "cube": 471,
+          "marked": 124
+        },
+        "placement_side": {
+          "cube": 1714,
+          "marked": 872
+        }
+      }
+    },
+    {
+      "seed": 2441011,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 35,
+          "marked": 5
+        },
+        "oblique": {
+          "cube": 182,
+          "marked": 37
+        },
+        "workspace_top": {
+          "cube": 37,
+          "marked": 1
+        },
+        "workspace_side": {
+          "cube": 326,
+          "marked": 53
+        },
+        "placement_side": {
+          "cube": 2061,
+          "marked": 996
+        }
+      }
+    },
+    {
+      "seed": 2441012,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 65,
+          "marked": 12
+        },
+        "oblique": {
+          "cube": 498,
+          "marked": 192
+        },
+        "workspace_top": {
+          "cube": 110,
+          "marked": 21
+        },
+        "workspace_side": {
+          "cube": 1445,
+          "marked": 634
+        },
+        "placement_side": {
+          "cube": 283,
+          "marked": 0
+        }
+      }
+    },
+    {
+      "seed": 2441013,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 68,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 203,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 47,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 320,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3488,
+          "marked": 2295
+        }
+      }
+    },
+    {
+      "seed": 2441014,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 387,
+          "marked": 121
+        },
+        "workspace_top": {
+          "cube": 2,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 660,
+          "marked": 193
+        },
+        "placement_side": {
+          "cube": 765,
+          "marked": 76
+        }
+      }
+    },
+    {
+      "seed": 2441015,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 282,
+          "marked": 94
+        },
+        "workspace_top": {
+          "cube": 2,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 760,
+          "marked": 220
+        },
+        "placement_side": {
+          "cube": 689,
+          "marked": 93
+        }
+      }
+    },
+    {
+      "seed": 2441016,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 81,
+          "marked": 8
+        },
+        "oblique": {
+          "cube": 284,
+          "marked": 87
+        },
+        "workspace_top": {
+          "cube": 105,
+          "marked": 14
+        },
+        "workspace_side": {
+          "cube": 469,
+          "marked": 122
+        },
+        "placement_side": {
+          "cube": 1774,
+          "marked": 907
+        }
+      }
+    },
+    {
+      "seed": 2441017,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 72,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 211,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 52,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 331,
+          "marked": 51
+        },
+        "placement_side": {
+          "cube": 3510,
+          "marked": 2363
+        }
+      }
+    },
+    {
+      "seed": 2441018,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 170,
+          "marked": 65
+        },
+        "oblique": {
+          "cube": 605,
+          "marked": 273
+        },
+        "workspace_top": {
+          "cube": 326,
+          "marked": 168
+        },
+        "workspace_side": {
+          "cube": 1202,
+          "marked": 463
+        },
+        "placement_side": {
+          "cube": 323,
+          "marked": 0
+        }
+      }
+    },
+    {
+      "seed": 2441019,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 72,
+          "marked": 5
+        },
+        "oblique": {
+          "cube": 283,
+          "marked": 88
+        },
+        "workspace_top": {
+          "cube": 101,
+          "marked": 14
+        },
+        "workspace_side": {
+          "cube": 477,
+          "marked": 125
+        },
+        "placement_side": {
+          "cube": 1745,
+          "marked": 889
+        }
+      }
+    },
+    {
+      "seed": 2441020,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 24,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 324,
+          "marked": 49
+        },
+        "placement_side": {
+          "cube": 3117,
+          "marked": 1913
+        }
+      }
+    },
+    {
+      "seed": 2441021,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 239,
+          "marked": 50
+        },
+        "workspace_top": {
+          "cube": 0,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 364,
+          "marked": 67
+        },
+        "placement_side": {
+          "cube": 1795,
+          "marked": 804
+        }
+      }
+    },
+    {
+      "seed": 2441022,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 24,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 206,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 324,
+          "marked": 49
+        },
+        "placement_side": {
+          "cube": 3116,
+          "marked": 1913
+        }
+      }
+    },
+    {
+      "seed": 2441023,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 42,
+          "marked": 10
+        },
+        "oblique": {
+          "cube": 225,
+          "marked": 46
+        },
+        "workspace_top": {
+          "cube": 31,
+          "marked": 2
+        },
+        "workspace_side": {
+          "cube": 321,
+          "marked": 53
+        },
+        "placement_side": {
+          "cube": 2255,
+          "marked": 1163
+        }
+      }
+    },
+    {
+      "seed": 2441024,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 42,
+          "marked": 2
+        },
+        "oblique": {
+          "cube": 520,
+          "marked": 205
+        },
+        "workspace_top": {
+          "cube": 132,
+          "marked": 39
+        },
+        "workspace_side": {
+          "cube": 920,
+          "marked": 300
+        },
+        "placement_side": {
+          "cube": 408,
+          "marked": 0
+        }
+      }
+    },
+    {
+      "seed": 2441025,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 25,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 325,
+          "marked": 52
+        },
+        "placement_side": {
+          "cube": 3116,
+          "marked": 1903
+        }
+      }
+    },
+    {
+      "seed": 2441026,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 0,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 523,
+          "marked": 206
+        },
+        "workspace_top": {
+          "cube": 85,
+          "marked": 37
+        },
+        "workspace_side": {
+          "cube": 1218,
+          "marked": 507
+        },
+        "placement_side": {
+          "cube": 926,
+          "marked": 163
+        }
+      }
+    },
+    {
+      "seed": 2441027,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 78,
+          "marked": 32
+        },
+        "oblique": {
+          "cube": 270,
+          "marked": 61
+        },
+        "workspace_top": {
+          "cube": 49,
+          "marked": 12
+        },
+        "workspace_side": {
+          "cube": 438,
+          "marked": 81
+        },
+        "placement_side": {
+          "cube": 2192,
+          "marked": 1082
+        }
+      }
+    },
+    {
+      "seed": 2441028,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 73,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 204,
+          "marked": 38
+        },
+        "workspace_top": {
+          "cube": 52,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 325,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3491,
+          "marked": 2308
+        }
+      }
+    },
+    {
+      "seed": 2441029,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 24,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 40
+        },
+        "workspace_top": {
+          "cube": 21,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 329,
+          "marked": 50
+        },
+        "placement_side": {
+          "cube": 3179,
+          "marked": 1982
+        }
+      }
+    },
+    {
+      "seed": 2441030,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 4,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 483,
+          "marked": 196
+        },
+        "workspace_top": {
+          "cube": 44,
+          "marked": 5
+        },
+        "workspace_side": {
+          "cube": 881,
+          "marked": 288
+        },
+        "placement_side": {
+          "cube": 869,
+          "marked": 247
+        }
+      }
+    },
+    {
+      "seed": 2441031,
+      "domain": "continuous",
+      "pixels": {
+        "overhead": {
+          "cube": 25,
+          "marked": 0
+        },
+        "oblique": {
+          "cube": 207,
+          "marked": 39
+        },
+        "workspace_top": {
+          "cube": 23,
+          "marked": 0
+        },
+        "workspace_side": {
+          "cube": 325,
+          "marked": 52
+        },
+        "placement_side": {
+          "cube": 3116,
+          "marked": 1897
+        }
+      }
+    }
+  ]
+}

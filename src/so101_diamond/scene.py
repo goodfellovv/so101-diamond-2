@@ -8,6 +8,15 @@ from scipy.spatial.transform import Rotation
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 CAMERAS = ("overhead", "oblique")
+OPTIMIZED_CAMERAS = ("workspace_top", "workspace_side", "placement_side")
+CAMERA_VIEWS = {
+    "overhead": ((0.201, 0.0, 0.53), (0.201, 0.0, 0.0), 41),
+    "goal_top": ((0.247, 0.0, 0.23), (0.247, 0.0, 0.0), 21),
+    "oblique": ((0.36, -0.38, 0.33), (0.213, 0.0, 0.014), 47),
+    "workspace_top": ((0.226, 0.018, 0.48), (0.226, 0.018, 0.0), 42),
+    "workspace_side": ((0.391, -0.237, 0.23), (0.213, 0.028, 0.025), 51),
+    "placement_side": ((0.327, 0.22, 0.22), (0.234, 0.055, 0.04), 47),
+}
 CUBE_COUNT = 4
 CUBE_SIZE = 0.030
 HALF_CUBE = CUBE_SIZE / 2
@@ -104,9 +113,8 @@ def make_scene() -> tuple[str, dict[str, bytes]]:
         diffuse="0.65 0.64 0.60",
         castshadow="true",
     )
-    _camera(world, "overhead", (0.201, 0.0, 0.53), (0.201, 0.0, 0.0), 41)
-    _camera(world, "goal_top", (0.247, 0.0, 0.23), (0.247, 0.0, 0.0), 21)
-    _camera(world, "oblique", (0.36, -0.38, 0.33), (0.213, 0.0, 0.014), 47)
+    for name, view in CAMERA_VIEWS.items():
+        _camera(world, name, *view)
     _add_goal_marks(world)
     for idx in range(CUBE_COUNT):
         _add_cube(world, idx)

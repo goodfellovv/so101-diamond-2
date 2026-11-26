@@ -18,7 +18,7 @@ def _positive(value: str) -> int:
     return result
 
 
-def _preview(output: Path, seed: int | None) -> None:
+def _preview(output: Path, seed: int | None, camera: str | None) -> None:
     import mujoco
     import numpy as np
     from PIL import Image
@@ -34,27 +34,30 @@ def _preview(output: Path, seed: int | None) -> None:
             goal = np.column_stack((GOAL_XY, np.full(CUBE_COUNT, HALF_CUBE)))
             rotations = Rotation.from_rotvec(GOAL_YAW[:, None] * [0, 0, 1])
             sim.set_layout(Layout(arm, goal, rotations, np.zeros(CUBE_COUNT, dtype=int)))
-            camera = "goal_top"
+            camera = camera or "goal_top"
         else:
             sim.reset(seed)
-            camera = "overhead"
+            camera = camera or "overhead"
         renderer.update_scene(sim.data, camera=camera)
         output.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(renderer.render()).save(output)
 
 
 def main() -> None:
-    from .learning import SPLIT_START, collect, demonstrations, evaluate, seeds
-    from .sim import FACE_NAMES, PLACEMENT_DOMAINS, DiamondSim
+    from .learning import SPLIT_START, collect, demonstrations, evaluate, rerender, seeds
+    from .scene import CAMERA_VIEWS, CAMERAS, OPTIMIZED_CAMERAS
+    from .sim import FACE_NAMES, IMAGE_SIZE, PLACEMENT_DOMAINS, DiamondSim
 
     parser = argparse.ArgumentParser(prog="diamond", description=__doc__)
     commands = parser.add_subparsers(required=True, dest="command")
     preview = commands.add_parser("preview", help="save an RGB view of the goal or a sample start")
     preview.add_argument("output", type=Path)
     preview.add_argument("--seed", type=int)
+    preview.add_argument("--camera", choices=CAMERA_VIEWS)
 
     expert = commands.add_parser("expert", help="check contact-based demos without rendering RGB")
     record = commands.add_parser("collect", help="record successful demos into LeRobot v3")
+    replay = commands.add_parser("rerender", help="replay collected demos with new RGB views")
     test = commands.add_parser("evaluate", help="evaluate a local or Hugging Face ACT checkpoint")
 
     for command in (expert, record, test):
@@ -64,8 +67,13 @@ def main() -> None:
     for command in (record, test):
         command.add_argument("--domain", choices=PLACEMENT_DOMAINS, default="grid")
     expert.add_argument("--split", choices=SPLIT_START, default="validation")
-    record.add_argument("root", type=Path)
-    record.add_argument("--repo-id", default="local/so101-diamond-demos")
+    replay.add_argument("source", type=Path, help="dataset produced by diamond collect")
+    replay.add_argument("--episodes", type=_positive, help="read the first N source episodes")
+    for command, cameras in ((record, CAMERAS), (replay, OPTIMIZED_CAMERAS)):
+        command.add_argument("root", type=Path)
+        command.add_argument("--repo-id", default="local/so101-diamond-demos")
+        command.add_argument("--cameras", nargs="+", choices=CAMERA_VIEWS, default=cameras)
+        command.add_argument("--image-size", type=_positive, default=IMAGE_SIZE)
     record.add_argument("--max-attempts", type=_positive, default=600)
     record.add_argument(
         "--workers", type=_positive, default=1, help="parallel physics planning processes"
@@ -82,7 +90,7 @@ def main() -> None:
 
     try:
         if args.command == "preview":
-            _preview(args.output, args.seed)
+            _preview(args.output, args.seed, args.camera)
         elif args.command == "expert":
             accepted = 0
             with DiamondSim() as sim:
@@ -102,6 +110,17 @@ def main() -> None:
                 candidates,
                 workers=args.workers,
                 domain=args.domain,
+                cameras=tuple(args.cameras),
+                image_size=args.image_size,
+            )
+        elif args.command == "rerender":
+            rerender(
+                args.source,
+                args.root,
+                args.repo_id,
+                args.episodes,
+                cameras=tuple(args.cameras),
+                image_size=args.image_size,
             )
         else:
             candidates = seeds(args.split, args.seed_offset, args.episodes)

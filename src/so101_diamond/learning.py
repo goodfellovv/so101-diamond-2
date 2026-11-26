@@ -9,6 +9,7 @@ from functools import partial
 from itertools import cycle, islice
 from multiprocessing import get_context
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 import mujoco
@@ -16,7 +17,7 @@ import numpy as np
 
 from .cube_labels import CUBE_POSE, POSE_COLUMNS, encode_cube_poses
 from .expert import Expert, ExpertFailure
-from .scene import CAMERAS, JOINTS
+from .scene import CAMERAS, JOINTS, OPTIMIZED_CAMERAS
 from .sim import FACE_NAMES, FPS, IMAGE_SIZE, DiamondSim
 
 TASK = "Assemble a 2 by 2 square of blue faces with all four yellow corners at the center."
@@ -107,6 +108,42 @@ def _balanced_requests(remaining: dict[str, int], candidates: range) -> Iterator
         yield seed, next(name for name in groups if remaining[name])
 
 
+def _create_dataset(root: Path, repo_id: str, sim: DiamondSim):
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
+    features = {
+        "observation.state": joint_feature.copy(),
+        "action": joint_feature.copy(),
+        CUBE_POSE: {"dtype": "float32", "shape": (len(POSE_COLUMNS),), "names": POSE_COLUMNS},
+    }
+    for camera in sim.cameras:
+        features[f"observation.images.{camera}"] = {
+            "dtype": "image",
+            "shape": (sim.image_size, sim.image_size, 3),
+            "names": ["height", "width", "channels"],
+        }
+    return LeRobotDataset.create(
+        repo_id=repo_id,
+        root=root,
+        fps=FPS,
+        robot_type="so101",
+        features=features,
+        use_videos=False,
+        image_writer_threads=2,
+    )
+
+
+def _record_episode(dataset, sim: DiamondSim, actions: np.ndarray, seed: int) -> None:
+    for action in actions:
+        poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
+        dataset.add_frame({**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses})
+        sim.step(action)
+    if not sim.succeeded:
+        raise RuntimeError(f"Demonstration replay did not finish the assembly for seed {seed}")
+    dataset.save_episode()
+
+
 def collect(
     root: Path,
     repo_id: str,
@@ -116,22 +153,9 @@ def collect(
     workers: int = 1,
     *,
     domain: str = "grid",
+    cameras: tuple[str, ...] = CAMERAS,
+    image_size: int = IMAGE_SIZE,
 ) -> None:
-    from lerobot.datasets.lerobot_dataset import LeRobotDataset
-
-    joint_feature = {"dtype": "float32", "shape": (len(JOINTS),), "names": list(JOINTS)}
-    features = {
-        "observation.state": joint_feature.copy(),
-        "action": joint_feature.copy(),
-        CUBE_POSE: {"dtype": "float32", "shape": (len(POSE_COLUMNS),), "names": POSE_COLUMNS},
-    }
-    for camera in CAMERAS:
-        features[f"observation.images.{camera}"] = {
-            "dtype": "image",
-            "shape": (IMAGE_SIZE, IMAGE_SIZE, 3),
-            "names": ["height", "width", "channels"],
-        }
-
     if workers < 1:
         raise ValueError("workers must be positive")
     quotas = _group_quotas(group, episodes)
@@ -141,7 +165,7 @@ def collect(
     plans = []
     accepted = []
     dataset = None
-    with DiamondSim() as sim:
+    with DiamondSim(image_size, cameras=cameras) as sim:
         requests = _balanced_requests(remaining, candidates)
         for result in _plan_candidates(sim, requests, workers, domain=domain):
             attempts[result.group] += 1
@@ -162,27 +186,10 @@ def collect(
             )
 
         try:
-            dataset = LeRobotDataset.create(
-                repo_id=repo_id,
-                root=root,
-                fps=FPS,
-                robot_type="so101",
-                features=features,
-                use_videos=False,
-                image_writer_threads=2,
-            )
+            dataset = _create_dataset(root, repo_id, sim)
             for seed, name, actions, _ in plans:
                 sim.reset(seed, name, domain=domain)
-                done = sim.succeeded
-                for action in actions:
-                    poses = encode_cube_poses(sim.cube_positions, sim.cube_rotations.as_matrix())
-                    dataset.add_frame(
-                        {**sim.observe(), "action": action, "task": TASK, CUBE_POSE: poses}
-                    )
-                    done = sim.step(action)
-                if not done:
-                    raise RuntimeError(f"Demonstration replay diverged for seed {seed}")
-                dataset.save_episode()
+                _record_episode(dataset, sim, actions, seed)
                 accepted.append(
                     {
                         "seed": seed,
@@ -200,6 +207,8 @@ def collect(
                     json.dumps(
                         {
                             "domain": domain,
+                            "cameras": list(sim.cameras),
+                            "image_size": sim.image_size,
                             "episodes": accepted,
                             "requested_by_group": quotas,
                             "attempted_by_group": attempts,
@@ -215,6 +224,94 @@ def collect(
             f"Collected {len(accepted)} of {episodes} requested demonstrations. "
             f"Unfilled quotas: {remaining}. Failures: {failures}"
         )
+
+
+def rerender(
+    source: Path,
+    root: Path,
+    repo_id: str,
+    episodes: int | None = None,
+    *,
+    cameras: tuple[str, ...] = OPTIMIZED_CAMERAS,
+    image_size: int = IMAGE_SIZE,
+) -> None:
+    """Replay a diamond collect dataset and record synchronized observations at new views."""
+    import pyarrow.parquet as pq
+
+    if root.exists():
+        raise ValueError(f"Output dataset already exists at {root}")
+    metadata = json.loads((source / "meta/info.json").read_text())
+    manifest = json.loads((source / "generation.json").read_text())
+    rows = manifest["episodes"]
+    if metadata["fps"] != FPS or metadata["features"]["action"]["names"] != list(JOINTS):
+        raise ValueError(f"Source dataset must use the simulator joint targets at {FPS} Hz")
+    if not rows or len(rows) != metadata["total_episodes"]:
+        raise ValueError("Source generation.json must describe every dataset episode")
+    count = len(rows) if episodes is None else episodes
+    if not 0 < count <= len(rows):
+        raise ValueError(f"Choose between 1 and {len(rows)} episodes to replay")
+
+    rows = rows[:count]
+    lengths = [row["steps"] for row in rows]
+    table = pq.read_table(
+        source / "data",
+        columns=["episode_index", "frame_index", "action"],
+        filters=[("episode_index", "<", count)],
+    ).sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
+    if not (
+        np.array_equal(table["episode_index"].to_numpy(), np.repeat(np.arange(count), lengths))
+        and np.array_equal(
+            table["frame_index"].to_numpy(), np.concatenate([np.arange(n) for n in lengths])
+        )
+    ):
+        raise ValueError("Recorded frame indices do not match generation.json")
+    actions = np.asarray(table["action"].to_pylist(), dtype=np.float32)
+    episode_actions = np.split(actions, np.cumsum(lengths)[:-1])
+
+    source_domain = manifest.get("domain", "grid")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        DiamondSim(image_size, cameras=cameras) as sim,
+        TemporaryDirectory(dir=root.parent, prefix=".diamond-rerender-") as temporary,
+    ):
+        target = Path(temporary) / "dataset"
+        dataset = _create_dataset(target, repo_id, sim)
+        accepted = []
+        rejected = []
+        try:
+            for row, commands in zip(rows, episode_actions, strict=True):
+                seed, group = row["seed"], row["group"]
+                domain = row.get("domain", source_domain)
+                sim.reset(seed, group, domain=domain)
+                for action in commands:
+                    sim.step(action)
+                if not sim.succeeded:
+                    rejected.append({**row, "domain": domain})
+                    print(f"skipped {domain} seed {seed}, replay did not assemble", flush=True)
+                    continue
+                sim.reset(seed, group, domain=domain)
+                _record_episode(dataset, sim, commands, seed)
+                accepted.append({**row, "domain": domain, "arm_profile": sim.layout.arm_profile})
+                print(f"rerendered {len(accepted)}/{count}, {domain}, seed {seed}", flush=True)
+        finally:
+            dataset.finalize()
+        if not accepted:
+            raise RuntimeError("None of the source episodes finished the assembly on replay")
+        (target / "generation.json").write_text(
+            json.dumps(
+                {
+                    "source": str(source.resolve()),
+                    "domain": source_domain,
+                    "cameras": list(sim.cameras),
+                    "image_size": sim.image_size,
+                    "episodes": accepted,
+                    "replay_failures": rejected,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        target.rename(root)
 
 
 def _load_act(checkpoint: str, device: str):
@@ -241,9 +338,11 @@ def load_policy(
     checkpoint: str,
     device: str,
 ) -> tuple[Callable[[Observation], np.ndarray], Callable[[], None], int]:
-    import torch
+    return _single_policy(*_load_act(checkpoint, device))
 
-    policy, preprocess, postprocess = _load_act(checkpoint, device)
+
+def _single_policy(policy, preprocess, postprocess):
+    import torch
 
     @torch.inference_mode()
     def act(observation: Observation) -> np.ndarray:
@@ -261,13 +360,10 @@ def load_policy(
     return act, policy.reset, observation_period
 
 
-def _load_batch_policy(
-    checkpoint: str, device: str, slots: int
-) -> tuple[Callable[[list[Observation], list[int]], np.ndarray], Callable[[int], None]]:
+def _batch_policy(policy, preprocess, postprocess, slots: int):
     import torch
     from lerobot.policies.act.modeling_act import ACTTemporalEnsembler
 
-    policy, preprocess, postprocess = _load_act(checkpoint, device)
     config = policy.config
     coefficient = config.temporal_ensemble_coeff
     ensembles = (
@@ -329,22 +425,21 @@ def _episode_result(sim: DiamondSim, seed: int, group: str, success: bool, steps
 
 
 def _evaluate_single(
-    checkpoint: str, device: str, requests: list[tuple[int, str]], limit: int, domain: str
+    actor, sim: DiamondSim, requests: list[tuple[int, str]], limit: int, domain: str
 ) -> Iterator[dict]:
-    act, reset_policy, observation_period = load_policy(checkpoint, device)
-    with DiamondSim() as sim:
-        for seed, name in requests:
-            sim.reset(seed, name, domain=domain)
-            reset_policy()
-            observation = sim.observe()
-            for step in range(limit):
-                # LeRobot ACT consumes its queued actions between consecutive observations.
-                if step and step % observation_period == 0:
-                    observation = sim.observe()
-                success = sim.step(act(observation))
-                if success:
-                    break
-            yield _episode_result(sim, seed, name, success, step + 1)
+    act, reset_policy, observation_period = _single_policy(*actor)
+    for seed, name in requests:
+        sim.reset(seed, name, domain=domain)
+        reset_policy()
+        observation = sim.observe()
+        for step in range(limit):
+            # LeRobot ACT consumes its queued actions between consecutive observations.
+            if step and step % observation_period == 0:
+                observation = sim.observe()
+            success = sim.step(act(observation))
+            if success:
+                break
+        yield _episode_result(sim, seed, name, success, step + 1)
 
 
 @dataclass
@@ -364,18 +459,23 @@ class _Rollout:
 
 
 def _evaluate_batch(
-    checkpoint: str,
-    device: str,
+    actor,
+    first: DiamondSim,
     requests: list[tuple[int, str]],
     limit: int,
     batch_size: int,
     domain: str,
 ) -> Iterator[dict]:
     size = min(batch_size, len(requests))
-    predict, reset_slot = _load_batch_policy(checkpoint, device, size)
-    first = DiamondSim()
+    predict, reset_slot = _batch_policy(*actor, slots=size)
     # MuJoCo keeps simulation state in MjData. The model is read-only during rollout.
-    sims = [first, *(DiamondSim(model=first.model) for _ in range(size - 1))]
+    sims = [
+        first,
+        *(
+            DiamondSim(first.image_size, model=first.model, cameras=first.cameras)
+            for _ in range(size - 1)
+        ),
+    ]
     awaiting = iter(requests)
     active: dict[int, _Rollout] = {}
 
@@ -413,6 +513,22 @@ def _evaluate_batch(
                     refill(slot)
 
 
+def _observation_setup(config) -> tuple[tuple[str, ...], int]:
+    images = config.image_features
+    if not images:
+        return CAMERAS, IMAGE_SIZE
+    prefix = "observation.images."
+    if any(not key.startswith(prefix) for key in images):
+        raise ValueError(f"ACT camera features must start with {prefix}")
+    shapes = {tuple(feature.shape) for feature in images.values()}
+    if len(shapes) != 1:
+        raise ValueError("All ACT camera inputs must have the same RGB shape")
+    shape = shapes.pop()
+    if len(shape) != 3 or shape[0] != 3 or shape[1] != shape[2]:
+        raise ValueError(f"Expected square ACT camera inputs in CHW format, got {shape}")
+    return tuple(key.removeprefix(prefix) for key in images), shape[1]
+
+
 def evaluate(
     checkpoint: str,
     device: str,
@@ -427,21 +543,26 @@ def evaluate(
         raise ValueError("Episodes, step limit and batch size must be positive")
     groups = FACE_NAMES if group == "mixed" else (group,)
     requests = list(zip(candidates, cycle(groups), strict=False))
-    rollouts = (
-        _evaluate_single(checkpoint, device, requests, limit, domain)
-        if batch_size == 1
-        else _evaluate_batch(checkpoint, device, requests, limit, batch_size, domain)
-    )
+    actor = _load_act(checkpoint, device)
+    cameras, image_size = _observation_setup(actor[0].config)
     by_seed = {}
-    for result in rollouts:
-        seed, name, steps = result["seed"], result["group"], result["steps"]
-        status = "success" if result["success"] else "failure"
-        print(f"{seed} {domain} {name} {status} {steps}", flush=True)
-        by_seed[seed] = result
+    with DiamondSim(image_size, cameras=cameras) as sim:
+        rollouts = (
+            _evaluate_single(actor, sim, requests, limit, domain)
+            if batch_size == 1
+            else _evaluate_batch(actor, sim, requests, limit, batch_size, domain)
+        )
+        for result in rollouts:
+            seed, name, steps = result["seed"], result["group"], result["steps"]
+            status = "success" if result["success"] else "failure"
+            print(f"{seed} {domain} {name} {status} {steps}", flush=True)
+            by_seed[seed] = result
     results = [by_seed[seed] for seed in candidates]
     return {
         "checkpoint": checkpoint,
         "domain": domain,
+        "cameras": list(cameras),
+        "image_size": image_size,
         "max_steps": limit,
         "overall": _summary(sum(ep["success"] for ep in results), len(results)),
         "groups": {
