@@ -1,0 +1,126 @@
+[
+  {
+    "seed": 2550024,
+    "domain": "grid",
+    "group": "blue_up",
+    "exact_positions": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        57,
+        0,
+        0,
+        0
+      ],
+      "ticks": 62,
+      "error": null,
+      "selected_cube": 0
+    },
+    "exact_rotations": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        56,
+        0,
+        0,
+        0
+      ],
+      "ticks": 61,
+      "error": null,
+      "selected_cube": 0
+    }
+  },
+  {
+    "seed": 2550030,
+    "domain": "grid",
+    "group": "blue_up",
+    "exact_positions": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        0,
+        0,
+        59,
+        0
+      ],
+      "ticks": 64,
+      "error": null,
+      "selected_cube": 2
+    },
+    "exact_rotations": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        0,
+        0,
+        59,
+        0
+      ],
+      "ticks": 64,
+      "error": null,
+      "selected_cube": 2
+    }
+  },
+  {
+    "seed": 2650011,
+    "domain": "continuous",
+    "group": "blue_side",
+    "exact_positions": {
+      "selected_pose": 1,
+      "success": false,
+      "lift_ticks": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ticks": 62,
+      "error": null,
+      "selected_cube": 0
+    },
+    "exact_rotations": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        57,
+        0,
+        0,
+        0
+      ],
+      "ticks": 62,
+      "error": null,
+      "selected_cube": 0
+    }
+  },
+  {
+    "seed": 2650012,
+    "domain": "continuous",
+    "group": "blue_up",
+    "exact_positions": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        0,
+        0,
+        0,
+        59
+      ],
+      "ticks": 64,
+      "error": null,
+      "selected_cube": 3
+    },
+    "exact_rotations": {
+      "selected_pose": 1,
+      "success": true,
+      "lift_ticks": [
+        0,
+        0,
+        0,
+        59
+      ],
+      "ticks": 64,
+      "error": null,
+      "selected_cube": 3
+    }
+  }
+]

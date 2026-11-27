@@ -1,0 +1,4148 @@
+{
+  "summary": {
+    "difference": -0.0625,
+    "gains": 0,
+    "losses": 4,
+    "gain_cases": [],
+    "loss_cases": [
+      [
+        "continuous",
+        2650011,
+        "blue_side"
+      ],
+      [
+        "continuous",
+        2650012,
+        "blue_up"
+      ],
+      [
+        "grid",
+        2550024,
+        "blue_up"
+      ],
+      [
+        "grid",
+        2550030,
+        "blue_up"
+      ]
+    ],
+    "mcnemar_exact_two_sided": 0.125,
+    "exact": {
+      "successes": 64,
+      "episodes": 64,
+      "success_rate": 1.0,
+      "wilson_95": [
+        0.9433759402071974,
+        0.9999999999999999
+      ],
+      "selected_lift": 64,
+      "exact_first_lift": 64
+    },
+    "rgb": {
+      "successes": 60,
+      "episodes": 64,
+      "success_rate": 0.9375,
+      "wilson_95": [
+        0.8500251490779165,
+        0.9754287986033814
+      ],
+      "selected_lift": 60,
+      "exact_first_lift": 56
+    },
+    "same_first_cube": 60,
+    "pose_errors": {
+      "xy_mm": {
+        "median": 1.1268945823487642,
+        "p90": 2.633218442409345,
+        "max": 169.8210557537756
+      },
+      "xyz_mm": {
+        "median": 1.3004261713720968,
+        "p90": 3.0521716676512396,
+        "max": 185.2356822709758
+      },
+      "rotation_deg": {
+        "median": 7.286573726749477,
+        "p90": 27.651274058375378,
+        "max": 173.76720037577812
+      }
+    },
+    "selected_pose_errors": {
+      "xy_mm": {
+        "median": 1.093726167983779,
+        "p90": 2.5853821068111027,
+        "max": 4.8599266892003055
+      },
+      "xyz_mm": {
+        "median": 1.2964527904071617,
+        "p90": 2.9160994258111526,
+        "max": 4.863053367977953
+      },
+      "rotation_deg": {
+        "median": 7.072483270858441,
+        "p90": 19.348051701420715,
+        "max": 139.1071597145805
+      }
+    }
+  },
+  "by_domain": {
+    "grid": {
+      "difference": -0.0625,
+      "gains": 0,
+      "losses": 2,
+      "gain_cases": [],
+      "loss_cases": [
+        [
+          "grid",
+          2550024,
+          "blue_up"
+        ],
+        [
+          "grid",
+          2550030,
+          "blue_up"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 0.5,
+      "exact": {
+        "successes": 32,
+        "episodes": 32,
+        "success_rate": 1.0,
+        "wilson_95": [
+          0.8928208017449346,
+          1
+        ],
+        "selected_lift": 32,
+        "exact_first_lift": 32
+      },
+      "rgb": {
+        "successes": 30,
+        "episodes": 32,
+        "success_rate": 0.9375,
+        "wilson_95": [
+          0.7985287685584593,
+          0.9826894329683585
+        ],
+        "selected_lift": 30,
+        "exact_first_lift": 28
+      },
+      "same_first_cube": 30,
+      "pose_errors": {
+        "xy_mm": {
+          "median": 1.1833504149715726,
+          "p90": 2.5166943015275605,
+          "max": 20.91399519723234
+        },
+        "xyz_mm": {
+          "median": 1.3623223502145974,
+          "p90": 2.78699682355868,
+          "max": 20.91782207684543
+        },
+        "rotation_deg": {
+          "median": 7.095314987760786,
+          "p90": 23.79437971639447,
+          "max": 170.4126606602665
+        }
+      },
+      "selected_pose_errors": {
+        "xy_mm": {
+          "median": 1.245342663470094,
+          "p90": 2.6073157835878455,
+          "max": 4.276975898398004
+        },
+        "xyz_mm": {
+          "median": 1.2964527904071617,
+          "p90": 2.8969625870432996,
+          "max": 4.286478017048574
+        },
+        "rotation_deg": {
+          "median": 6.430511003707567,
+          "p90": 16.766121689001437,
+          "max": 103.43573240935494
+        }
+      }
+    },
+    "continuous": {
+      "difference": -0.0625,
+      "gains": 0,
+      "losses": 2,
+      "gain_cases": [],
+      "loss_cases": [
+        [
+          "continuous",
+          2650011,
+          "blue_side"
+        ],
+        [
+          "continuous",
+          2650012,
+          "blue_up"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 0.5,
+      "exact": {
+        "successes": 32,
+        "episodes": 32,
+        "success_rate": 1.0,
+        "wilson_95": [
+          0.8928208017449346,
+          1
+        ],
+        "selected_lift": 32,
+        "exact_first_lift": 32
+      },
+      "rgb": {
+        "successes": 30,
+        "episodes": 32,
+        "success_rate": 0.9375,
+        "wilson_95": [
+          0.7985287685584593,
+          0.9826894329683585
+        ],
+        "selected_lift": 30,
+        "exact_first_lift": 28
+      },
+      "same_first_cube": 30,
+      "pose_errors": {
+        "xy_mm": {
+          "median": 1.074017376405231,
+          "p90": 2.758315615010948,
+          "max": 169.8210557537756
+        },
+        "xyz_mm": {
+          "median": 1.2221329715716795,
+          "p90": 3.17404949899854,
+          "max": 185.2356822709758
+        },
+        "rotation_deg": {
+          "median": 7.418019509946114,
+          "p90": 35.84583558641244,
+          "max": 173.76720037577812
+        }
+      },
+      "selected_pose_errors": {
+        "xy_mm": {
+          "median": 1.0716379959728726,
+          "p90": 2.435206450621214,
+          "max": 4.8599266892003055
+        },
+        "xyz_mm": {
+          "median": 1.3398483565411299,
+          "p90": 2.8442444796517803,
+          "max": 4.863053367977953
+        },
+        "rotation_deg": {
+          "median": 8.45204772177051,
+          "p90": 34.17210128471225,
+          "max": 139.1071597145805
+        }
+      }
+    }
+  },
+  "episodes": [
+    {
+      "seed": 2550000,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          60,
+          0,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          60,
+          0,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.7097783817075651,
+          "xyz_mm": 1.7169277287827374,
+          "rotation_deg": 7.724997408848486
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.8020907058480896,
+          "xyz_mm": 0.80701740328734,
+          "rotation_deg": 5.217692149623834
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.0714210394311574,
+          "xyz_mm": 2.1242651201492757,
+          "rotation_deg": 2.3146102636525843
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.7043936376133816,
+          "xyz_mm": 1.136469834910748,
+          "rotation_deg": 15.132905945809874
+        }
+      ]
+    },
+    {
+      "seed": 2550001,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 2.2084111178417904,
+          "xyz_mm": 2.522363479764846,
+          "rotation_deg": 8.516225566908854
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.1587849703307231,
+          "xyz_mm": 1.4791453460828445,
+          "rotation_deg": 10.71456388242916
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.347603713236579,
+          "xyz_mm": 1.3870840706289262,
+          "rotation_deg": 12.559575329057207
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.9728417368043074,
+          "xyz_mm": 1.1014494881122676,
+          "rotation_deg": 5.072375927827862
+        }
+      ]
+    },
+    {
+      "seed": 2550002,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.4374936748534581,
+          "xyz_mm": 2.4254465276072157,
+          "rotation_deg": 10.150044302616944
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.2627500258669258,
+          "xyz_mm": 1.3413999326497288,
+          "rotation_deg": 11.31430306418611
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.9793082354144557,
+          "xyz_mm": 1.0077821651149976,
+          "rotation_deg": 8.99411629799763
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.5989293163445301,
+          "xyz_mm": 1.7644655747720503,
+          "rotation_deg": 50.25568231179507
+        }
+      ]
+    },
+    {
+      "seed": 2550003,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          59,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          59,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 1.9468979532165447,
+          "xyz_mm": 2.0092465824246046,
+          "rotation_deg": 7.49624081336098
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.7670460934587826,
+          "xyz_mm": 1.7673018608666708,
+          "rotation_deg": 4.603388000182097
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.5561375935549995,
+          "xyz_mm": 0.5561743459109009,
+          "rotation_deg": 7.119127920711783
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.3909723775459666,
+          "xyz_mm": 0.4289128527001842,
+          "rotation_deg": 2.4980829851601274
+        }
+      ]
+    },
+    {
+      "seed": 2550004,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          60
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          60
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 0.5236941479837701,
+          "xyz_mm": 0.5260441851974063,
+          "rotation_deg": 7.338155089923858
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.8023436026404515,
+          "xyz_mm": 0.8163281599845384,
+          "rotation_deg": 15.991414855392899
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.6727804365351642,
+          "xyz_mm": 1.734688242532899,
+          "rotation_deg": 4.3925927242890195
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.44504276089064065,
+          "xyz_mm": 3.283828519916775,
+          "rotation_deg": 170.4126606602665
+        }
+      ]
+    },
+    {
+      "seed": 2550005,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          63,
+          0,
+          0
+        ],
+        "ticks": 68,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          63,
+          0,
+          0
+        ],
+        "ticks": 68,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.7327472910591689,
+          "xyz_mm": 0.9123751232931312,
+          "rotation_deg": 6.0542105556221095
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.6638343516616019,
+          "xyz_mm": 1.0228721571195283,
+          "rotation_deg": 12.64343001536
+        },
+        {
+          "cube": 0,
+          "xy_mm": 2.1849426697210275,
+          "xyz_mm": 2.7219654513049725,
+          "rotation_deg": 25.62888567401971
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.753879628418903,
+          "xyz_mm": 2.7501777718022486,
+          "rotation_deg": 127.3320831959217
+        }
+      ]
+    },
+    {
+      "seed": 2550006,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          56,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          56,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 2.05598901272508,
+          "xyz_mm": 2.0658584835312412,
+          "rotation_deg": 5.562921642129442
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.39635805745100855,
+          "xyz_mm": 0.4502636971426591,
+          "rotation_deg": 1.6339896171441612
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.9669564522614884,
+          "xyz_mm": 3.084399115882269,
+          "rotation_deg": 14.516629001315389
+        },
+        {
+          "cube": 0,
+          "xy_mm": 3.441919801673824,
+          "xyz_mm": 3.448354886088956,
+          "rotation_deg": 7.878628270560347
+        }
+      ]
+    },
+    {
+      "seed": 2550007,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          66,
+          0
+        ],
+        "ticks": 71,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          66,
+          0
+        ],
+        "ticks": 71,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 1.0988376867027578,
+          "xyz_mm": 1.1344072519090542,
+          "rotation_deg": 2.926395101821882
+        },
+        {
+          "cube": 3,
+          "xy_mm": 5.190601261893555,
+          "xyz_mm": 5.209825860908072,
+          "rotation_deg": 25.7275333361539
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.681681417361432,
+          "xyz_mm": 1.6897447739718956,
+          "rotation_deg": 13.692585158255486
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.6756325980307017,
+          "xyz_mm": 1.0123927590222779,
+          "rotation_deg": 7.071502054809789
+        }
+      ]
+    },
+    {
+      "seed": 2550008,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.2440894633283173,
+          "xyz_mm": 1.395501920920202,
+          "rotation_deg": 12.381260942294599
+        },
+        {
+          "cube": 0,
+          "xy_mm": 4.91811696300015,
+          "xyz_mm": 4.961670972887298,
+          "rotation_deg": 4.195920889480202
+        },
+        {
+          "cube": 2,
+          "xy_mm": 2.147423021115676,
+          "xyz_mm": 2.30436927920572,
+          "rotation_deg": 3.723533599088911
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.6101611223697685,
+          "xyz_mm": 0.6774764516038638,
+          "rotation_deg": 2.63245446548311
+        }
+      ]
+    },
+    {
+      "seed": 2550009,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.3224611688472557,
+          "xyz_mm": 0.33103500089550414,
+          "rotation_deg": 2.196339299425334
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.2287839494834851,
+          "xyz_mm": 1.262338179203534,
+          "rotation_deg": 15.199498433932895
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.11763326614421214,
+          "xyz_mm": 0.3172525643803961,
+          "rotation_deg": 6.17562999966371
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.1278305597982463,
+          "xyz_mm": 1.1501611614902487,
+          "rotation_deg": 3.801820118275616
+        }
+      ]
+    },
+    {
+      "seed": 2550010,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          57,
+          0,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          58,
+          0,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.596446216780565,
+          "xyz_mm": 0.6445426141487067,
+          "rotation_deg": 4.441529307326529
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.5152750416031442,
+          "xyz_mm": 1.5186129348571678,
+          "rotation_deg": 2.998000975803085
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.3915260258739779,
+          "xyz_mm": 1.7601446846776732,
+          "rotation_deg": 59.048242645736934
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.5184069520314545,
+          "xyz_mm": 1.7382448051137678,
+          "rotation_deg": 10.880710311534376
+        }
+      ]
+    },
+    {
+      "seed": 2550011,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.128258491730108,
+          "xyz_mm": 1.3817959162865532,
+          "rotation_deg": 9.584815222566727
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.7000491967438571,
+          "xyz_mm": 1.1644698693425697,
+          "rotation_deg": 7.545867336658586
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.6561040102085025,
+          "xyz_mm": 0.6781801737810865,
+          "rotation_deg": 2.6764882127004754
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.1767413558128255,
+          "xyz_mm": 1.1861464268399906,
+          "rotation_deg": 4.176564195124083
+        }
+      ]
+    },
+    {
+      "seed": 2550012,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          57
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          57
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.6186150447772334,
+          "xyz_mm": 0.6574549966202261,
+          "rotation_deg": 5.411864177391392
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.300725852809868,
+          "xyz_mm": 1.3008976883926935,
+          "rotation_deg": 5.401074093691166
+        },
+        {
+          "cube": 0,
+          "xy_mm": 2.507398401647678,
+          "xyz_mm": 2.507513289742018,
+          "rotation_deg": 5.349019600880679
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.29325812645381244,
+          "xyz_mm": 0.5165819785010023,
+          "rotation_deg": 8.18579669050748
+        }
+      ]
+    },
+    {
+      "seed": 2550013,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          61,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          62,
+          0
+        ],
+        "ticks": 67,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.9038849731100815,
+          "xyz_mm": 0.989253909281453,
+          "rotation_deg": 6.808192664417906
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.4400676478032417,
+          "xyz_mm": 1.905274070500396,
+          "rotation_deg": 103.43573240935494
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.3875521799353048,
+          "xyz_mm": 1.4950474515743881,
+          "rotation_deg": 5.61108061235294
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.7536682098613369,
+          "xyz_mm": 1.0845454037178652,
+          "rotation_deg": 13.945677373616169
+        }
+      ]
+    },
+    {
+      "seed": 2550014,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.6627233070578166,
+          "xyz_mm": 0.829587736488698,
+          "rotation_deg": 9.155259347265563
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.6271321331521207,
+          "xyz_mm": 2.436818485219244,
+          "rotation_deg": 45.72080373076503
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.7453854924030152,
+          "xyz_mm": 0.7455411005456238,
+          "rotation_deg": 3.4306877004101777
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.4648735639924122,
+          "xyz_mm": 2.3409098895354443,
+          "rotation_deg": 12.370802766402138
+        }
+      ]
+    },
+    {
+      "seed": 2550015,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          61
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          61,
+          0,
+          0,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 3.661826525118211,
+          "xyz_mm": 3.693798875380335,
+          "rotation_deg": 10.244077411147696
+        },
+        {
+          "cube": 3,
+          "xy_mm": 3.609757928800735,
+          "xyz_mm": 3.6113331282037704,
+          "rotation_deg": 12.695439791113143
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.3761811065786422,
+          "xyz_mm": 0.5367465248157464,
+          "rotation_deg": 19.310873294118963
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.0195141213309502,
+          "xyz_mm": 1.023364939122979,
+          "rotation_deg": 8.756391690001026
+        }
+      ]
+    },
+    {
+      "seed": 2550016,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.3544933297702821,
+          "xyz_mm": 1.7773583845653442,
+          "rotation_deg": 4.886027923067717
+        },
+        {
+          "cube": 2,
+          "xy_mm": 2.6182826219762165,
+          "xyz_mm": 2.9337061869692143,
+          "rotation_deg": 43.21548583483353
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.1927780318972776,
+          "xyz_mm": 2.549738128277446,
+          "rotation_deg": 133.55698673051086
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.9470830624540896,
+          "xyz_mm": 1.055395407077243,
+          "rotation_deg": 5.384869817599241
+        }
+      ]
+    },
+    {
+      "seed": 2550017,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 1.9952997391547196,
+          "xyz_mm": 2.0129917149060406,
+          "rotation_deg": 9.586569518602783
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.5915035229000988,
+          "xyz_mm": 1.2920078924216298,
+          "rotation_deg": 6.046583015200124
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.0931245944754324,
+          "xyz_mm": 2.1179634946820314,
+          "rotation_deg": 2.2742451105358734
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.2049637684665695,
+          "xyz_mm": 1.2164447179079414,
+          "rotation_deg": 8.627640563165215
+        }
+      ]
+    },
+    {
+      "seed": 2550018,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          54,
+          0,
+          0
+        ],
+        "ticks": 59,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          54,
+          0,
+          0
+        ],
+        "ticks": 59,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.5216806888266462,
+          "xyz_mm": 0.7585619571194773,
+          "rotation_deg": 2.612577562876464
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.7299333726269964,
+          "xyz_mm": 0.7475393446484196,
+          "rotation_deg": 10.025636367220981
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.8574291960294715,
+          "xyz_mm": 0.9833737764054257,
+          "rotation_deg": 7.49242387175986
+        },
+        {
+          "cube": 1,
+          "xy_mm": 3.5323690880993492,
+          "xyz_mm": 3.548032346620018,
+          "rotation_deg": 1.60284717847866
+        }
+      ]
+    },
+    {
+      "seed": 2550019,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          55,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          55,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.2918480669790056,
+          "xyz_mm": 0.3596126392768656,
+          "rotation_deg": 6.806811451793023
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.0572770471539823,
+          "xyz_mm": 1.1879904739979001,
+          "rotation_deg": 12.266702065928387
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.9291686580976173,
+          "xyz_mm": 2.1268239355857887,
+          "rotation_deg": 2.466727108419322
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.603701726222591,
+          "xyz_mm": 1.751236229175566,
+          "rotation_deg": 7.124425018592488
+        }
+      ]
+    },
+    {
+      "seed": 2550020,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 2.173853907574829,
+          "xyz_mm": 2.2795714994989744,
+          "rotation_deg": 3.9448414769912237
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.726098301709731,
+          "xyz_mm": 0.7967295437203675,
+          "rotation_deg": 3.651660545424913
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.4826835086104504,
+          "xyz_mm": 1.5299127144455624,
+          "rotation_deg": 1.713225834766991
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.9533919474052606,
+          "xyz_mm": 1.9639102557348385,
+          "rotation_deg": 1.4726451603395498
+        }
+      ]
+    },
+    {
+      "seed": 2550021,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          55
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          55
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.48322586579243965,
+          "xyz_mm": 0.5056803311530307,
+          "rotation_deg": 3.8750287788289794
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.2230594577511515,
+          "xyz_mm": 1.3428487841426415,
+          "rotation_deg": 3.8632552399299835
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.5086142380925023,
+          "xyz_mm": 2.566270187710058,
+          "rotation_deg": 5.987575130071227
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.1603542507052804,
+          "xyz_mm": 2.7248237277459335,
+          "rotation_deg": 23.192406283550973
+        }
+      ]
+    },
+    {
+      "seed": 2550022,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          56,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          56,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 2.4983276331029756,
+          "xyz_mm": 2.508075308257849,
+          "rotation_deg": 12.955118768437531
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.1691024463171376,
+          "xyz_mm": 2.1793622252653893,
+          "rotation_deg": 2.7690747177678294
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.7667535872461199,
+          "xyz_mm": 0.918052563054512,
+          "rotation_deg": 19.66576202052754
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.1481048361866018,
+          "xyz_mm": 1.1565269259110442,
+          "rotation_deg": 5.665314991640862
+        }
+      ]
+    },
+    {
+      "seed": 2550023,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          57,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.49022655099044987,
+          "xyz_mm": 1.2342975478996443,
+          "rotation_deg": 17.263571074776454
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.8711917507628161,
+          "xyz_mm": 1.082823360996153,
+          "rotation_deg": 11.211058692608082
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.48048685601419566,
+          "xyz_mm": 1.4671124346038102,
+          "rotation_deg": 5.374553459190718
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.14208852963222218,
+          "xyz_mm": 0.6068185902965673,
+          "rotation_deg": 5.889802415239595
+        }
+      ]
+    },
+    {
+      "seed": 2550024,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": false,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": false,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 0.5602387224529553,
+          "xyz_mm": 0.5646281042400273,
+          "rotation_deg": 1.5154400398111536
+        },
+        {
+          "cube": 0,
+          "xy_mm": 4.276975898398004,
+          "xyz_mm": 4.286478017048574,
+          "rotation_deg": 12.719182780866056
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.943432559149129,
+          "xyz_mm": 1.9564475841792848,
+          "rotation_deg": 1.413616505997696
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.22170247424025485,
+          "xyz_mm": 0.39287458330343605,
+          "rotation_deg": 10.200658160494864
+        }
+      ]
+    },
+    {
+      "seed": 2550025,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          65
+        ],
+        "ticks": 70,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          65
+        ],
+        "ticks": 70,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.4442602942820792,
+          "xyz_mm": 1.513580706045184,
+          "rotation_deg": 3.1998847317230985
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.3730377373982703,
+          "xyz_mm": 0.6162249153878959,
+          "rotation_deg": 6.342273356730344
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.6968873204660837,
+          "xyz_mm": 2.177104463016134,
+          "rotation_deg": 25.19898439302932
+        },
+        {
+          "cube": 0,
+          "xy_mm": 2.212365755770549,
+          "xyz_mm": 2.2126448025674663,
+          "rotation_deg": 2.5375007036901516
+        }
+      ]
+    },
+    {
+      "seed": 2550026,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          55
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 20.91399519723234,
+          "xyz_mm": 20.91782207684543,
+          "rotation_deg": 38.700909879854855
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.8303468647688732,
+          "xyz_mm": 1.1995752905254202,
+          "rotation_deg": 9.406194770462015
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.5540071781266447,
+          "xyz_mm": 0.758446248499735,
+          "rotation_deg": 10.56237329988364
+        },
+        {
+          "cube": 2,
+          "xy_mm": 2.093561163652018,
+          "xyz_mm": 2.123404141188021,
+          "rotation_deg": 4.637842035227065
+        }
+      ]
+    },
+    {
+      "seed": 2550027,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          58,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          58,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 1.1899594741303197,
+          "xyz_mm": 1.193082153035819,
+          "rotation_deg": 0.556840908547151
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.387420523846738,
+          "xyz_mm": 0.7035415685585341,
+          "rotation_deg": 5.240001539908264
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.0003565529797318,
+          "xyz_mm": 1.022680140394684,
+          "rotation_deg": 4.334865796656054
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.9554071589846065,
+          "xyz_mm": 2.1214086947670863,
+          "rotation_deg": 14.705337693482706
+        }
+      ]
+    },
+    {
+      "seed": 2550028,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          58,
+          0,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          58,
+          0,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.7163238284376993,
+          "xyz_mm": 0.736560508358716,
+          "rotation_deg": 1.6144701687098193
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.0325331432296765,
+          "xyz_mm": 1.832921576821249,
+          "rotation_deg": 3.660563408980512
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.4710562533550117,
+          "xyz_mm": 0.8329741030987042,
+          "rotation_deg": 2.862750599290343
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.7874429680914572,
+          "xyz_mm": 1.809764344589512,
+          "rotation_deg": 5.922549871047771
+        }
+      ]
+    },
+    {
+      "seed": 2550029,
+      "group": "blue_side",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          55,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          56,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 2.53554778287603,
+          "xyz_mm": 2.54673374079201,
+          "rotation_deg": 8.06804731216906
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.0350694654747656,
+          "xyz_mm": 1.2153500503860726,
+          "rotation_deg": 10.28012825840121
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.3482890822346293,
+          "xyz_mm": 0.49599052562719476,
+          "rotation_deg": 2.930875495902928
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.281960151634128,
+          "xyz_mm": 1.2999546543515001,
+          "rotation_deg": 2.3417753634666836
+        }
+      ]
+    },
+    {
+      "seed": 2550030,
+      "group": "blue_up",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": false,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": false,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 2.6083309502490732,
+          "xyz_mm": 2.625959333462241,
+          "rotation_deg": 6.7362312957419
+        },
+        {
+          "cube": 2,
+          "xy_mm": 2.002440510572889,
+          "xyz_mm": 2.0598008396879126,
+          "rotation_deg": 17.107625747973202
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.2383370157951465,
+          "xyz_mm": 1.6191642603884748,
+          "rotation_deg": 16.336944132220648
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.9181115464977708,
+          "xyz_mm": 0.9181605814586252,
+          "rotation_deg": 11.770082751890206
+        }
+      ]
+    },
+    {
+      "seed": 2550031,
+      "group": "blue_down",
+      "domain": "grid",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          65,
+          0
+        ],
+        "ticks": 70,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          65,
+          0
+        ],
+        "ticks": 70,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.7461341274972338,
+          "xyz_mm": 1.196857421892921,
+          "rotation_deg": 11.663431170955146
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.7347511589394609,
+          "xyz_mm": 2.8729079443236882,
+          "rotation_deg": 83.35195515061278
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.8082110530911617,
+          "xyz_mm": 0.8421111238885681,
+          "rotation_deg": 4.851719583702486
+        },
+        {
+          "cube": 3,
+          "xy_mm": 3.192526424033678,
+          "xyz_mm": 3.1991415782016377,
+          "rotation_deg": 3.033413722405011
+        }
+      ]
+    },
+    {
+      "seed": 2650000,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          59,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          59,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 2.0411828643862457,
+          "xyz_mm": 2.10287387222501,
+          "rotation_deg": 9.192476286641286
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.8201595801175405,
+          "xyz_mm": 0.8491781672608616,
+          "rotation_deg": 5.758856607641243
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.9952520870879187,
+          "xyz_mm": 1.9968991221284422,
+          "rotation_deg": 5.520421185749253
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.0362874893733747,
+          "xyz_mm": 1.073391481174704,
+          "rotation_deg": 4.806051995269818
+        }
+      ]
+    },
+    {
+      "seed": 2650001,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          66,
+          0,
+          0,
+          0
+        ],
+        "ticks": 71,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          65,
+          0,
+          0,
+          0
+        ],
+        "ticks": 70,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 1.3784447096818249,
+          "xyz_mm": 1.4438288593249458,
+          "rotation_deg": 9.540367691436574
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.704035069314054,
+          "xyz_mm": 2.798549425474419,
+          "rotation_deg": 4.12647668010192
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.251849102381152,
+          "xyz_mm": 0.27437115253614336,
+          "rotation_deg": 15.345070618336973
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.6817050813292442,
+          "xyz_mm": 1.6973229826826408,
+          "rotation_deg": 7.433775468478239
+        }
+      ]
+    },
+    {
+      "seed": 2650002,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 2.0339758822258642,
+          "xyz_mm": 2.039807430153035,
+          "rotation_deg": 3.0379137628087522
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.23607919204707178,
+          "xyz_mm": 0.37979553550323075,
+          "rotation_deg": 1.3142922545567766
+        },
+        {
+          "cube": 0,
+          "xy_mm": 2.5148053176076073,
+          "xyz_mm": 3.01994421942021,
+          "rotation_deg": 15.623783884871811
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.7822188562119264,
+          "xyz_mm": 0.7932124316571709,
+          "rotation_deg": 5.488860038337861
+        }
+      ]
+    },
+    {
+      "seed": 2650003,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          60,
+          0,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.9468104308677153,
+          "xyz_mm": 1.1317570613887202,
+          "rotation_deg": 7.394933554941264
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.0786296167492315,
+          "xyz_mm": 1.1545752496625676,
+          "rotation_deg": 10.421526212169212
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.32754207076080616,
+          "xyz_mm": 0.32769689333012103,
+          "rotation_deg": 4.815531087970571
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.6173101050613917,
+          "xyz_mm": 0.6880062656639643,
+          "rotation_deg": 15.658854148811061
+        }
+      ]
+    },
+    {
+      "seed": 2650004,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          60,
+          0
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.6400803871740497,
+          "xyz_mm": 2.170393516040698,
+          "rotation_deg": 29.437961130150438
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.5026776428225229,
+          "xyz_mm": 0.5060851810301905,
+          "rotation_deg": 6.479771505492492
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.6494182399611438,
+          "xyz_mm": 0.8709569764208425,
+          "rotation_deg": 5.956614836654146
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.8338195781406639,
+          "xyz_mm": 0.933247800670324,
+          "rotation_deg": 8.44337177339195
+        }
+      ]
+    },
+    {
+      "seed": 2650005,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          59,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          59,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.3736366278861294,
+          "xyz_mm": 1.663356443138083,
+          "rotation_deg": 7.6291038690643065
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.852359525169379,
+          "xyz_mm": 0.8616667950712231,
+          "rotation_deg": 4.539927434726204
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.1817228746149664,
+          "xyz_mm": 1.1844250418417763,
+          "rotation_deg": 2.47037608685584
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.7833640766611433,
+          "xyz_mm": 0.854959319121664,
+          "rotation_deg": 5.76282342556683
+        }
+      ]
+    },
+    {
+      "seed": 2650006,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.519704901009609,
+          "xyz_mm": 0.6111204107137108,
+          "rotation_deg": 5.812781784143875
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.9833918082170898,
+          "xyz_mm": 1.9936557859906987,
+          "rotation_deg": 7.234992363575096
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.2362381413771875,
+          "xyz_mm": 1.256933648583093,
+          "rotation_deg": 4.881147249697924
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.7305065657037296,
+          "xyz_mm": 1.0143421770480439,
+          "rotation_deg": 2.8256225391423078
+        }
+      ]
+    },
+    {
+      "seed": 2650007,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          56,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          56,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 1.120099986701136,
+          "xyz_mm": 1.1635926727766832,
+          "rotation_deg": 6.527703965297318
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.0531200417758817,
+          "xyz_mm": 1.235867853757314,
+          "rotation_deg": 20.241400541411103
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.1549811330797297,
+          "xyz_mm": 2.291189556199875,
+          "rotation_deg": 8.651653930422667
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.8002588900377559,
+          "xyz_mm": 2.734229098929475,
+          "rotation_deg": 12.683077896974991
+        }
+      ]
+    },
+    {
+      "seed": 2650008,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          57,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          57,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 2.254910281456224,
+          "xyz_mm": 2.2669330658714526,
+          "rotation_deg": 4.022877624551383
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.7943717208331579,
+          "xyz_mm": 0.9850536382886251,
+          "rotation_deg": 3.0855601517435507
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.2879763618509867,
+          "xyz_mm": 1.0682970521053876,
+          "rotation_deg": 3.3808969124984483
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.9380497622250716,
+          "xyz_mm": 2.7721346514942304,
+          "rotation_deg": 104.3920659273856
+        }
+      ]
+    },
+    {
+      "seed": 2650009,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          54,
+          0,
+          0
+        ],
+        "ticks": 59,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          55,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.8968229670551775,
+          "xyz_mm": 0.90706491338888,
+          "rotation_deg": 1.9381685784329512
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.5433686876760462,
+          "xyz_mm": 0.5612564141478715,
+          "rotation_deg": 3.968897308286098
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.7150199463762694,
+          "xyz_mm": 1.7669472271343336,
+          "rotation_deg": 11.37620175970777
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.9265199766124907,
+          "xyz_mm": 1.0608111725277336,
+          "rotation_deg": 5.593442943649467
+        }
+      ]
+    },
+    {
+      "seed": 2650010,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.5531956262408502,
+          "xyz_mm": 2.1485394724534457,
+          "rotation_deg": 35.71995692285678
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.896438680963014,
+          "xyz_mm": 0.9191500924368652,
+          "rotation_deg": 2.9268389434311564
+        },
+        {
+          "cube": 1,
+          "xy_mm": 3.45414887442691,
+          "xyz_mm": 3.5122408641971434,
+          "rotation_deg": 23.958866945213305
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.3708784462378019,
+          "xyz_mm": 3.010945866488864,
+          "rotation_deg": 163.71356751853202
+        }
+      ]
+    },
+    {
+      "seed": 2650011,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          57,
+          0,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": false,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": false,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 4.096281479922844,
+          "xyz_mm": 4.2590046900201814,
+          "rotation_deg": 6.55633132706654
+        },
+        {
+          "cube": 0,
+          "xy_mm": 2.4395664014369247,
+          "xyz_mm": 2.875016983109008,
+          "rotation_deg": 39.17648085617002
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.5538992110778742,
+          "xyz_mm": 0.6067436868435176,
+          "rotation_deg": 8.754663252472772
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.745175195527839,
+          "xyz_mm": 3.095044683866269,
+          "rotation_deg": 173.76720037577812
+        }
+      ]
+    },
+    {
+      "seed": 2650012,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          58
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": false,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": false,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.5709223279471168,
+          "xyz_mm": 0.5724749397486583,
+          "rotation_deg": 5.199090834719313
+        },
+        {
+          "cube": 3,
+          "xy_mm": 3.5014119481142076,
+          "xyz_mm": 3.5209751370010953,
+          "rotation_deg": 13.86926413503872
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.1194516772619312,
+          "xyz_mm": 1.132508726000091,
+          "rotation_deg": 5.610703200056788
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.5723640452814849,
+          "xyz_mm": 1.572978207497623,
+          "rotation_deg": 11.386709867488335
+        }
+      ]
+    },
+    {
+      "seed": 2650013,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          59
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          59
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.9575932556921976,
+          "xyz_mm": 1.9614700330329136,
+          "rotation_deg": 3.7567406977111717
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.181198584129841,
+          "xyz_mm": 2.6891228257564426,
+          "rotation_deg": 153.6695312682045
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.840417859801304,
+          "xyz_mm": 3.0141304876710557,
+          "rotation_deg": 147.40623170807876
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.988849988929388,
+          "xyz_mm": 2.630837905908442,
+          "rotation_deg": 61.98449704421034
+        }
+      ]
+    },
+    {
+      "seed": 2650014,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          55,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          55,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.0205647206662634,
+          "xyz_mm": 2.1672461467402075,
+          "rotation_deg": 4.96982577101421
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.7358937497947564,
+          "xyz_mm": 1.7492087332424466,
+          "rotation_deg": 14.566598056724006
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.08539467699394654,
+          "xyz_mm": 0.12530735178939584,
+          "rotation_deg": 8.773974281768114
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.125958604899282,
+          "xyz_mm": 1.208398089386045,
+          "rotation_deg": 4.539067814288976
+        }
+      ]
+    },
+    {
+      "seed": 2650015,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          62,
+          0,
+          0,
+          0
+        ],
+        "ticks": 67,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          61,
+          0,
+          0,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 1.2023724812249923,
+          "xyz_mm": 1.2068763004973282,
+          "rotation_deg": 3.4847924164145483
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.6743273067446494,
+          "xyz_mm": 0.6749231510308102,
+          "rotation_deg": 7.642756299774086
+        },
+        {
+          "cube": 1,
+          "xy_mm": 2.8849702216370368,
+          "xyz_mm": 2.9025790118049617,
+          "rotation_deg": 25.86458698660032
+        },
+        {
+          "cube": 3,
+          "xy_mm": 3.028882550775055,
+          "xyz_mm": 3.104304632514827,
+          "rotation_deg": 15.975795545238595
+        }
+      ]
+    },
+    {
+      "seed": 2650016,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          57,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          57,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.7586253020487461,
+          "xyz_mm": 0.8400724526441439,
+          "rotation_deg": 2.4337523602370377
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.3026678485433565,
+          "xyz_mm": 2.804886702279491,
+          "rotation_deg": 10.568005358064298
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.1731685684655222,
+          "xyz_mm": 2.91480138729164,
+          "rotation_deg": 22.781942308295946
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.0694051360612302,
+          "xyz_mm": 1.1057965238548497,
+          "rotation_deg": 4.8395206920893425
+        }
+      ]
+    },
+    {
+      "seed": 2650017,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          62,
+          0,
+          0
+        ],
+        "ticks": 67,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          62,
+          0,
+          0
+        ],
+        "ticks": 67,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 1.1088227192183264,
+          "xyz_mm": 1.1127372652994991,
+          "rotation_deg": 7.711619156899736
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.7155917551219204,
+          "xyz_mm": 0.721424753337691,
+          "rotation_deg": 5.403585717486134
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.4266764013685622,
+          "xyz_mm": 1.4284796541727114,
+          "rotation_deg": 6.7566585967534625
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.2610812106320077,
+          "xyz_mm": 1.3475746216353146,
+          "rotation_deg": 16.8943903584423
+        }
+      ]
+    },
+    {
+      "seed": 2650018,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          57,
+          0,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          57,
+          0,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.3015782166585835,
+          "xyz_mm": 0.3025696935678264,
+          "rotation_deg": 1.2668850265456482
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.9688913065197995,
+          "xyz_mm": 1.9872811664415087,
+          "rotation_deg": 9.82184967535094
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.5644481998454952,
+          "xyz_mm": 0.8817429751776604,
+          "rotation_deg": 5.588451147236059
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.42026580646757344,
+          "xyz_mm": 0.5359940486469521,
+          "rotation_deg": 4.204249707765923
+        }
+      ]
+    },
+    {
+      "seed": 2650019,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          58
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          57
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.501855799592672,
+          "xyz_mm": 0.5376434425499854,
+          "rotation_deg": 6.340208615707532
+        },
+        {
+          "cube": 3,
+          "xy_mm": 4.8599266892003055,
+          "xyz_mm": 4.863053367977953,
+          "rotation_deg": 10.31937702698077
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.2216052880565131,
+          "xyz_mm": 1.2787014344420242,
+          "rotation_deg": 3.571465734213343
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.65733214220141,
+          "xyz_mm": 2.3711847418396257,
+          "rotation_deg": 15.877518436602113
+        }
+      ]
+    },
+    {
+      "seed": 2650020,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          61,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          61,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.54722991422015,
+          "xyz_mm": 0.5534106776007228,
+          "rotation_deg": 10.57395815656763
+        },
+        {
+          "cube": 2,
+          "xy_mm": 3.495491535952752,
+          "xyz_mm": 3.5370227816498354,
+          "rotation_deg": 14.084896608859909
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.8946607609052296,
+          "xyz_mm": 0.9537023414096268,
+          "rotation_deg": 5.515225106764702
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.579142069721634,
+          "xyz_mm": 1.1105658937685612,
+          "rotation_deg": 19.85934086087531
+        }
+      ]
+    },
+    {
+      "seed": 2650021,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          61,
+          0,
+          0,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          61,
+          0,
+          0,
+          0
+        ],
+        "ticks": 66,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.6446911132823829,
+          "xyz_mm": 0.7895011827420805,
+          "rotation_deg": 5.9646224512916275
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.875568837803616,
+          "xyz_mm": 1.937451884890145,
+          "rotation_deg": 1.3823655657399638
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.022803842711892,
+          "xyz_mm": 1.0233503877518884,
+          "rotation_deg": 3.756782555444361
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.6554291786456514,
+          "xyz_mm": 2.7356536413371213,
+          "rotation_deg": 3.5967108686172877
+        }
+      ]
+    },
+    {
+      "seed": 2650022,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          58,
+          0
+        ],
+        "ticks": 63,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.3845096123519605,
+          "xyz_mm": 2.0418599642749355,
+          "rotation_deg": 36.13955246804232
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.6420128548488282,
+          "xyz_mm": 1.7335495138351178,
+          "rotation_deg": 6.312450189932944
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.8918573925159237,
+          "xyz_mm": 2.1074044597281447,
+          "rotation_deg": 9.02852124952053
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.49700039076844454,
+          "xyz_mm": 0.7512978666178997,
+          "rotation_deg": 11.368713573284538
+        }
+      ]
+    },
+    {
+      "seed": 2650023,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.8969489520927805,
+          "xyz_mm": 0.9670687435047522,
+          "rotation_deg": 9.445863915791662
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.9571916792842207,
+          "xyz_mm": 0.9730223417100846,
+          "rotation_deg": 7.959380746339782
+        },
+        {
+          "cube": 3,
+          "xy_mm": 3.28399077711042,
+          "xyz_mm": 3.3367875207938718,
+          "rotation_deg": 24.461233499769154
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.20393621915234444,
+          "xyz_mm": 0.631871898320334,
+          "rotation_deg": 15.399265718103353
+        }
+      ]
+    },
+    {
+      "seed": 2650024,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          60
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          60
+        ],
+        "ticks": 65,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 2.3959668932798155,
+          "xyz_mm": 2.4025781046698453,
+          "rotation_deg": 11.968963779949352
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.9117375221769545,
+          "xyz_mm": 0.9258851088577958,
+          "rotation_deg": 7.402263551413989
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.7079501349728383,
+          "xyz_mm": 0.7107127976959966,
+          "rotation_deg": 1.8701420812328737
+        },
+        {
+          "cube": 0,
+          "xy_mm": 4.565200677482525,
+          "xyz_mm": 4.62951649180461,
+          "rotation_deg": 14.98079186055272
+        }
+      ]
+    },
+    {
+      "seed": 2650025,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          55,
+          0,
+          0,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          56,
+          0,
+          0,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 0,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 0,
+          "xy_mm": 0.9437362507499774,
+          "xyz_mm": 1.8215602803966227,
+          "rotation_deg": 16.195143609344836
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.2983966805404887,
+          "xyz_mm": 3.7326917562391646,
+          "rotation_deg": 150.76592257034002
+        },
+        {
+          "cube": 1,
+          "xy_mm": 1.3362526369629786,
+          "xyz_mm": 1.4356657861814452,
+          "rotation_deg": 5.1847032615098545
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.815937526018505,
+          "xyz_mm": 0.918629558978851,
+          "rotation_deg": 18.374625591095164
+        }
+      ]
+    },
+    {
+      "seed": 2650026,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          62,
+          0,
+          0
+        ],
+        "ticks": 67,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          55,
+          0
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 0.7799816745649397,
+          "xyz_mm": 0.9521367699888845,
+          "rotation_deg": 5.65151687728674
+        },
+        {
+          "cube": 0,
+          "xy_mm": 1.5151478411722819,
+          "xyz_mm": 1.562174589500521,
+          "rotation_deg": 23.665679126400608
+        },
+        {
+          "cube": 1,
+          "xy_mm": 169.8210557537756,
+          "xyz_mm": 185.2356822709758,
+          "rotation_deg": 70.66814477514231
+        },
+        {
+          "cube": 3,
+          "xy_mm": 2.0546021336303633,
+          "xyz_mm": 2.2155971437961597,
+          "rotation_deg": 10.774550752774777
+        }
+      ]
+    },
+    {
+      "seed": 2650027,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          59,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 2,
+          "xy_mm": 1.0646463751965138,
+          "xyz_mm": 1.0856410671706302,
+          "rotation_deg": 1.3089708667952784
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.8356950599736651,
+          "xyz_mm": 0.8366761333877842,
+          "rotation_deg": 4.988201946947099
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.7267617930023311,
+          "xyz_mm": 0.7678891927539445,
+          "rotation_deg": 1.4494092890851995
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.5902730329487774,
+          "xyz_mm": 0.5943869102716852,
+          "rotation_deg": 1.863864551471967
+        }
+      ]
+    },
+    {
+      "seed": 2650028,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          55
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          55
+        ],
+        "ticks": 60,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 1.4368882783969963,
+          "xyz_mm": 1.5213715587893315,
+          "rotation_deg": 10.59619372190216
+        },
+        {
+          "cube": 0,
+          "xy_mm": 38.059673092270415,
+          "xyz_mm": 38.065117945815686,
+          "rotation_deg": 163.26017259279817
+        },
+        {
+          "cube": 1,
+          "xy_mm": 3.7445091435784486,
+          "xyz_mm": 3.7461443309938702,
+          "rotation_deg": 11.908872446013197
+        },
+        {
+          "cube": 2,
+          "xy_mm": 2.648154262842473,
+          "xyz_mm": 3.6527156799510014,
+          "rotation_deg": 163.13907908562632
+        }
+      ]
+    },
+    {
+      "seed": 2650029,
+      "group": "blue_side",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 1,
+        "success": true,
+        "lift_ticks": [
+          0,
+          59,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          59,
+          0,
+          0
+        ],
+        "ticks": 64,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 2.0037423690404816,
+          "xyz_mm": 2.5672919485367225,
+          "rotation_deg": 139.1071597145805
+        },
+        {
+          "cube": 3,
+          "xy_mm": 1.9096493814308748,
+          "xyz_mm": 2.1780523501110616,
+          "rotation_deg": 32.71831123344125
+        },
+        {
+          "cube": 2,
+          "xy_mm": 3.5203518826331806,
+          "xyz_mm": 3.5232439679584013,
+          "rotation_deg": 6.133200263052159
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.4865106244642292,
+          "xyz_mm": 0.49879752676864936,
+          "rotation_deg": 3.627410269001094
+        }
+      ]
+    },
+    {
+      "seed": 2650030,
+      "group": "blue_up",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 2,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          56,
+          0
+        ],
+        "ticks": 61,
+        "error": null,
+        "selected_cube": 2,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          57,
+          0,
+          0
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 1,
+        "selected_lift": true,
+        "exact_first_lift": false
+      },
+      "pose_errors": [
+        {
+          "cube": 1,
+          "xy_mm": 0.871367546230487,
+          "xyz_mm": 0.8713776660595296,
+          "rotation_deg": 3.2614552885487202
+        },
+        {
+          "cube": 2,
+          "xy_mm": 1.1769430511645784,
+          "xyz_mm": 1.1898766297804058,
+          "rotation_deg": 9.465354979250066
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.40682517287689324,
+          "xyz_mm": 0.6887002846013163,
+          "rotation_deg": 2.111167988331852
+        },
+        {
+          "cube": 3,
+          "xy_mm": 0.368909175137895,
+          "xyz_mm": 0.3689634140973481,
+          "rotation_deg": 6.394760417411108
+        }
+      ]
+    },
+    {
+      "seed": 2650031,
+      "group": "blue_down",
+      "domain": "continuous",
+      "exact": {
+        "selected_pose": 3,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          57
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "rgb": {
+        "selected_pose": 0,
+        "success": true,
+        "lift_ticks": [
+          0,
+          0,
+          0,
+          57
+        ],
+        "ticks": 62,
+        "error": null,
+        "selected_cube": 3,
+        "selected_lift": true,
+        "exact_first_lift": true
+      },
+      "pose_errors": [
+        {
+          "cube": 3,
+          "xy_mm": 0.95439968385437,
+          "xyz_mm": 0.9588519603797152,
+          "rotation_deg": 2.1664367890040954
+        },
+        {
+          "cube": 0,
+          "xy_mm": 0.21830234109466304,
+          "xyz_mm": 0.6014308126610438,
+          "rotation_deg": 4.137198114251503
+        },
+        {
+          "cube": 1,
+          "xy_mm": 0.8687709421745765,
+          "xyz_mm": 1.357348314153581,
+          "rotation_deg": 23.52484808211637
+        },
+        {
+          "cube": 2,
+          "xy_mm": 0.7836015861796035,
+          "xyz_mm": 0.930989422968559,
+          "rotation_deg": 3.1555562686146654
+        }
+      ]
+    }
+  ]
+}

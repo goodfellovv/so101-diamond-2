@@ -130,6 +130,13 @@ class Expert:
     def _pick(
         self, idx: int, cube_position: np.ndarray, orientation: Rotation
     ) -> tuple[np.ndarray, Rotation]:
+        self._pick_motion(cube_position, orientation)
+        if self.sim.cube_positions[idx, 2] < 0.060:
+            raise ExpertFailure(f"Cube {idx} slipped during lift")
+        return self._held_pose(idx)
+
+    def _pick_motion(self, cube_position: np.ndarray, orientation: Rotation) -> None:
+        """Execute a grasp and lift from a pose supplied by the caller."""
         self._gripper(OPEN)
         self._pose(np.r_[cube_position[:2], CLEARANCE], orientation)
         cube_position = cube_position - PICK_OFFSET * orientation.as_matrix()[:, 0]
@@ -137,9 +144,6 @@ class Expert:
         self._line(cube_position, orientation, settle=4)
         self._gripper(CLOSED, settle=8)
         self._line(np.r_[cube_position[:2], CLEARANCE], orientation, settle=3)
-        if self.sim.cube_positions[idx, 2] < 0.060:
-            raise ExpertFailure(f"Cube {idx} slipped during lift")
-        return self._held_pose(idx)
 
     def _blocked_pick(self, idx: int, joints: np.ndarray) -> bool:
         # Test the open fingers at pickup depth against the current objects.
