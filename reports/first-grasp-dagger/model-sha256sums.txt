@@ -1,0 +1,2 @@
+54c3d9b1f780bcacfa55c15cf58ceb013e29d6f891db2b11ba92c98db3907673  models/control/model.safetensors
+d376ff6068d79a9ddd85b694581d51be4b33d158e509ab6e4def2a08d73b28c1  models/dagger/model.safetensors

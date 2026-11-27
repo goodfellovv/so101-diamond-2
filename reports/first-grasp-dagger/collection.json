@@ -1,0 +1,5391 @@
+{
+  "rollouts": [
+    {
+      "seed": 610011,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 60,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.079379708967679,
+      "max_expert_first_height_m": 0.079379708967679,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610003,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 64,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07391246389134618,
+      "max_expert_first_height_m": 0.07391246389134618,
+      "snapshot_ticks": {
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 610014,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 63,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07424153767781926,
+      "max_expert_first_height_m": 0.07424153767781926,
+      "snapshot_ticks": {
+        "empty_grasp": 42
+      }
+    },
+    {
+      "seed": 610008,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 66,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07296151892266253,
+      "max_expert_first_height_m": 0.014892244580624499,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610000,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 123,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07364818299580499,
+      "max_expert_first_height_m": 0.07364818299580499,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610010,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 143,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.0756108838739923,
+      "max_expert_first_height_m": 0.0756108838739923,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610015,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 179,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07475595703644201,
+      "max_expert_first_height_m": 0.07475595703644201,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610001,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01489224458053308,
+      "max_expert_first_height_m": 0.014892244580337352,
+      "snapshot_ticks": {
+        "approach": 16,
+        "empty_grasp": 36
+      }
+    },
+    {
+      "seed": 610002,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020969544786816067,
+      "max_expert_first_height_m": 0.020969544786816067,
+      "snapshot_ticks": {
+        "empty_grasp": 26
+      }
+    },
+    {
+      "seed": 610004,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580215968,
+      "max_expert_first_height_m": 0.014892244580215968,
+      "snapshot_ticks": {
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 610005,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.025167062371237794,
+      "max_expert_first_height_m": 0.01489224458039061,
+      "snapshot_ticks": {
+        "empty_grasp": 46
+      }
+    },
+    {
+      "seed": 610006,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.06858398537246646,
+      "max_expert_first_height_m": 0.06858398537246646,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610007,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01687478092929989,
+      "max_expert_first_height_m": 0.014892244580272789,
+      "snapshot_ticks": {
+        "approach": 54,
+        "empty_grasp": 55
+      }
+    },
+    {
+      "seed": 610009,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.019108889839189607,
+      "max_expert_first_height_m": 0.019108889839189607,
+      "snapshot_ticks": {
+        "approach": 36,
+        "empty_grasp": 67
+      }
+    },
+    {
+      "seed": 610012,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580562932,
+      "max_expert_first_height_m": 0.014892244580392951,
+      "snapshot_ticks": {
+        "approach": 18,
+        "empty_grasp": 37
+      }
+    },
+    {
+      "seed": 610013,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03879817175856885,
+      "max_expert_first_height_m": 0.03879817175856885,
+      "snapshot_ticks": {
+        "empty_grasp": 35
+      }
+    },
+    {
+      "seed": 610027,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 56,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07141303492280915,
+      "max_expert_first_height_m": 0.07141303492280915,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610018,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 60,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07961289034618396,
+      "max_expert_first_height_m": 0.07961289034618396,
+      "snapshot_ticks": {
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 610024,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 93,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07366803888395627,
+      "max_expert_first_height_m": 0.07366803888395627,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610029,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 102,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 3,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.08096154561160981,
+      "max_expert_first_height_m": 0.08096154561160981,
+      "snapshot_ticks": {
+        "empty_grasp": 87
+      }
+    },
+    {
+      "seed": 610016,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015450033043598125,
+      "max_expert_first_height_m": 0.015450033043598125,
+      "snapshot_ticks": {
+        "empty_grasp": 43
+      }
+    },
+    {
+      "seed": 610017,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022245686998303045,
+      "max_expert_first_height_m": 0.022245686998303045,
+      "snapshot_ticks": {
+        "empty_grasp": 80
+      }
+    },
+    {
+      "seed": 610019,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.024809509364483638,
+      "max_expert_first_height_m": 0.024809509364483638,
+      "snapshot_ticks": {
+        "approach": 26,
+        "empty_grasp": 68
+      }
+    },
+    {
+      "seed": 610020,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02119360936681296,
+      "max_expert_first_height_m": 0.02119360936681296,
+      "snapshot_ticks": {
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 610021,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580390582,
+      "max_expert_first_height_m": 0.01489224458033732,
+      "snapshot_ticks": {
+        "empty_grasp": 5
+      }
+    },
+    {
+      "seed": 610022,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022155160890234046,
+      "max_expert_first_height_m": 0.022155160890234046,
+      "snapshot_ticks": {
+        "empty_grasp": 44
+      }
+    },
+    {
+      "seed": 610023,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.016255874249112828,
+      "max_expert_first_height_m": 0.0148922445803251,
+      "snapshot_ticks": {
+        "empty_grasp": 87
+      }
+    },
+    {
+      "seed": 610025,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03702673543596448,
+      "max_expert_first_height_m": 0.014892244580337333,
+      "snapshot_ticks": {
+        "approach": 30,
+        "empty_grasp": 113
+      }
+    },
+    {
+      "seed": 610026,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022550966825624786,
+      "max_expert_first_height_m": 0.022550966825624786,
+      "snapshot_ticks": {
+        "approach": 27,
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 610028,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.031475195789068176,
+      "max_expert_first_height_m": 0.014892244580624499,
+      "snapshot_ticks": {
+        "empty_grasp": 88
+      }
+    },
+    {
+      "seed": 610030,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.019439356320727512,
+      "max_expert_first_height_m": 0.01489224458039432,
+      "snapshot_ticks": {
+        "approach": 61,
+        "empty_grasp": 64
+      }
+    },
+    {
+      "seed": 610031,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022155289741070127,
+      "max_expert_first_height_m": 0.022155289741070127,
+      "snapshot_ticks": {
+        "approach": 26,
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 610047,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 71,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07041195468760554,
+      "max_expert_first_height_m": 0.014892244580624525,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610045,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 87,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07338025536086826,
+      "max_expert_first_height_m": 0.01489224458048426,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610033,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 100,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.0725595373761261,
+      "max_expert_first_height_m": 0.014892244580272773,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610032,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580624525,
+      "max_expert_first_height_m": 0.014892244580624525,
+      "snapshot_ticks": {
+        "approach": 56,
+        "empty_grasp": 137
+      }
+    },
+    {
+      "seed": 610034,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.025299869329657068,
+      "max_expert_first_height_m": 0.025299869329657068,
+      "snapshot_ticks": {
+        "empty_grasp": 56
+      }
+    },
+    {
+      "seed": 610035,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021310015326365346,
+      "max_expert_first_height_m": 0.014892244580337331,
+      "snapshot_ticks": {
+        "approach": 44,
+        "empty_grasp": 85
+      }
+    },
+    {
+      "seed": 610036,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.05480069091840609,
+      "max_expert_first_height_m": 0.05480069091840609,
+      "snapshot_ticks": {
+        "empty_grasp": 48
+      }
+    },
+    {
+      "seed": 610037,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015739427950145195,
+      "max_expert_first_height_m": 0.015739427950145195,
+      "snapshot_ticks": {
+        "empty_grasp": 42
+      }
+    },
+    {
+      "seed": 610038,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01941773381033868,
+      "max_expert_first_height_m": 0.01941773381033868,
+      "snapshot_ticks": {
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 610039,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03198089500037823,
+      "max_expert_first_height_m": 0.014892244581595267,
+      "snapshot_ticks": {
+        "approach": 24,
+        "empty_grasp": 83
+      }
+    },
+    {
+      "seed": 610040,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.017286259172533226,
+      "max_expert_first_height_m": 0.017286259172533226,
+      "snapshot_ticks": {
+        "approach": 22,
+        "empty_grasp": 86
+      }
+    },
+    {
+      "seed": 610041,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021094234678591953,
+      "max_expert_first_height_m": 0.021094234678591953,
+      "snapshot_ticks": {
+        "empty_grasp": 72
+      }
+    },
+    {
+      "seed": 610042,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020755472687195135,
+      "max_expert_first_height_m": 0.020755472687195135,
+      "snapshot_ticks": {
+        "approach": 80,
+        "empty_grasp": 118
+      }
+    },
+    {
+      "seed": 610043,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022953203352061687,
+      "max_expert_first_height_m": 0.022953203352061687,
+      "snapshot_ticks": {
+        "approach": 48,
+        "empty_grasp": 69
+      }
+    },
+    {
+      "seed": 610044,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.027858054658374418,
+      "max_expert_first_height_m": 0.027858054658374418,
+      "snapshot_ticks": {
+        "empty_grasp": 64
+      }
+    },
+    {
+      "seed": 610046,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580743237,
+      "max_expert_first_height_m": 0.014892244580743237,
+      "snapshot_ticks": {
+        "approach": 33,
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 610051,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 51,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.08046904640112663,
+      "max_expert_first_height_m": 0.014892244580272726,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610056,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 76,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07311538974429686,
+      "max_expert_first_height_m": 0.07311538974429686,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610050,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 96,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07599858765211362,
+      "max_expert_first_height_m": 0.014892244580774004,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610054,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 131,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07054505285347397,
+      "max_expert_first_height_m": 0.014892244580423257,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610048,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020937361406841614,
+      "max_expert_first_height_m": 0.020937361406841614,
+      "snapshot_ticks": {
+        "approach": 100,
+        "empty_grasp": 151
+      }
+    },
+    {
+      "seed": 610049,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01608244704755465,
+      "max_expert_first_height_m": 0.014892244580731231,
+      "snapshot_ticks": {
+        "approach": 22,
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 610052,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02870936314459021,
+      "max_expert_first_height_m": 0.02870936314459021,
+      "snapshot_ticks": {
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 610053,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.041004838626443316,
+      "max_expert_first_height_m": 0.041004838626443316,
+      "snapshot_ticks": {
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 610055,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.028027997128198565,
+      "max_expert_first_height_m": 0.028027997128198565,
+      "snapshot_ticks": {
+        "approach": 12,
+        "empty_grasp": 50
+      }
+    },
+    {
+      "seed": 610057,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021513362350403555,
+      "max_expert_first_height_m": 0.021513362350403555,
+      "snapshot_ticks": {
+        "approach": 11,
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 610058,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02075246561408451,
+      "max_expert_first_height_m": 0.02075246561408451,
+      "snapshot_ticks": {
+        "approach": 24,
+        "empty_grasp": 121
+      }
+    },
+    {
+      "seed": 610059,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.024053791748278746,
+      "max_expert_first_height_m": 0.014892244580533077,
+      "snapshot_ticks": {
+        "approach": 22,
+        "empty_grasp": 62
+      }
+    },
+    {
+      "seed": 610060,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02075717115633066,
+      "max_expert_first_height_m": 0.02075717115633066,
+      "snapshot_ticks": {
+        "empty_grasp": 62
+      }
+    },
+    {
+      "seed": 610061,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.024265291352240197,
+      "max_expert_first_height_m": 0.024265291352240197,
+      "snapshot_ticks": {
+        "empty_grasp": 54
+      }
+    },
+    {
+      "seed": 610062,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580394317,
+      "max_expert_first_height_m": 0.014892244580325117,
+      "snapshot_ticks": {
+        "approach": 22,
+        "empty_grasp": 50
+      }
+    },
+    {
+      "seed": 610063,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01522991978480598,
+      "max_expert_first_height_m": 0.014892244580689945,
+      "snapshot_ticks": {
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 610078,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 61,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 3,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07146921154924853,
+      "max_expert_first_height_m": 0.07146921154924853,
+      "snapshot_ticks": {
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 610065,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 71,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07370009716062008,
+      "max_expert_first_height_m": 0.014892244580337373,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610068,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 76,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07464051567363537,
+      "max_expert_first_height_m": 0.014892244580390604,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610071,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 107,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.08387336546243035,
+      "max_expert_first_height_m": 0.08387336546243035,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610064,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580533131,
+      "max_expert_first_height_m": 0.014892244580272742,
+      "snapshot_ticks": {
+        "approach": 92,
+        "empty_grasp": 124
+      }
+    },
+    {
+      "seed": 610066,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01705314055332271,
+      "max_expert_first_height_m": 0.01705314055332271,
+      "snapshot_ticks": {
+        "empty_grasp": 38
+      }
+    },
+    {
+      "seed": 610067,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01975225184597407,
+      "max_expert_first_height_m": 0.014892244580394315,
+      "snapshot_ticks": {
+        "approach": 38,
+        "empty_grasp": 58
+      }
+    },
+    {
+      "seed": 610069,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020309102920559544,
+      "max_expert_first_height_m": 0.020309102920559544,
+      "snapshot_ticks": {
+        "empty_grasp": 55
+      }
+    },
+    {
+      "seed": 610070,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.025657152707851322,
+      "max_expert_first_height_m": 0.014892244580337341,
+      "snapshot_ticks": {
+        "approach": 100,
+        "empty_grasp": 165
+      }
+    },
+    {
+      "seed": 610072,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.036980435262409614,
+      "max_expert_first_height_m": 0.036980435262409614,
+      "snapshot_ticks": {
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 610073,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.023848404202504198,
+      "max_expert_first_height_m": 0.019774094548606957,
+      "snapshot_ticks": {
+        "approach": 30,
+        "empty_grasp": 73
+      }
+    },
+    {
+      "seed": 610074,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02242730856489424,
+      "max_expert_first_height_m": 0.014892244580731196,
+      "snapshot_ticks": {
+        "empty_grasp": 59
+      }
+    },
+    {
+      "seed": 610075,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580661934,
+      "max_expert_first_height_m": 0.014892244580359926,
+      "snapshot_ticks": {
+        "empty_grasp": 64
+      }
+    },
+    {
+      "seed": 610076,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.057518164451650956,
+      "max_expert_first_height_m": 0.057518164451650956,
+      "snapshot_ticks": {
+        "approach": 39,
+        "empty_grasp": 57,
+        "slip": 65
+      }
+    },
+    {
+      "seed": 610077,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02176805076896599,
+      "max_expert_first_height_m": 0.014892244580337373,
+      "snapshot_ticks": {
+        "approach": 12,
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 610079,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.0169319860401853,
+      "max_expert_first_height_m": 0.014892244580854723,
+      "snapshot_ticks": {
+        "approach": 49,
+        "empty_grasp": 60
+      }
+    },
+    {
+      "seed": 610085,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 53,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07017472917749679,
+      "max_expert_first_height_m": 0.04090743529903078,
+      "snapshot_ticks": {
+        "empty_grasp": 33
+      }
+    },
+    {
+      "seed": 610083,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 79,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07612909044070994,
+      "max_expert_first_height_m": 0.07612909044070994,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610082,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 119,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07329257758500617,
+      "max_expert_first_height_m": 0.07329257758500617,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610088,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 124,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07389165188021202,
+      "max_expert_first_height_m": 0.014892244580731219,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610086,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 156,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07137243626629843,
+      "max_expert_first_height_m": 0.07137243626629843,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610087,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 159,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07664543686212347,
+      "max_expert_first_height_m": 0.01489224458041867,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 610080,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01824786064401068,
+      "max_expert_first_height_m": 0.01824786064401068,
+      "snapshot_ticks": {
+        "empty_grasp": 51
+      }
+    },
+    {
+      "seed": 610081,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015154119362160613,
+      "max_expert_first_height_m": 0.01489224458033736,
+      "snapshot_ticks": {
+        "approach": 45,
+        "empty_grasp": 61
+      }
+    },
+    {
+      "seed": 610084,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.04771061627214294,
+      "max_expert_first_height_m": 0.04771061627214294,
+      "snapshot_ticks": {
+        "slip": 37
+      }
+    },
+    {
+      "seed": 610089,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022391371323947647,
+      "max_expert_first_height_m": 0.022391371323947647,
+      "snapshot_ticks": {
+        "approach": 24,
+        "empty_grasp": 47
+      }
+    },
+    {
+      "seed": 610090,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.025589335023963825,
+      "max_expert_first_height_m": 0.01489224458039058,
+      "snapshot_ticks": {
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 610091,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.04601284361513548,
+      "max_expert_first_height_m": 0.014892244580450527,
+      "snapshot_ticks": {
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 610092,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020671870894433585,
+      "max_expert_first_height_m": 0.014892244580533051,
+      "snapshot_ticks": {
+        "approach": 45,
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 610093,
+      "group": "blue_up",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020018280878793617,
+      "max_expert_first_height_m": 0.014892244580731174,
+      "snapshot_ticks": {
+        "empty_grasp": 50
+      }
+    },
+    {
+      "seed": 610094,
+      "group": "blue_down",
+      "domain": "grid",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015016881349543161,
+      "max_expert_first_height_m": 0.015016881349543161,
+      "snapshot_ticks": {
+        "empty_grasp": 40
+      }
+    },
+    {
+      "seed": 610095,
+      "group": "blue_side",
+      "domain": "grid",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014959900807667625,
+      "max_expert_first_height_m": 0.014892244580533084,
+      "snapshot_ticks": {
+        "approach": 14,
+        "empty_grasp": 33
+      }
+    },
+    {
+      "seed": 710013,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 75,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07457069234342184,
+      "max_expert_first_height_m": 0.01489224458033735,
+      "snapshot_ticks": {
+        "approach": 26
+      }
+    },
+    {
+      "seed": 710000,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244581590629,
+      "max_expert_first_height_m": 0.01489224458033734,
+      "snapshot_ticks": {
+        "approach": 100
+      }
+    },
+    {
+      "seed": 710001,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01489224458053307,
+      "max_expert_first_height_m": 0.01489224458021592,
+      "snapshot_ticks": {
+        "approach": 26,
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 710002,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020644594301245787,
+      "max_expert_first_height_m": 0.018648884112889424,
+      "snapshot_ticks": {
+        "empty_grasp": 90
+      }
+    },
+    {
+      "seed": 710003,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580455499,
+      "max_expert_first_height_m": 0.014892244580390585,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 56
+      }
+    },
+    {
+      "seed": 710004,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580709669,
+      "max_expert_first_height_m": 0.014892244580709669,
+      "snapshot_ticks": {
+        "approach": 32,
+        "empty_grasp": 56
+      }
+    },
+    {
+      "seed": 710005,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.036480928506696125,
+      "max_expert_first_height_m": 0.036480928506696125,
+      "snapshot_ticks": {
+        "slip": 62
+      }
+    },
+    {
+      "seed": 710006,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.029081700958810592,
+      "max_expert_first_height_m": 0.029081700958810592,
+      "snapshot_ticks": {
+        "approach": 23,
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710007,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580854738,
+      "max_expert_first_height_m": 0.014892244580337327,
+      "snapshot_ticks": {
+        "approach": 11,
+        "empty_grasp": 40
+      }
+    },
+    {
+      "seed": 710008,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015356327484172002,
+      "max_expert_first_height_m": 0.014892244580731209,
+      "snapshot_ticks": {
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710009,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580436993,
+      "max_expert_first_height_m": 0.014892244580436993,
+      "snapshot_ticks": {
+        "approach": 24,
+        "empty_grasp": 44
+      }
+    },
+    {
+      "seed": 710010,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.018572035037488808,
+      "max_expert_first_height_m": 0.018572035037488808,
+      "snapshot_ticks": {
+        "empty_grasp": 80
+      }
+    },
+    {
+      "seed": 710011,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580793156,
+      "max_expert_first_height_m": 0.014892244580562927,
+      "snapshot_ticks": {
+        "empty_grasp": 1
+      }
+    },
+    {
+      "seed": 710012,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.037486983708231086,
+      "max_expert_first_height_m": 0.037486983708231086,
+      "snapshot_ticks": {
+        "empty_grasp": 65
+      }
+    },
+    {
+      "seed": 710014,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580669714,
+      "max_expert_first_height_m": 0.014892244580272747,
+      "snapshot_ticks": {
+        "approach": 50,
+        "empty_grasp": 66
+      }
+    },
+    {
+      "seed": 710015,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020584992441696363,
+      "max_expert_first_height_m": 0.020584992441696363,
+      "snapshot_ticks": {
+        "empty_grasp": 163
+      }
+    },
+    {
+      "seed": 710022,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 69,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07834838595931129,
+      "max_expert_first_height_m": 0.07834838595931129,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710024,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 69,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07018080205937098,
+      "max_expert_first_height_m": 0.07018080205937098,
+      "snapshot_ticks": {
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 710016,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.019962079465033297,
+      "max_expert_first_height_m": 0.019962079465033297,
+      "snapshot_ticks": {
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 710017,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.017397687377913335,
+      "max_expert_first_height_m": 0.017397687377913335,
+      "snapshot_ticks": {
+        "approach": 32,
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710018,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021518159434726146,
+      "max_expert_first_height_m": 0.014892244580359931,
+      "snapshot_ticks": {
+        "empty_grasp": 88
+      }
+    },
+    {
+      "seed": 710019,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.016127233432027266,
+      "max_expert_first_height_m": 0.014892244580455499,
+      "snapshot_ticks": {
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 710020,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580585964,
+      "max_expert_first_height_m": 0.014892244580585964,
+      "snapshot_ticks": {
+        "approach": 22,
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 710021,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02100233195613108,
+      "max_expert_first_height_m": 0.014892244580337345,
+      "snapshot_ticks": {
+        "approach": 36,
+        "empty_grasp": 85
+      }
+    },
+    {
+      "seed": 710023,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.039235827808374237,
+      "max_expert_first_height_m": 0.01489224458039062,
+      "snapshot_ticks": {
+        "approach": 18,
+        "empty_grasp": 37
+      }
+    },
+    {
+      "seed": 710025,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580773987,
+      "max_expert_first_height_m": 0.014892244580661925,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710026,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01857439479871999,
+      "max_expert_first_height_m": 0.01857439479871999,
+      "snapshot_ticks": {
+        "approach": 36,
+        "empty_grasp": 69
+      }
+    },
+    {
+      "seed": 710027,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015187808744099664,
+      "max_expert_first_height_m": 0.015187808744099664,
+      "snapshot_ticks": {
+        "empty_grasp": 71
+      }
+    },
+    {
+      "seed": 710028,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02082368842003895,
+      "max_expert_first_height_m": 0.02082368842003895,
+      "snapshot_ticks": {
+        "empty_grasp": 149
+      }
+    },
+    {
+      "seed": 710029,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580359938,
+      "max_expert_first_height_m": 0.014892244580292167,
+      "snapshot_ticks": {
+        "approach": 44,
+        "empty_grasp": 69
+      }
+    },
+    {
+      "seed": 710030,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580390608,
+      "max_expert_first_height_m": 0.014892244580337355,
+      "snapshot_ticks": {
+        "approach": 100,
+        "empty_grasp": 188
+      }
+    },
+    {
+      "seed": 710031,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580533079,
+      "max_expert_first_height_m": 0.014892244580533074,
+      "snapshot_ticks": {
+        "approach": 12,
+        "empty_grasp": 46
+      }
+    },
+    {
+      "seed": 710044,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 65,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07841181550259285,
+      "max_expert_first_height_m": 0.07841181550259285,
+      "snapshot_ticks": {
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 710039,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 80,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07695489857775865,
+      "max_expert_first_height_m": 0.07695489857775865,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710047,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 120,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07557177420112118,
+      "max_expert_first_height_m": 0.07557177420112118,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710032,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580624521,
+      "max_expert_first_height_m": 0.0148922445806245,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 47
+      }
+    },
+    {
+      "seed": 710033,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01563914489366582,
+      "max_expert_first_height_m": 0.01563914489366582,
+      "snapshot_ticks": {
+        "empty_grasp": 42
+      }
+    },
+    {
+      "seed": 710034,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03757827585084417,
+      "max_expert_first_height_m": 0.014892244580337353,
+      "snapshot_ticks": {
+        "approach": 47,
+        "empty_grasp": 90
+      }
+    },
+    {
+      "seed": 710035,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580731212,
+      "max_expert_first_height_m": 0.01489224458073119,
+      "snapshot_ticks": {
+        "approach": 62,
+        "empty_grasp": 78
+      }
+    },
+    {
+      "seed": 710036,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01489224458066188,
+      "max_expert_first_height_m": 0.014892244580415924,
+      "snapshot_ticks": {
+        "approach": 100
+      }
+    },
+    {
+      "seed": 710037,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580508132,
+      "max_expert_first_height_m": 0.014892244580271255,
+      "snapshot_ticks": {
+        "approach": 67,
+        "empty_grasp": 89
+      }
+    },
+    {
+      "seed": 710038,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580455523,
+      "max_expert_first_height_m": 0.014892244580455523,
+      "snapshot_ticks": {
+        "approach": 100
+      }
+    },
+    {
+      "seed": 710040,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02071402120189426,
+      "max_expert_first_height_m": 0.02071402120189426,
+      "snapshot_ticks": {
+        "empty_grasp": 102
+      }
+    },
+    {
+      "seed": 710041,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03283784333334058,
+      "max_expert_first_height_m": 0.02213662132711147,
+      "snapshot_ticks": {
+        "approach": 19,
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 710042,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580533094,
+      "max_expert_first_height_m": 0.014892244580455492,
+      "snapshot_ticks": {
+        "approach": 52,
+        "empty_grasp": 76
+      }
+    },
+    {
+      "seed": 710043,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.05235823282536058,
+      "max_expert_first_height_m": 0.014892244580337359,
+      "snapshot_ticks": {
+        "empty_grasp": 54
+      }
+    },
+    {
+      "seed": 710045,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.018308413623421657,
+      "max_expert_first_height_m": 0.014892244580272723,
+      "snapshot_ticks": {
+        "empty_grasp": 61
+      }
+    },
+    {
+      "seed": 710046,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580533096,
+      "max_expert_first_height_m": 0.014892244580533094,
+      "snapshot_ticks": {
+        "approach": 39,
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 710049,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 75,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.07292872664778796,
+      "max_expert_first_height_m": 0.014892244580303513,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710054,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 104,
+      "first_lifted_cube": 2,
+      "expert_first_cube": 2,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07390626264913254,
+      "max_expert_first_height_m": 0.07390626264913254,
+      "snapshot_ticks": {
+        "approach": 26
+      }
+    },
+    {
+      "seed": 710057,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 119,
+      "first_lifted_cube": 3,
+      "expert_first_cube": 3,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.0752196737574372,
+      "max_expert_first_height_m": 0.0752196737574372,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710048,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014924586269186737,
+      "max_expert_first_height_m": 0.014924586269186737,
+      "snapshot_ticks": {
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 710050,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02366456753505794,
+      "max_expert_first_height_m": 0.02366456753505794,
+      "snapshot_ticks": {
+        "empty_grasp": 45
+      }
+    },
+    {
+      "seed": 710051,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.017474820126184776,
+      "max_expert_first_height_m": 0.017474820126184776,
+      "snapshot_ticks": {
+        "empty_grasp": 59
+      }
+    },
+    {
+      "seed": 710052,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.023946853499730802,
+      "max_expert_first_height_m": 0.023946853499730802,
+      "snapshot_ticks": {
+        "approach": 30,
+        "empty_grasp": 39
+      }
+    },
+    {
+      "seed": 710053,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020552967717980077,
+      "max_expert_first_height_m": 0.020552967717980077,
+      "snapshot_ticks": {
+        "approach": 35,
+        "empty_grasp": 68
+      }
+    },
+    {
+      "seed": 710055,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03687299979931232,
+      "max_expert_first_height_m": 0.03687299979931232,
+      "snapshot_ticks": {
+        "approach": 18,
+        "empty_grasp": 77
+      }
+    },
+    {
+      "seed": 710056,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022353744192934278,
+      "max_expert_first_height_m": 0.01980260453022569,
+      "snapshot_ticks": {
+        "empty_grasp": 61
+      }
+    },
+    {
+      "seed": 710058,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.022135220914729796,
+      "max_expert_first_height_m": 0.022135220914729796,
+      "snapshot_ticks": {
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 710059,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02177997961124321,
+      "max_expert_first_height_m": 0.014892244580303532,
+      "snapshot_ticks": {
+        "empty_grasp": 98
+      }
+    },
+    {
+      "seed": 710060,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02560575426791563,
+      "max_expert_first_height_m": 0.02560575426791563,
+      "snapshot_ticks": {
+        "empty_grasp": 101
+      }
+    },
+    {
+      "seed": 710061,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01614597417398462,
+      "max_expert_first_height_m": 0.014892244580731172,
+      "snapshot_ticks": {
+        "approach": 44,
+        "empty_grasp": 64
+      }
+    },
+    {
+      "seed": 710062,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.018418166650237905,
+      "max_expert_first_height_m": 0.018418166650237905,
+      "snapshot_ticks": {
+        "empty_grasp": 61
+      }
+    },
+    {
+      "seed": 710063,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01897489364737963,
+      "max_expert_first_height_m": 0.01897489364737963,
+      "snapshot_ticks": {
+        "empty_grasp": 54
+      }
+    },
+    {
+      "seed": 710068,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 61,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.09140804548653986,
+      "max_expert_first_height_m": 0.014892244580533082,
+      "snapshot_ticks": {
+        "empty_grasp": 42
+      }
+    },
+    {
+      "seed": 710071,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 72,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.08269775840531088,
+      "max_expert_first_height_m": 0.08269775840531088,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710073,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": true,
+      "steps": 94,
+      "first_lifted_cube": 0,
+      "expert_first_cube": 0,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07600336802807506,
+      "max_expert_first_height_m": 0.07600336802807506,
+      "snapshot_ticks": {
+        "empty_grasp": 73
+      }
+    },
+    {
+      "seed": 710064,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014926913783063043,
+      "max_expert_first_height_m": 0.014926913783063043,
+      "snapshot_ticks": {
+        "empty_grasp": 40
+      }
+    },
+    {
+      "seed": 710065,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.017261657215600454,
+      "max_expert_first_height_m": 0.017261657215600454,
+      "snapshot_ticks": {
+        "empty_grasp": 58
+      }
+    },
+    {
+      "seed": 710066,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01489224458039057,
+      "max_expert_first_height_m": 0.01489224458039057,
+      "snapshot_ticks": {
+        "approach": 24,
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 710067,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02424667726964023,
+      "max_expert_first_height_m": 0.02424667726964023,
+      "snapshot_ticks": {
+        "empty_grasp": 41
+      }
+    },
+    {
+      "seed": 710069,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.033628234109184876,
+      "max_expert_first_height_m": 0.033628234109184876,
+      "snapshot_ticks": {
+        "approach": 42,
+        "empty_grasp": 64
+      }
+    },
+    {
+      "seed": 710070,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.019595828241862533,
+      "max_expert_first_height_m": 0.019595828241862533,
+      "snapshot_ticks": {
+        "approach": 34,
+        "empty_grasp": 49
+      }
+    },
+    {
+      "seed": 710072,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.018248974794139013,
+      "max_expert_first_height_m": 0.014892244580394278,
+      "snapshot_ticks": {
+        "approach": 27,
+        "empty_grasp": 102
+      }
+    },
+    {
+      "seed": 710074,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021711472294962755,
+      "max_expert_first_height_m": 0.014892244580392308,
+      "snapshot_ticks": {
+        "approach": 26,
+        "empty_grasp": 82
+      }
+    },
+    {
+      "seed": 710075,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580455495,
+      "max_expert_first_height_m": 0.014892244580455495,
+      "snapshot_ticks": {
+        "empty_grasp": 70
+      }
+    },
+    {
+      "seed": 710076,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.028783428885245023,
+      "max_expert_first_height_m": 0.014892244580854731,
+      "snapshot_ticks": {
+        "approach": 50,
+        "empty_grasp": 80
+      }
+    },
+    {
+      "seed": 710077,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03278788267897174,
+      "max_expert_first_height_m": 0.03278788267897174,
+      "snapshot_ticks": {
+        "approach": 25,
+        "empty_grasp": 42
+      }
+    },
+    {
+      "seed": 710078,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02784513702395016,
+      "max_expert_first_height_m": 0.014892244580292154,
+      "snapshot_ticks": {
+        "approach": 18,
+        "empty_grasp": 148
+      }
+    },
+    {
+      "seed": 710079,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580526022,
+      "max_expert_first_height_m": 0.014892244580316875,
+      "snapshot_ticks": {
+        "approach": 30,
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 710084,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": true,
+      "steps": 80,
+      "first_lifted_cube": 1,
+      "expert_first_cube": 1,
+      "matches_expert_order": true,
+      "max_cube_height_m": 0.07151335293822712,
+      "max_expert_first_height_m": 0.07151335293822712,
+      "snapshot_ticks": {}
+    },
+    {
+      "seed": 710080,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.020850989434604592,
+      "max_expert_first_height_m": 0.020850989434604592,
+      "snapshot_ticks": {
+        "approach": 64,
+        "empty_grasp": 88
+      }
+    },
+    {
+      "seed": 710081,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015290868878338939,
+      "max_expert_first_height_m": 0.015290868878338939,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 47
+      }
+    },
+    {
+      "seed": 710082,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014990231541238448,
+      "max_expert_first_height_m": 0.014990231541238448,
+      "snapshot_ticks": {
+        "approach": 62,
+        "empty_grasp": 68
+      }
+    },
+    {
+      "seed": 710083,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.03190972542677592,
+      "max_expert_first_height_m": 0.019455058048156434,
+      "snapshot_ticks": {
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710085,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.021737809087991878,
+      "max_expert_first_height_m": 0.021737809087991878,
+      "snapshot_ticks": {
+        "empty_grasp": 216
+      }
+    },
+    {
+      "seed": 710086,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580731193,
+      "max_expert_first_height_m": 0.014892244580455521,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 51
+      }
+    },
+    {
+      "seed": 710087,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.031165416765694096,
+      "max_expert_first_height_m": 0.031165416765694096,
+      "snapshot_ticks": {
+        "empty_grasp": 94
+      }
+    },
+    {
+      "seed": 710088,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015097453664505997,
+      "max_expert_first_height_m": 0.015097453664505997,
+      "snapshot_ticks": {
+        "approach": 61,
+        "empty_grasp": 72
+      }
+    },
+    {
+      "seed": 710089,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.017018319209902807,
+      "max_expert_first_height_m": 0.01489224458033735,
+      "snapshot_ticks": {
+        "empty_grasp": 104
+      }
+    },
+    {
+      "seed": 710090,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580533082,
+      "max_expert_first_height_m": 0.014892244580455499,
+      "snapshot_ticks": {
+        "approach": 100
+      }
+    },
+    {
+      "seed": 710091,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 1,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.02180356702047285,
+      "max_expert_first_height_m": 0.02180356702047285,
+      "snapshot_ticks": {
+        "empty_grasp": 57
+      }
+    },
+    {
+      "seed": 710092,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 3,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.01489224458073118,
+      "max_expert_first_height_m": 0.014892244580337355,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 710093,
+      "group": "blue_up",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 2,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.015545937921714735,
+      "max_expert_first_height_m": 0.014892244580390577,
+      "snapshot_ticks": {
+        "empty_grasp": 52
+      }
+    },
+    {
+      "seed": 710094,
+      "group": "blue_down",
+      "domain": "continuous",
+      "arm_profile": "nominal",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.014892244580774035,
+      "max_expert_first_height_m": 0.014892244580774035,
+      "snapshot_ticks": {
+        "approach": 28,
+        "empty_grasp": 53
+      }
+    },
+    {
+      "seed": 710095,
+      "group": "blue_side",
+      "domain": "continuous",
+      "arm_profile": "expanded",
+      "success": false,
+      "steps": 240,
+      "first_lifted_cube": null,
+      "expert_first_cube": 0,
+      "matches_expert_order": false,
+      "max_cube_height_m": 0.019809117598470097,
+      "max_expert_first_height_m": 0.019809117598470097,
+      "snapshot_ticks": {
+        "empty_grasp": 58
+      }
+    }
+  ],
+  "snapshots": [
+    {
+      "seed": 610001,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 16,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610001,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 36,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610002,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 26,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 610004,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 52,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 610005,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 46,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610007,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 54,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610007,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 55,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610009,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 36,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610009,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 67,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 610012,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 18,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610012,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 37,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610013,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 35,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 610016,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 43,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610017,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 80,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610019,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 26,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 610019,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 68,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610020,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 52,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610021,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 5,
+      "frames": 62,
+      "error": null
+    },
+    {
+      "seed": 610022,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 44,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610023,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 87,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 610025,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 30,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610025,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 113,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610026,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 27,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610026,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 52,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610028,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 88,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610030,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 61,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 610030,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 64,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 610031,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 26,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610031,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 41,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610032,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 56,
+      "frames": 79,
+      "error": null
+    },
+    {
+      "seed": 610032,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 137,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 610034,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 56,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610035,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 44,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 610035,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 85,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610036,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 48,
+      "frames": 81,
+      "error": null
+    },
+    {
+      "seed": 610037,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 42,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610038,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 41,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610039,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 24,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 610039,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 83,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 610040,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 22,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610040,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 86,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610041,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 72,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610042,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 80,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610042,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 118,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610043,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 48,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 610043,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 69,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610044,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 64,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 610046,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 33,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 610046,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 49,
+      "frames": 81,
+      "error": null
+    },
+    {
+      "seed": 610048,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 100,
+      "frames": 62,
+      "error": null
+    },
+    {
+      "seed": 610048,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 151,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610049,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 22,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610049,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 45,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610052,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 49,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610053,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 52,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610055,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 12,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610055,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 50,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 610057,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 11,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610057,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 57,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610058,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 24,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610058,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 121,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610059,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 22,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610059,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 62,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610060,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 62,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610061,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 54,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610062,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 22,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610062,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 50,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610063,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 57,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 610064,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 92,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610064,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 124,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 610066,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 38,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610067,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 38,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610067,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 58,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 610069,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 55,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610070,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 100,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610070,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 165,
+      "frames": 80,
+      "error": null
+    },
+    {
+      "seed": 610072,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 49,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610073,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 30,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610073,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 73,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610074,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 59,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610075,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 64,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610076,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 39,
+      "frames": 65,
+      "error": null
+    },
+    {
+      "seed": 610076,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 57,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610076,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "slip",
+      "target": 3,
+      "snapshot_tick": 65,
+      "frames": 57,
+      "error": null
+    },
+    {
+      "seed": 610077,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 12,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610077,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 45,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610079,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 49,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 610079,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 60,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 610080,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 51,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 610081,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 45,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 610081,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 61,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 610084,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "slip",
+      "target": 2,
+      "snapshot_tick": 37,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 610089,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 24,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 610089,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 47,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 610090,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 45,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 610091,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 41,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610092,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 45,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 610092,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 49,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 610093,
+      "group": "blue_up",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 50,
+      "frames": 81,
+      "error": null
+    },
+    {
+      "seed": 610094,
+      "group": "blue_down",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 40,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 610095,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 14,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 610095,
+      "group": "blue_side",
+      "domain": "grid",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 33,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710000,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 100,
+      "frames": 62,
+      "error": null
+    },
+    {
+      "seed": 710001,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 26,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710001,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 45,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710002,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 90,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710003,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 28,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710003,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 56,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 710004,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 32,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710004,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 56,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710005,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "slip",
+      "target": 3,
+      "snapshot_tick": 62,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710006,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 23,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710006,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 53,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710007,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 11,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 710007,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 40,
+      "frames": 79,
+      "error": null
+    },
+    {
+      "seed": 710008,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 53,
+      "frames": 81,
+      "error": null
+    },
+    {
+      "seed": 710009,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 24,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710009,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 44,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 710010,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 80,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710011,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 1,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710012,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 65,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710014,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 50,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 710014,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 66,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 710015,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 163,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710016,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 52,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 710017,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 32,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710017,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 53,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710018,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 88,
+      "frames": 86,
+      "error": null
+    },
+    {
+      "seed": 710019,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 57,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 710020,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 22,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710020,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 41,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710021,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 36,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710021,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 85,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710023,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 18,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710023,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 37,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 710025,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 28,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710025,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 53,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710026,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 36,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710026,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 69,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710027,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 71,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710028,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 149,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710029,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 44,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 710029,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 69,
+      "frames": 80,
+      "error": null
+    },
+    {
+      "seed": 710030,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 100,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710030,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 188,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710031,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 12,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710031,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 46,
+      "frames": 80,
+      "error": null
+    },
+    {
+      "seed": 710032,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 28,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710032,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 47,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710033,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 42,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710034,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 47,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710034,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 90,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710035,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 62,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 710035,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 78,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 710036,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 100,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710037,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 67,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 710037,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 89,
+      "frames": 86,
+      "error": null
+    },
+    {
+      "seed": 710038,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 100,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710040,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 102,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710041,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 19,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710041,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 45,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710042,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 52,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710042,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 76,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710043,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 54,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710045,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 61,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 710046,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 39,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710046,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 57,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710048,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 45,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710050,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 45,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710051,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 59,
+      "frames": 65,
+      "error": null
+    },
+    {
+      "seed": 710052,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 30,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710052,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 39,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710053,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 35,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710053,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 68,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710055,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 18,
+      "frames": 64,
+      "error": null
+    },
+    {
+      "seed": 710055,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 77,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710056,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 61,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710058,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 57,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710059,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 98,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 710060,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 101,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710061,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 44,
+      "frames": 79,
+      "error": null
+    },
+    {
+      "seed": 710061,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 64,
+      "frames": 83,
+      "error": null
+    },
+    {
+      "seed": 710062,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 61,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710063,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 54,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710064,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 40,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710065,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 58,
+      "frames": 78,
+      "error": null
+    },
+    {
+      "seed": 710066,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 24,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710066,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 41,
+      "frames": 80,
+      "error": null
+    },
+    {
+      "seed": 710067,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 41,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710069,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 42,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710069,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 64,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710070,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 34,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710070,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 49,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710072,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 27,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710072,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 102,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710074,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 26,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 710074,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 82,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710075,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 70,
+      "frames": 76,
+      "error": null
+    },
+    {
+      "seed": 710076,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 50,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710076,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 80,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710077,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 25,
+      "frames": 64,
+      "error": null
+    },
+    {
+      "seed": 710077,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 42,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 710078,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 18,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710078,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 148,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710079,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 30,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710079,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 52,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710080,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 64,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710080,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 88,
+      "frames": 72,
+      "error": null
+    },
+    {
+      "seed": 710081,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 2,
+      "snapshot_tick": 28,
+      "frames": 67,
+      "error": null
+    },
+    {
+      "seed": 710081,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 47,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710082,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 62,
+      "frames": 70,
+      "error": null
+    },
+    {
+      "seed": 710082,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 68,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710083,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 53,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710085,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 216,
+      "frames": 74,
+      "error": null
+    },
+    {
+      "seed": 710086,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 28,
+      "frames": 66,
+      "error": null
+    },
+    {
+      "seed": 710086,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 51,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710087,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 94,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710088,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 1,
+      "snapshot_tick": 61,
+      "frames": 69,
+      "error": null
+    },
+    {
+      "seed": 710088,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 72,
+      "frames": 73,
+      "error": null
+    },
+    {
+      "seed": 710089,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 104,
+      "frames": 82,
+      "error": null
+    },
+    {
+      "seed": 710090,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 100,
+      "frames": 65,
+      "error": null
+    },
+    {
+      "seed": 710091,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 1,
+      "snapshot_tick": 57,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710092,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 3,
+      "snapshot_tick": 28,
+      "frames": 75,
+      "error": null
+    },
+    {
+      "seed": 710092,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 3,
+      "snapshot_tick": 52,
+      "frames": 77,
+      "error": null
+    },
+    {
+      "seed": 710093,
+      "group": "blue_up",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 2,
+      "snapshot_tick": 52,
+      "frames": 84,
+      "error": null
+    },
+    {
+      "seed": 710094,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "approach",
+      "target": 0,
+      "snapshot_tick": 28,
+      "frames": 68,
+      "error": null
+    },
+    {
+      "seed": 710094,
+      "group": "blue_down",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 53,
+      "frames": 71,
+      "error": null
+    },
+    {
+      "seed": 710095,
+      "group": "blue_side",
+      "domain": "continuous",
+      "kind": "empty_grasp",
+      "target": 0,
+      "snapshot_tick": 58,
+      "frames": 77,
+      "error": null
+    }
+  ],
+  "collected": {
+    "approach": 81,
+    "empty_grasp": 144,
+    "slip": 3
+  },
+  "accepted": {
+    "approach": 81,
+    "empty_grasp": 144,
+    "slip": 3
+  },
+  "accepted_frames": {
+    "approach": 5756,
+    "empty_grasp": 10621,
+    "slip": 204
+  }
+}

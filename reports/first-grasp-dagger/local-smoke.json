@@ -1,0 +1,22 @@
+{
+  "rollouts": 4,
+  "collected": {
+    "approach": 1,
+    "empty_grasp": 3,
+    "slip": 0
+  },
+  "accepted": {
+    "approach": 1,
+    "empty_grasp": 3,
+    "slip": 0
+  },
+  "supplemental_frames": 276,
+  "common_frames": 576,
+  "total_frames": 1128,
+  "state_action_and_padding_verified_ticks": 276,
+  "peak_mean_rgb_compression_error": 2.3951292037963867,
+  "schedule_verified_batches": 10,
+  "episodes": 14,
+  "matched_layout_pairs": 4,
+  "terminal_integration_states_bitwise_equal": true
+}

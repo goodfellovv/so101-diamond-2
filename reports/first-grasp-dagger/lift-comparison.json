@@ -1,0 +1,185 @@
+{
+  "control": {
+    "successes": 9,
+    "episodes": 64,
+    "success_rate": 0.140625,
+    "wilson_95": [
+      0.07578572556030985,
+      0.24616281741576682
+    ]
+  },
+  "dagger": {
+    "successes": 3,
+    "episodes": 64,
+    "success_rate": 0.046875,
+    "wilson_95": [
+      0.01606901678629341,
+      0.12899653740093375
+    ]
+  },
+  "difference": -0.09375,
+  "gains": 2,
+  "losses": 8,
+  "gain_cases": [
+    [
+      "continuous",
+      2640011,
+      "blue_side"
+    ],
+    [
+      "continuous",
+      2640014,
+      "blue_side"
+    ]
+  ],
+  "loss_cases": [
+    [
+      "continuous",
+      2640000,
+      "blue_up"
+    ],
+    [
+      "continuous",
+      2640013,
+      "blue_down"
+    ],
+    [
+      "continuous",
+      2640029,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2540002,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2540010,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2540011,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2540014,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2540026,
+      "blue_side"
+    ]
+  ],
+  "mcnemar_exact_two_sided": 0.109375,
+  "by_domain": {
+    "grid": {
+      "control": {
+        "successes": 5,
+        "episodes": 32,
+        "success_rate": 0.15625,
+        "wilson_95": [
+          0.0686442028250586,
+          0.3175414959752988
+        ]
+      },
+      "dagger": {
+        "successes": 0,
+        "episodes": 32,
+        "success_rate": 0.0,
+        "wilson_95": [
+          0,
+          0.10717919825506533
+        ]
+      },
+      "difference": -0.15625,
+      "gains": 0,
+      "losses": 5,
+      "gain_cases": [],
+      "loss_cases": [
+        [
+          "grid",
+          2540002,
+          "blue_side"
+        ],
+        [
+          "grid",
+          2540010,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2540011,
+          "blue_side"
+        ],
+        [
+          "grid",
+          2540014,
+          "blue_side"
+        ],
+        [
+          "grid",
+          2540026,
+          "blue_side"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 0.0625
+    },
+    "continuous": {
+      "control": {
+        "successes": 4,
+        "episodes": 32,
+        "success_rate": 0.125,
+        "wilson_95": [
+          0.049701343874801934,
+          0.280683054816497
+        ]
+      },
+      "dagger": {
+        "successes": 3,
+        "episodes": 32,
+        "success_rate": 0.09375,
+        "wilson_95": [
+          0.032401551298367096,
+          0.24218154728387353
+        ]
+      },
+      "difference": -0.03125,
+      "gains": 2,
+      "losses": 3,
+      "gain_cases": [
+        [
+          "continuous",
+          2640011,
+          "blue_side"
+        ],
+        [
+          "continuous",
+          2640014,
+          "blue_side"
+        ]
+      ],
+      "loss_cases": [
+        [
+          "continuous",
+          2640000,
+          "blue_up"
+        ],
+        [
+          "continuous",
+          2640013,
+          "blue_down"
+        ],
+        [
+          "continuous",
+          2640029,
+          "blue_side"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 1.0
+    }
+  }
+}

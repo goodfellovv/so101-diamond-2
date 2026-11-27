@@ -36,6 +36,10 @@ def gripper_frame(axis: np.ndarray, up: np.ndarray = UP) -> Rotation:
     return Rotation.from_matrix(np.column_stack((axis, np.cross(up, axis), up)))
 
 
+def cube_order(sim: DiamondSim) -> np.ndarray:
+    return np.lexsort(sim.cube_positions[:, :2].T[::-1])
+
+
 class Expert:
     def __init__(self, sim: DiamondSim) -> None:
         self.sim = sim
@@ -241,7 +245,7 @@ class Expert:
 
     def run(self) -> bool:
         # Stable ordering makes behavior cloning less ambiguous for identical cubes.
-        for slot, idx in enumerate(np.lexsort(self.sim.cube_positions[:, :2].T[::-1])):
+        for slot, idx in enumerate(cube_order(self.sim)):
             self._stage(idx, slot)
             self.placed.append(idx)
         for slot, idx in enumerate(self.placed):
@@ -252,6 +256,62 @@ class Expert:
         self._compress()
         self._gripper(OPEN, settle=HOLD_STEPS)
         return self.sim.succeeded
+
+    def recover_first_lift(self, idx: int) -> None:
+        """Regrasp a missed cube from the current physical state and hold it at clearance."""
+        for attempt in range(3):
+            self._retreat_for_regrasp()
+            try:
+                if attempt == 0 and self.sim.cube_rotations[idx].as_matrix()[2, 2] < 0.96:
+                    # Use the normal starting grasp for a cube that needs turning.
+                    self._quarter_turn(
+                        idx, self.sim.cube_rotations[idx].as_matrix(), lift_only=True
+                    )
+                else:
+                    if attempt == 0:
+                        pos, orientation = self._pick_frame(idx, 0)
+                    else:
+                        pos, orientation = self._regrasp_frame(idx, attempt - 1)
+                    self._pick(idx, pos, orientation)
+                for _ in range(12):
+                    self._step(self.target)
+                return
+            except ExpertFailure:
+                if attempt == 2:
+                    raise
+
+    def _retreat_for_regrasp(self) -> None:
+        self.target = self.sim.state.astype(float)
+        self._gripper(OPEN, settle=4)
+        position = self.sim.data.site_xpos[self.site].copy()
+        if position[2] >= CLEARANCE:
+            return
+        orientation = Rotation.from_matrix(self.sim.data.site_xmat[self.site].reshape(3, 3))
+        try:
+            self._line(np.r_[position[:2], CLEARANCE], orientation)
+        except ExpertFailure:
+            self._move(np.r_[HOME[:5], OPEN], settle=4)
+
+    def _regrasp_frame(self, idx: int, alternative: int) -> tuple[np.ndarray, Rotation]:
+        rotation = self.sim.cube_rotations[idx].as_matrix()
+        axes = rotation[:, np.argsort(np.abs(rotation[2]))[:2]].T
+        center = self.sim.cube_positions[idx]
+        position = np.r_[center[:2], max(GRASP_HEIGHT, center[2] + 0.003)]
+        options = []
+        for axis in np.concatenate((axes, -axes)):
+            frame = gripper_frame(axis)
+            try:
+                above = self._solve(np.r_[position[:2], CLEARANCE], frame, self.target[:5])
+                offset = PICK_OFFSET * frame.as_matrix()[:, 0]
+                pickup = self._solve(position - offset, frame, above)
+            except ExpertFailure:
+                continue
+            cost = np.linalg.norm(above - self.target[:5])
+            options.append(((self._blocked_pick(idx, pickup), cost), frame))
+        if not options:
+            raise ExpertFailure(f"No reachable regrasp for cube {idx}")
+        options.sort(key=lambda option: option[0])
+        return position, options[min(alternative, len(options) - 1)][1]
 
     @staticmethod
     def _staging_xy(slot: int) -> np.ndarray:
@@ -317,7 +377,7 @@ class Expert:
         if self.sim.cube_rotations[idx].as_matrix()[2, 2] < 0.96:
             raise ExpertFailure(f"Cube {idx} did not land blue side up")
 
-    def _quarter_turn(self, idx: int, rotation: np.ndarray) -> None:
+    def _quarter_turn(self, idx: int, rotation: np.ndarray, *, lift_only: bool = False) -> None:
         blue = rotation[:, 2]
         pickup_xy = self.sim.cube_positions[idx, :2].copy()
         pickup = np.r_[pickup_xy, GRASP_HEIGHT]
@@ -354,6 +414,8 @@ class Expert:
         _, grasp, upright, horizontal = min(options, key=lambda item: item[0])
 
         self._pick(idx, pickup, grasp)
+        if lift_only:
+            return
         self._pose(np.r_[TURN_XY, CLEARANCE], upright)
         intermediate = Rotation.from_rotvec(-np.pi / 4 * tangent) * upright
         self._pose(np.r_[TURN_XY, 0.079], intermediate)
