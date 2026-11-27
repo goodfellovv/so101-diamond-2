@@ -1,0 +1,333 @@
+{
+  "history_lags_ticks": [
+    4,
+    8,
+    12,
+    16,
+    20
+  ],
+  "lift_limit": 240,
+  "full_limit": 3600,
+  "cases": [
+    {
+      "seed": 2550000,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550001,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550002,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550003,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550004,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550005,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550006,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550007,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550008,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550009,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550010,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550011,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550012,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550013,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550014,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550015,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550016,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550017,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550018,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550019,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550020,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550021,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550022,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550023,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550024,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550025,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550026,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550027,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550028,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550029,
+      "group": "blue_side",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550030,
+      "group": "blue_up",
+      "domain": "grid"
+    },
+    {
+      "seed": 2550031,
+      "group": "blue_down",
+      "domain": "grid"
+    },
+    {
+      "seed": 2650000,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650001,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650002,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650003,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650004,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650005,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650006,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650007,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650008,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650009,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650010,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650011,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650012,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650013,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650014,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650015,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650016,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650017,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650018,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650019,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650020,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650021,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650022,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650023,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650024,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650025,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650026,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650027,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650028,
+      "group": "blue_down",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650029,
+      "group": "blue_side",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650030,
+      "group": "blue_up",
+      "domain": "continuous"
+    },
+    {
+      "seed": 2650031,
+      "group": "blue_down",
+      "domain": "continuous"
+    }
+  ]
+}

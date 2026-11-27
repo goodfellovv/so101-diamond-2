@@ -42,7 +42,7 @@ def train(args):
     if args.steps < 1:
         raise ValueError("Training requires at least one update")
     torch.manual_seed(TRAIN_SEED)
-    policy, preprocess, postprocess = load_actor(args.checkpoint, args.device)
+    actor = load_actor(args.checkpoint, args.device)
     dataset = open_dataset(args.dataset, args.video_backend)
     manifest = json.loads((args.dataset / "pairs.json").read_text())
     common, supplement = manifest["common_frames"], manifest["supplemental_frames"]
@@ -55,10 +55,22 @@ def train(args):
             if episode["length"] != expected:
                 raise ValueError(f"Unexpected {branch} episode length in {pair}")
 
+    fit(
+        args,
+        actor,
+        dataset,
+        batches(common, supplement, args.variant, args.steps),
+        base_window_draws=args.steps * (BATCH_SIZE - SUPPLEMENT_PER_BATCH),
+        supplemental_window_draws=args.steps * SUPPLEMENT_PER_BATCH,
+    )
+
+
+def fit(args, actor, dataset, batch_schedule, **training_details):
+    policy, preprocess, postprocess = actor
     cuda = args.device == "cuda"
     loader = DataLoader(
         dataset,
-        batch_sampler=batches(common, supplement, args.variant, args.steps),
+        batch_sampler=batch_schedule,
         num_workers=args.workers,
         pin_memory=cuda,
         generator=torch.Generator().manual_seed(TRAIN_SEED),
@@ -106,8 +118,7 @@ def train(args):
             torch=torch.__version__,
             batch_size=BATCH_SIZE,
             initializer=str(args.checkpoint),
-            base_window_draws=args.steps * (BATCH_SIZE - SUPPLEMENT_PER_BATCH),
-            supplemental_window_draws=args.steps * SUPPLEMENT_PER_BATCH,
+            **training_details,
             logs=logs,
         ),
     )

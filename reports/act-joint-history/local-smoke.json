@@ -1,0 +1,9 @@
+{
+  "warm_start_max_absolute_action_difference_rad": 0.0,
+  "variants_trained_and_reloaded_on_cpu": ["control", "history"],
+  "smoke_updates_per_variant": 1,
+  "history_lags_ticks": [4, 8, 12, 16, 20],
+  "history_observations_checked": 188435,
+  "episode_reset_boundaries_checked": 366,
+  "evaluation_layouts_reset": 64
+}

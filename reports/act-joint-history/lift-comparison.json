@@ -1,0 +1,246 @@
+{
+  "control": {
+    "successes": 14,
+    "episodes": 64,
+    "success_rate": 0.21875,
+    "wilson_95": [
+      0.13502319406719654,
+      0.3343278395662548
+    ]
+  },
+  "difference": 0.0,
+  "gains": 8,
+  "losses": 8,
+  "gain_cases": [
+    [
+      "continuous",
+      2650001,
+      "blue_down"
+    ],
+    [
+      "continuous",
+      2650006,
+      "blue_up"
+    ],
+    [
+      "continuous",
+      2650021,
+      "blue_up"
+    ],
+    [
+      "continuous",
+      2650023,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2550004,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550007,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550010,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550017,
+      "blue_side"
+    ]
+  ],
+  "loss_cases": [
+    [
+      "continuous",
+      2650009,
+      "blue_up"
+    ],
+    [
+      "continuous",
+      2650010,
+      "blue_down"
+    ],
+    [
+      "continuous",
+      2650028,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550001,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550011,
+      "blue_side"
+    ],
+    [
+      "grid",
+      2550018,
+      "blue_up"
+    ],
+    [
+      "grid",
+      2550019,
+      "blue_down"
+    ],
+    [
+      "grid",
+      2550023,
+      "blue_side"
+    ]
+  ],
+  "mcnemar_exact_two_sided": 1.0,
+  "history": {
+    "successes": 14,
+    "episodes": 64,
+    "success_rate": 0.21875,
+    "wilson_95": [
+      0.13502319406719654,
+      0.3343278395662548
+    ]
+  },
+  "by_domain": {
+    "grid": {
+      "control": {
+        "successes": 8,
+        "episodes": 32,
+        "success_rate": 0.25,
+        "wilson_95": [
+          0.13252400918509277,
+          0.4210655899424398
+        ]
+      },
+      "difference": -0.03125,
+      "gains": 4,
+      "losses": 5,
+      "gain_cases": [
+        [
+          "grid",
+          2550004,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2550007,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2550010,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2550017,
+          "blue_side"
+        ]
+      ],
+      "loss_cases": [
+        [
+          "grid",
+          2550001,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2550011,
+          "blue_side"
+        ],
+        [
+          "grid",
+          2550018,
+          "blue_up"
+        ],
+        [
+          "grid",
+          2550019,
+          "blue_down"
+        ],
+        [
+          "grid",
+          2550023,
+          "blue_side"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 1.0,
+      "history": {
+        "successes": 7,
+        "episodes": 32,
+        "success_rate": 0.21875,
+        "wilson_95": [
+          0.11023836252604396,
+          0.38754993649243025
+        ]
+      }
+    },
+    "continuous": {
+      "control": {
+        "successes": 6,
+        "episodes": 32,
+        "success_rate": 0.1875,
+        "wilson_95": [
+          0.08889544689566137,
+          0.3530915520137545
+        ]
+      },
+      "difference": 0.03125,
+      "gains": 4,
+      "losses": 3,
+      "gain_cases": [
+        [
+          "continuous",
+          2650001,
+          "blue_down"
+        ],
+        [
+          "continuous",
+          2650006,
+          "blue_up"
+        ],
+        [
+          "continuous",
+          2650021,
+          "blue_up"
+        ],
+        [
+          "continuous",
+          2650023,
+          "blue_side"
+        ]
+      ],
+      "loss_cases": [
+        [
+          "continuous",
+          2650009,
+          "blue_up"
+        ],
+        [
+          "continuous",
+          2650010,
+          "blue_down"
+        ],
+        [
+          "continuous",
+          2650028,
+          "blue_down"
+        ]
+      ],
+      "mcnemar_exact_two_sided": 1.0,
+      "history": {
+        "successes": 7,
+        "episodes": 32,
+        "success_rate": 0.21875,
+        "wilson_95": [
+          0.11023836252604396,
+          0.38754993649243025
+        ]
+      }
+    }
+  }
+}
